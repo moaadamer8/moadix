@@ -36,7 +36,8 @@ def main():
     r = render("someone/moadix")
     pol = json.loads(r.stdout) if r.returncode == 0 else {}
     want = {"source": "github", "repo": "someone/moadix"}
-    off = {"source": "github", "repo": "anthropics/claude-plugins-official"}
+    off = {"source": "github", "repo": "anthropics/claude-plugins-official",
+           "ref": "3de591b90821c4739a5ce0971986ecd1ca0347a6"}
     check("--plugin: strictKnownMarketplaces allows exactly this repo and anthropics/claude-plugins-official",
           pol.get("strictKnownMarketplaces") == [want, off], json.dumps(pol.get("strictKnownMarketplaces")))
     check("--plugin: both marketplaces registered (moadix, claude-plugins-official)",

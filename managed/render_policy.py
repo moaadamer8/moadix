@@ -27,7 +27,9 @@ import re
 import sys
 
 OFFICIAL_NAME = "claude-plugins-official"
-OFFICIAL = {"source": "github", "repo": "anthropics/claude-plugins-official"}
+# Pinned to the commit that ships claude-security 0.12.0; temporary until MF-71 pins claude-security in the gate.
+OFFICIAL = {"source": "github", "repo": "anthropics/claude-plugins-official",
+            "ref": "3de591b90821c4739a5ce0971986ecd1ca0347a6"}
 ENABLED = {"moadix@moadix": True, "claude-security@%s" % OFFICIAL_NAME: True}
 OFFICIAL_LIST = os.path.join(os.path.dirname(os.path.realpath(__file__)), "official-plugins.txt")
 

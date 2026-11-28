@@ -10,7 +10,8 @@
     "claude-plugins-official": {
       "source": {
         "source": "github",
-        "repo": "anthropics/claude-plugins-official"
+        "repo": "anthropics/claude-plugins-official",
+        "ref": "3de591b90821c4739a5ce0971986ecd1ca0347a6"
       }
     }
   },
@@ -21,7 +22,8 @@
     },
     {
       "source": "github",
-      "repo": "anthropics/claude-plugins-official"
+      "repo": "anthropics/claude-plugins-official",
+      "ref": "3de591b90821c4739a5ce0971986ecd1ca0347a6"
     }
   ],
   "enabledPlugins": {
