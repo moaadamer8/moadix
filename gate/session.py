@@ -1,7 +1,7 @@
 """SessionStart (increment 6, ruling 5): report plugin drift, and keep BMad core in place.
 
 The managed policy force-enables exactly two plugins (moadix@moadix and
-claude-security@claude-plugins-official) and force-disables every other plugin
+claude-security@moadix, 0.8.4) and force-disables every other plugin
 of the official marketplace (managed/render_policy.py). So no other plugin should
 ever be enabled. This check catches drift: a plugin the official marketplace added
 after managed/official-plugins.txt was generated, a policy that is not the one in
@@ -20,7 +20,7 @@ BMAD skills find them.
 import json
 import os
 
-ALLOWED = ("moadix@moadix", "claude-security@claude-plugins-official")
+ALLOWED = ("moadix@moadix", "claude-security@moadix")  # 0.8.4: claude-security from MOADIX's marketplace
 GATE_DIR = os.path.dirname(os.path.realpath(__file__))
 MOADIX_HOME = os.path.dirname(GATE_DIR)
 

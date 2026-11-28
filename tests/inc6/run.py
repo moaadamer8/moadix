@@ -754,7 +754,8 @@ def test_session():
     os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
     pol = os.path.join(E.base, "managed-settings.json")
     with open(pol, "w") as f:
-        json.dump({"enabledPlugins": {"moadix@moadix": True, "claude-security@claude-plugins-official": True,
+        json.dump({"enabledPlugins": {"moadix@moadix": True, "claude-security@moadix": True,
+                                      "claude-security@claude-plugins-official": False,
                                       "frontend-design@claude-plugins-official": False}}, f)
 
     def run():

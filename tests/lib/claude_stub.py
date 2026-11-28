@@ -8,7 +8,8 @@ and the revision stamp. What it writes comes from <shim>/claude-scan.json:
 
   {"findings": [{"severity": "HIGH", "confidence": "HIGH", "panel": {"true": 3, "voters": 3},
                  "path": "src/a.js", "line": 2, "id": "abc", "rule": "CWE-78"}],
-   "stamp": "head" | "other" | "dirty", "write_report": true}
+   "stamp": "head" | "other" | "dirty", "write_report": true,
+   "sarif": "write" | "omit" | "garbage" | "no-runs" | "no-results"}   (0.8.4; default write)
 """
 import json
 import os
@@ -48,8 +49,17 @@ for i, fd in enumerate(spec.get("findings") or []):
         "properties": {"claudeSecurityPlugin": rec}})
 sarif = {"version": "2.1.0", "runs": [{"tool": {"driver": {"name": "Claude Security Plugin for Claude Code"}},
                                        "results": results}]}
-with open(os.path.join(d, "CLAUDE-SECURITY-RESULTS.sarif"), "w") as f:
-    json.dump(sarif, f)
+mode = spec.get("sarif", "write")
+if mode != "omit":
+    with open(os.path.join(d, "CLAUDE-SECURITY-RESULTS.sarif"), "w") as f:
+        if mode == "garbage":
+            f.write("<html>not a log")
+        elif mode == "no-runs":
+            json.dump({"version": "2.1.0", "runs": []}, f)
+        elif mode == "no-results":
+            json.dump({"version": "2.1.0", "runs": [{"tool": sarif["runs"][0]["tool"]}]}, f)
+        else:
+            json.dump(sarif, f)
 with open(os.path.join(d, "CLAUDE-SECURITY-REVISION-%s%s.json" % (stamp_sha[:12], suffix)), "w") as f:
     json.dump({"revision": stamp_sha, "effort": "medium", "verification": {"status": "complete"}}, f)
 print(json.dumps({"result": "scan written", "dir": d}))

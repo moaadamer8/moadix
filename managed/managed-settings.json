@@ -26,7 +26,8 @@
   ],
   "enabledPlugins": {
     "moadix@moadix": true,
-    "claude-security@claude-plugins-official": true
+    "claude-security@moadix": true,
+    "claude-security@claude-plugins-official": false
   },
   "disableSideloadFlags": true,
   "allowManagedHooksOnly": true,

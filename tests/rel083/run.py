@@ -384,7 +384,8 @@ def test_docs():
     readme = open(os.path.join(REPO, "README.md")).read()
     record(G, "the README lists the suite", "tests/rel083/run.py" in readme)
     v = json.load(open(os.path.join(REPO, ".claude-plugin", "plugin.json")))["version"]
-    record(G, "the plugin's version is 0.8.3", v == "0.8.3", v)
+    # 0.8.4 bumped the version; this suite checks that 0.8.3 or a later release is in place
+    record(G, "the plugin's version is 0.8.3 or later", tuple(int(x) for x in v.split(".")) >= (0, 8, 3), v)
 
 
 def main():

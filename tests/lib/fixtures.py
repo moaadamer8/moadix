@@ -69,7 +69,18 @@ class Env(object):
         shutil.copy(os.path.join(LIB, "engine_double.py"), dbl)
         os.chmod(dbl, 0o755)
         self.engine = dbl
+        # 0.8.4: the gate reads the installed claude-security version from Claude Code's installed_plugins.json
+        # (a fixture gate copy reads base/plugins/); by default the tested one, as the managed policy installs it
+        self.installed_plugins({"version": "0.12.0", "gitCommitSha": "3de591b90821c4739a5ce0971986ecd1ca0347a6"})
         return self
+
+    def installed_plugins(self, *records, key="claude-security@moadix"):
+        """Write the fixture's installed_plugins.json: these records (scope managed unless given) under key."""
+        d = os.path.join(self.base, "plugins")
+        os.makedirs(d, exist_ok=True)
+        recs = [dict({"scope": "managed", "installPath": "/x/%s" % r.get("version")}, **r) for r in records]
+        with open(os.path.join(d, "installed_plugins.json"), "w") as f:
+            json.dump({"version": 2, "plugins": {key: recs} if recs else {}}, f)
 
     def remove(self):
         shutil.rmtree(self.base, ignore_errors=True)

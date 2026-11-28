@@ -8,6 +8,8 @@ reads the gate's result file (.sdlc/cache/verify/9/claude-security/result.json):
 
   * the scan exists, finished without error, and is for HEAD (its revision
     stamp names HEAD's commit and is not -dirty);
+  * 0.8.4: the result names a tested claude-security version (gate/secscan.py
+    TESTED_VERSIONS, read from installed_plugins.json) and its SARIF;
   * every finding has a gate-assigned SF-n id; a CONFIRMED one at critical, high
     or unknown fails (unknown = severity unreadable);
   * increment 6 (ruling 1): a finding the plugin could NOT confirm fails until
@@ -106,6 +108,16 @@ def main():
     if res.get("error"):
         errs.append("the Claude Security scan for %s failed: %s" % (head[:12], res["error"]))
         return toolrun.report(title, notes, findings, errs, unknown)
+    # 0.8.4: a result is evidence only from a tested plugin version, and only with its SARIF recorded
+    ver = str(res.get("plugin_version") or "unknown")
+    why = secscan.version_problem(ver)
+    if why:
+        errs.append("the Claude Security scan for %s is not accepted: %s" % (head[:12], why))
+        return toolrun.report(title, notes, findings, errs, unknown)
+    if not res.get("sarif") or not res.get("sarif_sha256"):
+        errs.append("the Claude Security scan for %s has no SARIF recorded (no %s in the evidence index): a scan "
+                    "without its SARIF is not evidence" % (head[:12], secscan.SARIF_NAME))
+        return toolrun.report(title, notes, findings, errs, unknown)
     rows = report_rows(root)
     wv = waived(root)
     if rows is None:
@@ -141,9 +153,10 @@ def main():
         elif RANK.get(got, -1) < RANK[sev] and not (sev == "unknown" and got in ("unknown", "unconfirmed")):
             errs.append("%s: the report rates it %r, below the gate's %s; a report cannot lower a finding" % (
                 sid, got, sev))
-    notes.append("scan of %s at %s effort, stamp %s, SARIF %s (sha256 %s), %d finding(s)" % (
-        head[:12], res.get("effort"), res.get("stamp"), res.get("sarif"), str(res.get("sarif_sha256"))[:12],
-        len(res.get("findings") or [])))
+    notes.append("scan of %s by claude-security %s (commit %s) at %s effort, stamp %s, SARIF %s (sha256 %s), "
+                 "%d finding(s)" % (head[:12], ver, str(res.get("plugin_sha") or "?")[:12], res.get("effort"),
+                                    res.get("stamp"), res.get("sarif"), str(res.get("sarif_sha256"))[:12],
+                                    len(res.get("findings") or [])))
     return toolrun.report(title, notes, findings, errs, unknown)
 
 

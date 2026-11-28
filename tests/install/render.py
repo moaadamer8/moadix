@@ -44,13 +44,15 @@ def main():
           json.dumps(pol.get("extraKnownMarketplaces")))
     ep = pol.get("enabledPlugins") or {}
     on = sorted(k for k, v in ep.items() if v is True)
-    check("increment 5 policy test: the rendered policy enables EXACTLY moadix and claude-security",
-          on == ["claude-security@claude-plugins-official", "moadix@moadix"], "enabled: %s" % on)
+    check("0.8.4 policy test: the rendered policy enables EXACTLY moadix@moadix and claude-security@moadix",
+          on == ["claude-security@moadix", "moadix@moadix"], "enabled: %s" % on)
+    check("0.8.4: claude-security's official copy is force-disabled",
+          ep.get("claude-security@claude-plugins-official") is False, repr(ep.get("claude-security@claude-plugins-official")))
     names = [ln.strip() for ln in open(os.path.join(REPO, "managed", "official-plugins.txt"))
              if ln.strip() and not ln.startswith("#")]
     off_keys = sorted(k for k, v in ep.items() if v is False)
-    want_off = sorted("%s@claude-plugins-official" % n for n in names if n != "claude-security")
-    check("every other plugin of the official marketplace is force-DISABLED (%d plugins)" % len(want_off),
+    want_off = sorted("%s@claude-plugins-official" % n for n in names)
+    check("every plugin of the official marketplace is force-DISABLED (%d plugins, claude-security included)" % len(want_off),
           off_keys == want_off and all(k.endswith("@claude-plugins-official") for k in off_keys),
           "%d false entries, e.g. %s" % (len(off_keys), off_keys[:3]))
     check("no plugin from any other marketplace appears in enabledPlugins",
@@ -172,9 +174,45 @@ def main():
     mk = json.load(open(os.path.join(REPO, ".claude-plugin", "marketplace.json")))
     pj = json.load(open(os.path.join(REPO, ".claude-plugin", "plugin.json")))
     names = [p.get("name") for p in mk.get("plugins", [])]
-    check("marketplace.json is named 'moadix' and lists exactly the plugin 'moadix' from this repo",
-          mk.get("name") == "moadix" and names == ["moadix"] and mk["plugins"][0].get("source") == "./" and pj.get("name") == "moadix",
-          "marketplace=%s plugins=%s" % (mk.get("name"), names))
+    check("marketplace.json is named 'moadix' and lists exactly moadix (from this repo) and claude-security",
+          mk.get("name") == "moadix" and names == ["moadix", "claude-security"] and mk["plugins"][0].get("source") == "./"
+          and pj.get("name") == "moadix", "marketplace=%s plugins=%s" % (mk.get("name"), names))
+    pinned = {"source": "git-subdir", "url": "https://github.com/anthropics/claude-plugins-official.git",
+              "path": "plugins/claude-security", "sha": "3de591b90821c4739a5ce0971986ecd1ca0347a6"}
+    cs = mk["plugins"][1] if len(mk.get("plugins", [])) > 1 else {}
+    check("0.8.4: claude-security is a git-subdir source pinned to sha 3de591b (no ref, no version)",
+          cs.get("source") == pinned and "version" not in cs, json.dumps(cs.get("source")))
+
+    # 0.8.4: render_policy.py refuses a marketplace whose claude-security entry is not the pinned form
+    mkp = os.path.join(REPO, ".claude-plugin", "marketplace.json")
+    for label, change in (("follows a branch (ref, no sha)", lambda s: s.pop("sha") and s.update(ref="main")),
+                          ("pins another sha", lambda s: s.update(sha="0" * 40)),
+                          ("adds a ref beside the sha", lambda s: s.update(ref="main")),
+                          ("is the official marketplace's relative path", lambda s: s.clear() or s.update(path="x"))):
+        d2 = tempfile.mkdtemp()
+        os.makedirs(os.path.join(d2, "managed"))
+        os.makedirs(os.path.join(d2, ".claude-plugin"))
+        for n in ("render_policy.py", "official-plugins.txt"):
+            with open(os.path.join(REPO, "managed", n)) as a, open(os.path.join(d2, "managed", n), "w") as b:
+                b.write(a.read())
+        bad = json.load(open(mkp))
+        change(bad["plugins"][1]["source"])
+        with open(os.path.join(d2, ".claude-plugin", "marketplace.json"), "w") as f:
+            json.dump(bad, f)
+        r = subprocess.run(["/usr/bin/python3", "-I", os.path.join(d2, "managed", "render_policy.py"), TPL, "/cc",
+                            "/cc/moadix", PIN, "someone/moadix"], capture_output=True, text=True)
+        check("negative control: a marketplace whose claude-security entry %s is refused" % label,
+              r.returncode != 0 and "pinned" in r.stderr, r.stderr.strip()[:200])
+    tpl = json.load(open(TPL))
+    tpl["enabledPlugins"]["claude-security@claude-plugins-official"] = True
+    with tempfile.NamedTemporaryFile("w", suffix=".json", delete=False) as f:
+        json.dump(tpl, f)
+    try:
+        r = render("someone/moadix", f.name)
+    finally:
+        os.unlink(f.name)
+    check("negative control: a template enabling the official claude-security again is refused",
+          r.returncode != 0 and "exactly" in r.stderr, r.stderr.strip())
 
     tpl = json.load(open(TPL))
     tpl["strictKnownMarketplaces"].append({"source": "github", "repo": "other/market"})

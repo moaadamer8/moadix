@@ -273,6 +273,63 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.8.3 to 0.8.4
+
+0.8.4 pins Claude Security, the phase-9 finding source, in MOADIX itself (report: `docs/release-0.8.4-report.md`):
+
+- **claude-security comes from MOADIX's own marketplace, pinned.**
+  - `.claude-plugin/marketplace.json` lists `claude-security` as a `git-subdir` source: `https://github.com/anthropics/claude-plugins-official.git`, path `plugins/claude-security`, sha `3de591b90821c4739a5ce0971986ecd1ca0347a6` (claude-security **0.12.0**). It has no `ref` and no `version`, so it cannot follow the official marketplace's default branch.
+  - The managed policy enables `claude-security@moadix` and sets `claude-security@claude-plugins-official` to `false`, like every other official plugin. `managed/render_policy.py` refuses to render if the marketplace entry is not exactly the pinned form.
+- **The gate reads the installed version** from `~/.claude/plugins/installed_plugins.json` (the `claude-security@moadix` record, managed scope first). Before, it took the newest folder in the plugin cache.
+- **Only a tested version scans.** The tested list is `0.12.0`. With any other version installed, or none, request-review in phase 9 starts no scan, and check-claude-security fails with the version and the list. A result recorded from an untested version also fails.
+- **No SARIF, no pass.** A report with no `CLAUDE-SECURITY-RESULTS.sarif`, a SARIF that is not JSON, one with no runs, or a run without a results list fails with that reason. Before, a SARIF with no runs read as a clean scan.
+
+It changes `.claude-plugin/marketplace.json`, `managed/managed-settings.json`, `managed/render_policy.py`, `gate/secscan.py`, `gate/v1/check_claude_security.py`, `gate/session.py`, and the tests (new `tests/rel084`; `tests/install/render.py`, `tests/inc6`, `tests/rel083`, the fixtures and the claude stub). Nothing changes in the hook's rules, the checker program, the Keychain or the overlay.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -2`. Expected: the 0.8.4 commit, then `ae79f2e` (0.8.3). `cat .claude-plugin/plugin.json` shows `"version": "0.8.4"`.
+
+**2. Run the Terminal-only checks.**
+
+```
+cd ~/moadix
+/usr/bin/python3 tests/install/render.py             # last line: 37 checks, 37 passed, 0 failed
+/usr/bin/python3 tests/rel084/run.py                 # 44 checks, 44 passed, 0 failed, 0 skipped (<s> s)
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.8.4
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+Expected: `no product-specific string in origin/master..HEAD (1 commits, <n> strings checked)`, then `   ae79f2e..<0.8.4 commit>  master -> master`.
+
+**4. Live load test, before the reinstall.** Open **one new** Claude Code session in `~/moadix` and type, there:
+
+```
+/plugin marketplace update moadix
+```
+
+Then `/plugin`, the moadix marketplace: it lists **claude-security** with no load or validation error. **If it shows an error, stop here**: do not run the installer. The old policy is still in effect, so nothing has changed yet; send me the error. Close the session.
+
+**5. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**6. Refresh and confirm.** In one new session in `~/moadix`: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.8.4** and claude-security **0.12.0** from **moadix**; claude-security from claude-plugins-official is disabled. Then, in Terminal:
+
+```
+grep -A6 '"claude-security@moadix"' ~/.claude/plugins/installed_plugins.json
+```
+
+Expected: `"scope": "managed"`, `"version": "0.12.0"`. If the version is not 0.12.0, the gate refuses every phase-9 scan until it is.
+
+**7. Tag.** `cd ~/moadix && git tag -a v0.8.4 -m "MOADIX 0.8.4" && git push origin v0.8.4`.
+
+**In the product.** A phase-9 result recorded before 0.8.4 has no tested version (it was the cache folder's name), so check-claude-security fails it. Commit anything (or wait for the next commit) and call `/moadix:request-review` in phase 9 again to get a new scan.
+
 ## Updating from 0.8.2 to 0.8.3
 
 0.8.3 changes how the gate builds a product's Dockerfiles (report: `docs/release-0.8.3-report.md`):

@@ -16,8 +16,12 @@ root-owned gate copy), __PIN__ (fingerprint of the Keychain secrets),
 __MARKETPLACE_REPO__ (owner/repo of this repo on GitHub, which serves as its own
 marketplace: strictKnownMarketplaces then allows exactly that one plus Anthropic's
 official marketplace, and enabledPlugins force-enables moadix@moadix and
-claude-security@claude-plugins-official, and force-disables every other official
-plugin). With "none", the plugin
+claude-security@moadix, and force-disables every official plugin, claude-security's
+official copy included). 0.8.4: MOADIX's marketplace (.claude-plugin/marketplace.json)
+lists claude-security as a git-subdir source pinned to one commit of
+anthropics/claude-plugins-official; this script refuses to render unless that entry
+is exactly the pinned form, so the plugin cannot follow the official marketplace's
+default branch. With "none", the plugin
 keys are left out: the gate runs entirely from managed settings, and
 strictKnownMarketplaces stays [] (no plugin source allowed).
 """
@@ -28,8 +32,34 @@ import sys
 
 OFFICIAL_NAME = "claude-plugins-official"
 OFFICIAL = {"source": "github", "repo": "anthropics/claude-plugins-official"}
-ENABLED = {"moadix@moadix": True, "claude-security@%s" % OFFICIAL_NAME: True}
-OFFICIAL_LIST = os.path.join(os.path.dirname(os.path.realpath(__file__)), "official-plugins.txt")
+# 0.8.4: claude-security comes from MOADIX's own marketplace, pinned (see claude_security_entry);
+# the official marketplace's copy is force-disabled like every other official plugin.
+ENABLED = {"moadix@moadix": True, "claude-security@moadix": True}
+TEMPLATE_PLUGINS = dict(ENABLED, **{"claude-security@%s" % OFFICIAL_NAME: False})
+CLAUDE_SECURITY_SHA = "3de591b90821c4739a5ce0971986ecd1ca0347a6"  # claude-security 0.12.0
+CLAUDE_SECURITY_SOURCE = {"source": "git-subdir", "url": "https://github.com/anthropics/claude-plugins-official.git",
+                          "path": "plugins/claude-security", "sha": CLAUDE_SECURITY_SHA}
+HERE = os.path.dirname(os.path.realpath(__file__))
+OFFICIAL_LIST = os.path.join(HERE, "official-plugins.txt")
+MARKETPLACE = os.path.join(os.path.dirname(HERE), ".claude-plugin", "marketplace.json")
+
+
+def claude_security_entry(path=MARKETPLACE):
+    """Exit unless MOADIX's marketplace lists exactly moadix and claude-security, the latter as the
+    pinned git-subdir source (a full commit sha, no ref or version that could move it)."""
+    try:
+        with open(path) as f:
+            mk = json.load(f)
+    except (OSError, ValueError) as e:
+        sys.exit("cannot read %s: %s" % (path, e))
+    plugins = {p.get("name"): p for p in mk.get("plugins") or [] if isinstance(p, dict)}
+    if mk.get("name") != "moadix" or sorted(plugins) != ["claude-security", "moadix"]:
+        sys.exit("%s must be the marketplace 'moadix' listing exactly moadix and claude-security" % path)
+    cs = plugins["claude-security"]
+    if cs.get("source") != CLAUDE_SECURITY_SOURCE or "version" in cs:
+        sys.exit("%s: claude-security's source must be exactly %s (pinned; no ref, no version), not %s" % (
+            path, json.dumps(CLAUDE_SECURITY_SOURCE), json.dumps(cs.get("source"))))
+    return cs
 
 
 def official_plugins():
@@ -109,16 +139,19 @@ def main():
         # The repo is its own public marketplace (.claude-plugin/marketplace.json, name "moadix").
         # Increment 5 adds Anthropic's official marketplace for ONE plugin, claude-security (the
         # phase-9 finding source). Allow exactly those two marketplaces, register both, and
-        # force-enable exactly moadix@moadix and claude-security@claude-plugins-official.
-        # Every other plugin the official marketplace lists (managed/official-plugins.txt) is
+        # force-enable exactly moadix@moadix and claude-security@moadix (0.8.4: the pinned
+        # git-subdir entry in MOADIX's marketplace). Every plugin the official marketplace lists
+        # (managed/official-plugins.txt), claude-security's official copy included, is
         # force-DISABLED, so none can be enabled from user, project or local settings.
+        claude_security_entry()
         want = {"source": "github", "repo": repo}
         if d.get("strictKnownMarketplaces") != [want, OFFICIAL]:
             sys.exit("strictKnownMarketplaces must allow exactly %s and %s" % (repo, OFFICIAL["repo"]))
         if d.get("extraKnownMarketplaces") != {"moadix": {"source": want}, OFFICIAL_NAME: {"source": OFFICIAL}}:
             sys.exit("extraKnownMarketplaces must register exactly moadix -> %s and %s" % (repo, OFFICIAL_NAME))
-        if d.get("enabledPlugins") != ENABLED:
-            sys.exit("enabledPlugins must force-enable exactly %s" % ", ".join(sorted(ENABLED)))
+        if d.get("enabledPlugins") != TEMPLATE_PLUGINS:
+            sys.exit("enabledPlugins must force-enable exactly %s and disable claude-security@%s" % (
+                ", ".join(sorted(ENABLED)), OFFICIAL_NAME))
         for name in official_plugins():
             key = "%s@%s" % (name, OFFICIAL_NAME)
             if key not in ENABLED:

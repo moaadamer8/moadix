@@ -6,6 +6,16 @@
       "name": "moadix",
       "source": "./",
       "description": "SDLC gates for Claude Code. The gate itself runs from managed settings; this plugin carries the commands."
+    },
+    {
+      "name": "claude-security",
+      "source": {
+        "source": "git-subdir",
+        "url": "https://github.com/anthropics/claude-plugins-official.git",
+        "path": "plugins/claude-security",
+        "sha": "3de591b90821c4739a5ce0971986ecd1ca0347a6"
+      },
+      "description": "Anthropic's Claude Security (0.12.0), pinned to one commit of anthropics/claude-plugins-official. MOADIX's phase-9 finding source; the gate takes scans only from a tested version."
     }
   ]
 }

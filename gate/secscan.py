@@ -1,8 +1,10 @@
 #!/usr/bin/python3
 """Claude Security as the phase-9 finding source (increment 5; DESIGN.md §5).
 
-Claude Security (claude-security@claude-plugins-official, force-enabled by the
-managed policy) cannot run as a MOADIX subagent: its orchestrator is a main
+Claude Security (claude-security@moadix, force-enabled by the managed policy;
+0.8.4: MOADIX's own marketplace lists it as a git-subdir source pinned to one
+commit of anthropics/claude-plugins-official, and the official marketplace's
+copy is force-disabled) cannot run as a MOADIX subagent: its orchestrator is a main
 agent that dispatches its own researchers and verifier panel through the
 Workflow tool, and its agent file says it must never be dispatched as a
 subagent. So the GATE schedules it as a headless session of its own:
@@ -28,6 +30,14 @@ subagent. So the GATE schedules it as a headless session of its own:
            stable SF-n id (.sdlc/evidence/sf-register.json maps the plugin's
            claudeSecurityPluginFindingId to SF-n, append-only). Findings only,
            never a verdict: check_claude_security (phase 9) decides.
+
+Version (0.8.4): the gate takes a scan only from a version on TESTED_VERSIONS,
+read from the plugin actually installed (~/.claude/plugins/installed_plugins.json,
+claude-security@moadix), not from the newest folder in the plugin cache. An
+untested or missing version starts no scan, and a result recorded from one fails
+check_claude_security. A scan whose report has no readable SARIF log (missing,
+not JSON, no runs, a run without a results list) fails with that reason; it is
+never read as a clean scan.
 
 Severity: the plugin's own (CRITICAL/HIGH/MEDIUM/LOW); none readable is
 `unknown`. Confirmation (increment 6, ruling 1): a finding the plugin could not
@@ -65,6 +75,12 @@ TIMEOUT = 4 * 3600
 SEV = {"CRITICAL": "critical", "HIGH": "high", "MEDIUM": "medium", "LOW": "low"}
 LEVEL = {"error": "high", "warning": "medium"}
 FIXTURE = os.path.exists(os.path.join(GATE_DIR, "_testguard.py"))
+# 0.8.4: the plugin as the managed policy enables it (MOADIX's marketplace, .claude-plugin/marketplace.json),
+# the commit that entry pins, and the plugin versions MOADIX has tested its SARIF ingestion against.
+PLUGIN_KEY = "claude-security@moadix"
+PINNED_SHA = "3de591b90821c4739a5ce0971986ecd1ca0347a6"
+TESTED_VERSIONS = ("0.12.0",)
+SARIF_NAME = "CLAUDE-SECURITY-RESULTS.sarif"
 
 
 def scan_base():
@@ -199,7 +215,7 @@ def find_report(repo):
     if not dirs:
         return None, None, None
     d = os.path.join(repo, dirs[-1])
-    sarif = os.path.join(d, "CLAUDE-SECURITY-RESULTS.sarif")
+    sarif = os.path.join(d, SARIF_NAME)
     stamps = [f for f in os.listdir(d) if re.match(r"^CLAUDE-SECURITY-REVISION-[0-9a-f]{12}(-dirty)?\.json$", f)]
     return d, sarif if os.path.exists(sarif) else None, stamps
 
@@ -264,12 +280,37 @@ def register(root, results):
     return out
 
 
+def sarif_problem(raw):
+    """Why these bytes are not a SARIF log the gate can read as a scan's findings, or None.
+    An empty, unreadable or run-less log is never read as "no findings"."""
+    try:
+        doc = json.loads(raw.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError) as e:
+        return "it is not JSON (%s)" % str(e)[:120]
+    if not isinstance(doc, dict):
+        return "it is not a SARIF object"
+    runs = doc.get("runs")
+    if not isinstance(runs, list) or not runs:
+        return "it has no runs"
+    for i, run in enumerate(runs):
+        if not isinstance(run, dict) or not isinstance(run.get("results"), list):
+            return "run %d has no results list" % i
+        if not all(isinstance(r, dict) for r in run["results"]):
+            return "run %d has a result that is not an object" % i
+    return None
+
+
 def ingest(root, head, sarif_path, stamp, meta):
     from gate.v1 import toolrun
     with open(sarif_path, "rb") as f:
         raw = f.read()
+    why = sarif_problem(raw)
+    if why:
+        raise RuntimeError("no usable SARIF: %s/%s is unreadable as a SARIF log: %s. A scan without its SARIF is "
+                           "not evidence; request-review starts a new one at the next commit" % (
+                               os.path.basename(os.path.dirname(sarif_path)), SARIF_NAME, why))
     doc = json.loads(raw.decode("utf-8"))
-    results = [r for run in doc.get("runs") or [] for r in run.get("results") or []]
+    results = [r for run in doc["runs"] for r in run["results"]]
     ids = register(root, results)
     findings = []
     for r, (sf, pid) in zip(results, ids):
@@ -302,6 +343,12 @@ def worker(root, head):
         f.write("%d %f" % (os.getpid(), time.time()))
     meta = {"effort": effort(root)}
     try:
+        rec = plugin_install()
+        meta.update({"plugin_version": (rec or {}).get("version") or "unknown",
+                     "plugin_sha": (rec or {}).get("gitCommitSha")})
+        why = version_problem(meta["plugin_version"])
+        if why:
+            raise RuntimeError(why)
         exe = claude_bin()
         if not exe:
             raise RuntimeError("Claude Code was not found in the trusted directories or ~/.local/bin")
@@ -322,17 +369,22 @@ def worker(root, head):
             f.write(p.stdout or "")
         rdir, sarif, stamps = find_report(repo)
         if not rdir:
-            raise RuntimeError("the scan wrote no CLAUDE-SECURITY-* report (claude exited %d: %s)" % (
-                p.returncode, ((p.stderr or "") + (p.stdout or ""))[-300:]))
+            raise RuntimeError("no SARIF: the scan wrote no CLAUDE-SECURITY-* report, so there is no %s to read "
+                               "(claude exited %d: %s)" % (SARIF_NAME, p.returncode,
+                                                          ((p.stderr or "") + (p.stdout or ""))[-300:]))
         if not sarif:
-            raise RuntimeError("the report %s has no CLAUDE-SECURITY-RESULTS.sarif" % os.path.basename(rdir))
+            raise RuntimeError("no SARIF: the report %s has no %s; a scan without its SARIF is not evidence "
+                               "(claude exited %d)" % (os.path.basename(rdir), SARIF_NAME, p.returncode))
         want = "CLAUDE-SECURITY-REVISION-%s.json" % head[:12]
         if stamps != [want]:
             raise RuntimeError("the revision stamp is %s, expected exactly %s (a scan of another commit, or of a "
                                "dirty tree, is not evidence for this one)" % (stamps or "missing", want))
         with open(os.path.join(rdir, want)) as f:
             meta["revision_stamp"] = json.load(f)
-        meta["plugin_version"] = plugin_version()
+        after = plugin_version()
+        if after != meta["plugin_version"]:
+            raise RuntimeError("claude-security changed from %s to %s during the scan; its result is not evidence "
+                               "for either" % (meta["plugin_version"], after))
         write_result(root, ingest(root, head, sarif, want, meta))
     except Exception as e:
         write_result(root, {"version": 1, "head": head, "error": str(e)[:600], "findings": [], **meta})
@@ -341,16 +393,50 @@ def worker(root, head):
             os.unlink(lock_file(root))
 
 
-def plugin_version():
-    """The installed claude-security plugin's version, from the plugin cache (read-only)."""
-    if FIXTURE:
-        return "fixture"
-    base = os.path.join(os.path.expanduser("~"), ".claude", "plugins", "cache", "claude-plugins-official",
-                        "claude-security")
+def installed_plugins_file():
+    """Claude Code's record of the plugins it installed (read-only). A fixture gate copy reads its own."""
+    if FIXTURE and os.environ.get("MOADIX_GUARD_ROOT"):
+        return os.path.join(os.environ["MOADIX_GUARD_ROOT"], "plugins", "installed_plugins.json")
+    return os.path.join(os.path.expanduser("~"), ".claude", "plugins", "installed_plugins.json")
+
+
+def plugin_install():
+    """The installed_plugins.json record of claude-security@moadix: the managed-scope one (the policy
+    installs it), else the only one. None when there is none, or more than one could be meant.
+    0.8.4: before this the gate took the last folder name in the plugin cache, which is the newest
+    version ever downloaded, not necessarily the one Claude Code runs."""
     try:
-        return sorted(os.listdir(base))[-1]
-    except OSError:
-        return "unknown"
+        with open(installed_plugins_file()) as f:
+            doc = json.load(f)
+    except (OSError, ValueError):
+        return None
+    recs = (doc.get("plugins") or {}).get(PLUGIN_KEY) if isinstance(doc, dict) and \
+        isinstance(doc.get("plugins"), dict) else None
+    if not isinstance(recs, list):
+        return None
+    recs = [r for r in recs if isinstance(r, dict)]
+    managed = [r for r in recs if r.get("scope") == "managed"]
+    pick = managed or recs
+    return pick[0] if len(pick) == 1 else None
+
+
+def plugin_version():
+    """The installed claude-security@moadix version, or "unknown"."""
+    v = (plugin_install() or {}).get("version")
+    return str(v) if v else "unknown"
+
+
+def version_problem(version):
+    """Why the gate takes no scan from this plugin version, or None."""
+    if version in TESTED_VERSIONS:
+        return None
+    if version == "unknown":
+        return ("claude-security is not installed as %s (no single record of it in %s), so the gate cannot tell "
+                "which version would scan; it takes scans only from a tested version (%s)" % (
+                    PLUGIN_KEY, installed_plugins_file(), ", ".join(TESTED_VERSIONS)))
+    return ("claude-security %s is installed, and the gate takes scans only from a version it has tested (%s). "
+            "Install the pinned one (docs/INSTALL.md, 0.8.4) or add this version to TESTED_VERSIONS in a MOADIX "
+            "release after testing it" % (version, ", ".join(TESTED_VERSIONS)))
 
 
 if __name__ == "__main__":
