@@ -273,19 +273,6 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
-## After 0.8.3: claude-plugins-official pinned (temporary)
-
-The managed policy now pins Anthropic's official marketplace to commit `3de591b90821c4739a5ce0971986ecd1ca0347a6`, which ships claude-security 0.12.0. Before this, the policy followed the marketplace's default branch, so claude-security could change under the gate without a MOADIX release.
-
-- The pin is the same `ref` in both places of `managed/managed-settings.json`: the marketplace's source under `extraKnownMarketplaces` and its entry in `strictKnownMarketplaces`. `managed/render_policy.py` accepts only this pinned form, and `tests/install/render.py` checks it.
-- **Temporary:** this pin stays until MF-71 pins claude-security in the gate. Then the marketplace pin is removed or replaced.
-
-The plugin version stays 0.8.3. Nothing changes in the gate, the hook, the checker program, the Keychain or the overlay. In **Terminal**, after the commit is pushed:
-
-1. `cd ~/moadix && /usr/bin/python3 tests/install/render.py`. The last line reads `<n> checks, <n> passed, 0 failed`.
-2. Close every Claude Code session, then run `managed/install.sh` again (it rewrites the managed policy).
-3. In a new Claude Code session, `/plugin marketplace update claude-plugins-official`, then `/plugin` shows claude-security **0.12.0**.
-
 ## Updating from 0.8.2 to 0.8.3
 
 0.8.3 changes how the gate builds a product's Dockerfiles (report: `docs/release-0.8.3-report.md`):
