@@ -1,6 +1,6 @@
-# Amendment 5 (2026-11-21, revised 2026-11-28) — Autonomy: the operator directs, MOADIX runs the workflow
+# Amendment 5 (2026-11-21, revised 2026-11-28 and 2026-12-04) — Autonomy: the operator directs, MOADIX runs the workflow
 
-Extends DESIGN.md and Amendments 1–4; overrides them where they differ. Proposed by the operator on 2026-11-21; revised with the operator's rulings and autonomy direction on 2026-11-28. Nothing here is built.
+Extends DESIGN.md and Amendments 1–4; overrides them where they differ. Proposed by the operator on 2026-11-21; revised with the operator's rulings and autonomy direction on 2026-11-28; operator policies and the decision inbox (section 12) added on 2026-12-04. Nothing here is built.
 
 Build only after one product has passed every phase on the current design. Every part is off by default and is turned on per product through ADOPT.
 
@@ -11,9 +11,9 @@ Goal, in the operator's words: "I initialize a product, provide its initial busi
 Three levels of autonomy:
 - **Execution:** the agent does routine work without asking.
 - **Validation:** the agent checks its own work, fixes failures and re-verifies. Passing must never come from weakening a check (section 4).
-- **Escalation:** the agent asks only for a business decision, a significant architectural trade-off, an unresolved risk, a mandatory gate, or an authorization outside its scope.
+- **Escalation:** the agent escalates only a business decision, a significant architectural trade-off, an unresolved risk, a mandatory gate, or an authorization outside its scope. Apart from the mandatory gates, an escalation goes to the decision inbox and does not pause the run (section 12).
 
-Unchanged: the agent never silently waives a finding, bypasses a mandatory check, invents a business decision, or acts on production. Accepting a risk, skipping a failing check and changing the gate's governance stay operator decisions with a code.
+Unchanged: the agent never silently waives a finding, bypasses a mandatory check, invents a business decision, or acts on production. Accepting a risk, skipping a failing check and changing the gate's governance stay operator decisions with a code. The operator may make the first of these in advance, through the risk-appetite policy approved at phase 0 or 4 (12.1).
 
 ## 1. The seven mandatory gates
 
@@ -33,7 +33,7 @@ Ruling R1 (2026-11-28): phase 9 is not on this list.
 
 ### 1.1 The approval package
 
-At a mandatory gate, the agent prepares one package: the deliverables, the decisions taken since the last gate (including every auto-closed phase with its counts and MINORs file), the assumptions, the open risks, and the exact line the operator must send. Reporting progress never needs an approval.
+At a mandatory gate, the agent prepares one package: the deliverables, the decisions taken since the last gate (including every auto-closed phase with its counts and MINORs file, every `POLICY-ACCEPT`, and every inbox item answered since the last gate), the inbox items still open, the assumptions, the open risks, and the exact line the operator must send. Reporting progress never needs an approval.
 
 ## 2. Clean phases close themselves
 
@@ -51,8 +51,9 @@ All must hold on the current commit (ruling R2: clean means clean):
 | No exception | No waiver, no PROCEED-PAST, no frozen BLOCKER in this phase. |
 | Risk acceptance | Nothing awaits operator acceptance: in phase 9, no unaccepted unfixed scanner finding (0.8.2) and no residual risk added or changed since the last acceptance. |
 | Carries | Every carry addressed to this phase is settled. |
-| Questions | Every question has an operator answer, or there were none. |
-| Proposals | Nothing pending in `.sdlc-proposals/`. |
+| Questions | Every question has an operator answer, or is an inbox item whose strict option the phase's deliverables apply (12.6). |
+| Proposals | Nothing pending in `.sdlc-proposals/` that the phase relies on. A policy proposal in phase 4 always needs `APPROVE 4` (12.1). |
+| Decision inbox | No open item leaves something awaiting the operator in this phase: an unaccepted risk, a waiver or a `PROCEED-PAST` (12.6). |
 | Budget | Inside the critic-run limit and the cost budget. |
 
 If any fails, the phase needs one operator command, and only one (section 5).
@@ -69,7 +70,7 @@ Each is requested by the agent with a code-free command, checked by the gate aga
 
 ### 3.1 Fix before escalating
 
-On any finding, the agent first tries to fix it, re-runs the checks and re-verifies, within the phase's critic-run limit and cost budget. A waiver or PROCEED-PAST request to the operator must list the fix attempts and why each failed.
+On any finding, the agent first tries to fix it, re-runs the checks and re-verifies, within the phase's critic-run limit and cost budget. A waiver or PROCEED-PAST request to the operator, written as an inbox item (section 12), must list the fix attempts and why each failed. Under the fix-all policy, a MAJOR is never offered for waiver (12.1).
 
 ### 3.2 AUTO-REOPEN
 
@@ -115,19 +116,21 @@ A fix may not pass by loosening a check. The gate flags, and the phase's critic 
 | Command | Behaviour |
 |---|---|
 | `STATUS` | Read-only, no code. |
-| `REVIEW <ph>` | Read-only, no code. Lists everything that awaits the operator. |
-| `APPROVE <ph>` | Automatic for clean non-mandatory phases (AUTO-CLOSE). Explicit, with a code, at the seven mandatory gates. |
-| `APPROVE <ph> WITH-WAIVERS` | Explicit acceptance of unresolved findings. One code also accepts every pending ADOPT, waiver and risk REVIEW listed (Amendment 4 proposal 11). |
-| `WAIVE` | Explicit risk acceptance, after the agent's fix attempts (3.1). |
-| `PROCEED-PAST <ph>` | Explicit authorization. Never for security in phase 9. |
-| `ADOPT` | Explicit approval of governance changes. |
+| `REVIEW <ph>` | Read-only, no code. Lists everything that awaits the operator, including the open inbox items (section 12). |
+| `APPROVE <ph>` | Automatic for clean non-mandatory phases (AUTO-CLOSE). Explicit, with a code, at the seven mandatory gates, and for phase 4 when it sets or changes a policy (12.1). `APPROVE 0` and `APPROVE 4` adopt the policies the phase proposes. |
+| `APPROVE <ph> WITH-WAIVERS` | Explicit acceptance of unresolved findings. One code also accepts every pending ADOPT, waiver and risk REVIEW listed (Amendment 4 proposal 11). Refused for a MAJOR under the fix-all policy. |
+| `WAIVE` | Explicit risk acceptance, after the agent's fix attempts (3.1). Refused for a MAJOR under the fix-all policy. |
+| `PROCEED-PAST <ph>` | Explicit authorization. Under the no-skipping policy, only for a check that is itself broken (12.1). Never for security in phase 9. |
+| `DECIDE <code>` | New. Answers the decision inbox in one batch: one `D-n <option>` line per item, with one code. An answer may relax a strict choice, and the agent applies it (12.4). |
+| `POLICY-ACCEPT` | Not a command. A signed ledger line written by the gate when a risk is accepted under the risk-appetite policy (12.1). |
+| `ADOPT` | Explicit approval of governance changes, including a change to a policy after phase 0 or 4. |
 | `REOPEN <ph>` | AUTO-REOPEN under 3.2; the operator's code for mandatory gates and anything outside 3.2. |
 | `UNCARRY` | CARRY-SETTLED under 3.3; the operator's code to drop an unresolved carry. |
 | `COLLAPSE` | AUTO-COLLAPSE under 3.4; the operator's code otherwise. |
 | `INIT` | Operator-initiated, once per product. |
-| `ANSWER` | Code-free answers, one round per phase where possible. |
+| `ANSWER` | Code-free answers to questions, one round per phase where possible. Cannot relax a strict choice (12.4). |
 
-Target: clean phases need no command; any other non-mandatory phase needs at most one code.
+Target: clean phases need no command; any other non-mandatory phase needs at most one code. Outside the mandatory gates, the operator's routine is one `DECIDE` a day.
 
 ## 6. Orchestrated phase agents (optional execution mode)
 
@@ -169,7 +172,7 @@ Each builder may write only its authorized phase files, as the gate's path map g
 
 ### 6.5 Recovery and resumption
 
-All progress is persisted: phase status and ledger in `.sdlc/`, deliverables committed per task, the handoff contract and the receipts stored by the gate. If a builder fails or a session ends, a fresh orchestrator rebuilds its position from `STATUS` and the ledger, and a fresh builder continues from the last commit with a new brief. A task that was in progress is resumed or restarted, never lost silently; a builder that fails twice on the same task stops the run (section 7).
+All progress is persisted: phase status and ledger in `.sdlc/`, deliverables committed per task, the handoff contract and the receipts stored by the gate. If a builder fails or a session ends, a fresh orchestrator rebuilds its position from `STATUS` and the ledger, and a fresh builder continues from the last commit with a new brief. A task that was in progress is resumed or restarted, never lost silently; a builder that fails twice on the same task blocks that task and becomes an inbox item (12.3); the run stops only under section 7.
 
 ### 6.6 Parallel work
 
@@ -183,7 +186,24 @@ Before orchestration is relied on for a real product:
 
 ## 7. When the run stops
 
-The orchestrator stops, reports, and never retries on its own when: a mandatory gate is ready (with its package, 1.1); a question round needs the operator; a phase is not clean and needs one code; a budget is crossed; a validator is UNKNOWN; a builder fails twice; an AUTO action is refused; or the gate reports an integrity failure.
+Ruling R8 (2026-12-04) replaces the earlier list of stop conditions. The run, whether single-agent or orchestrated, stops only when every remaining path depends on an open item (12.5). For example:
+- a mandatory gate is ready (with its package, 1.1);
+- the release;
+- a risk outside the policy with no strict fix, in a phase that every remaining path must pass;
+- the only remaining task is blocked;
+- the gate reports an integrity failure, after which it refuses every command.
+
+The following no longer stop the run on their own. Each is an inbox item: the agent takes the strictest option (12.3) and continues with the work that does not depend on it.
+- a question round;
+- a phase that is not clean and needs one code;
+- a crossed budget;
+- a validator UNKNOWN;
+- a builder that fails twice;
+- a refused AUTO action.
+
+Any of them stops the run when it leaves no other path.
+
+When it stops, the agent reports the blocking items, each with its recommendation and the `DECIDE` line that would unblock it. It never retries on its own.
 
 ## 8. What does not change
 
@@ -203,10 +223,17 @@ The one-time code, the signed ledger, the rule that a confirmed high finding can
 | Reopen the threat model on its own (R7) | Security requirements could be quietly weakened | 3.2.1: add or strengthen only; removing or weakening a SEC-ID is escalated |
 | Builders modify only their own files | Some files are shared by every phase | 6.4: shared files only through gate-listed append-only operations |
 | Correction limit per issue (R6) | A per-issue limit alone allows many reopens in total | Each issue gets three cycles; the critic-run limit and the cost budget still cap the phase |
+| Never pause for a decision (R8) | Section 7 stopped the run for questions, unclean phases, budgets, UNKNOWNs, failed builders and refused AUTO actions | 12.2, 12.3 and section 7: each is an inbox item; the agent takes the strictest option and continues; the run stops only when every remaining path depends on an open item |
+| Policies approved in phase 4 (R8) | Phase 4 is not a mandatory gate and could auto-close | 12.1: a phase 4 that sets or changes a policy needs `APPROVE 4` with a code; a later change is `ADOPT` |
+| Risk appetite accepts risks without a code (R8) | Section 0: accepting a risk is an operator decision with a code | The policy is that decision, made in advance with a code; it covers only risks a code could accept today, never payments or customer data, never a fixable or confirmed high finding; each use is a signed `POLICY-ACCEPT`, listed in the next package |
+| Fix-all (R8) | `WAIVE` and `APPROVE WITH-WAIVERS` accept unresolved MAJORs | Both are refused for a MAJOR while the policy is on; an unfixable MAJOR is an inbox item and its phase stays open |
+| No skipping (R8) | `PROCEED-PAST` passed any failing check | Only a check that is itself broken, with the defect named; never security in phase 9 |
+| Answers relax strict choices (R8) | A relaxation can reach a phase that has already closed | 12.4: open phase directly; closed non-mandatory phase by AUTO-REOPEN, counted toward R6; mandatory gate only by `REOPEN` with a code |
+| Daily review (R8) | A strict choice can stand for a day and cause rework when relaxed | Strict choices are the safe default by design; `STATUS` shows the age of the oldest item; the critic-run limit and the cost budget still cap the rework |
 
 ## 10. Build order
 
-1. Sections 2, 3.3, 3.4, 4 and 5 (auto-close, carry settling, auto-collapse, the weakening check, one code per phase), with attack-corpus cases. Prove on a size S product.
+1. Sections 2, 3.3, 3.4, 4, 5 and 12 (auto-close, carry settling, auto-collapse, the weakening check, one code per phase, the policies and the decision inbox), with attack-corpus cases. Prove on a size S product.
 2. Section 3.1 and 3.2 (fix-first, AUTO-REOPEN), after the fix lane (Amendment 4 proposal 8).
 3. The 6.7 spike on Claude Code's agent limits, with its report.
 4. Section 6, sequential builders, with the handoff contract, decision registry, write scopes and recovery.
@@ -226,3 +253,87 @@ All decided on 2026-11-28:
 - R6: three unsuccessful correction cycles per issue; each AUTO-REOPEN for the issue counts as one.
 - R7: AUTO-REOPEN of phase 4 allowed, counted toward R6, with no automatic waiver or bypass, escalation of unresolved critical and high risks, and a full audit trail (3.2.1).
 - Orchestration: optional per product, single agent by default for small products, with the requirements in section 6.
+
+Decided on 2026-12-04:
+- R8: operator policies (fix-all, no skipping, risk appetite), set once per product in phase 0 or 4 and approved at that phase; the decision inbox `sdlc/DECISIONS-PENDING.md`, where the agent records anything outside the policies, takes the strictest option and continues; one daily `DECIDE` with one code; the run stops only when every remaining path depends on an open item (section 12).
+
+## 12. Operator policies and the decision inbox
+
+Decided by the operator on 2026-12-04 (ruling R8). Where this section differs from sections 0 to 9, this section wins; those sections are updated to match.
+
+### 12.1 Policies, set once per product
+
+Three policies are set once per product, in phase 0 or phase 4. They are written to `.sdlc-proposals/policies.yaml` and take effect only through the explicit approval of that phase (`APPROVE 0 <code>` or `APPROVE 4 <code>`). The reply names the policies it adopts. A phase 4 that sets or changes a policy cannot auto-close (section 2), even though phase 4 is not one of the seven mandatory gates. Changing a policy later is an `ADOPT` with a code.
+
+| Policy | What it says | Effect |
+|---|---|---|
+| Fix-all | MAJORs are fixed, never waived. | `WAIVE` of a MAJOR, or `APPROVE WITH-WAIVERS` that covers one, is refused while the policy is on. A MAJOR the agent cannot fix becomes an inbox item (12.2), and the phase stays open. BLOCKERs are fixed as before. MINORs go to the phase's MINOR file. |
+| No skipping | `PROCEED-PAST` only when a check itself is broken. | A broken check is a gate defect: the check fails or cannot run whatever the product does (for example MF-58, MF-66). The agent's request names the defect and shows that the product meets the check's intent. A failure that the product causes is never a reason for `PROCEED-PAST`. Security never passes phase 9 by `PROCEED-PAST`, broken check or not (section 8). |
+| Risk appetite | Which residual risks may be accepted without the operator. | See below. |
+
+**Risk appetite.** The policy names the risks the gate may accept on the operator's behalf. One example: a local or internal product may auto-accept a vulnerability that has no fix, when the product shows it is unreachable (path:line evidence) and guards it (a test or a product rule that fails if it becomes reachable). Limits that no policy can lift (the gate refuses such a policy file):
+- A product with payments or customer data never auto-accepts. The gate reads this from phase 0: a money flow in scope (B22) or personal data of customers in the data inventory.
+- Only a risk the operator could accept with a code today may be auto-accepted, for example an unfixed image finding that `APPROVE 9` accepts (0.8.2). A fixable finding, or a confirmed high finding in the product's own code, is never accepted, by policy or otherwise.
+- Each auto-acceptance is a signed ledger line of its own type (`POLICY-ACCEPT`). It records the finding, the evidence digests and the policy digest, and it is listed in the next approval package (1.1) and in `STATUS`.
+
+### 12.2 The decision inbox
+
+Anything outside the policies is written to `sdlc/DECISIONS-PENDING.md`, one entry per item:
+
+| Field | Content |
+|---|---|
+| ID | `D-n`, never reused |
+| Phase and date | When it came up |
+| What happened | The finding, check or question, with path:line or evidence references |
+| Choice taken | The strictest option (12.3), already applied |
+| Options | Every option, the strict one first |
+| Recommendation | The agent's recommendation and why |
+| Blocks | What depends on the item, or "nothing" |
+
+The file is shared by every phase. It is written only through the gate's append-only operations (6.4), in both single-agent and orchestrated mode. Answered items move to the decision registry `sdlc/decisions.md` (6.3), with the answer and the ledger sequence. The registry is available in both modes.
+
+The agent never pauses for an inbox item. It takes the strictest option, records the item and continues with the work that does not depend on the item.
+
+### 12.3 The strictest option
+
+| Item | Strictest option |
+|---|---|
+| A finding the agent cannot fix | Not waived: the phase stays open, and other work continues |
+| A check the agent believes is broken | Not passed: no `PROCEED-PAST` until the operator answers |
+| A risk outside the policy | Not accepted. If a strict fix exists (remove the feature, change the base image, close the route), it is applied. If none exists, the path that needs the acceptance is blocked |
+| A validator UNKNOWN | Counted as FAIL |
+| A carry that is not resolved | Stays carried |
+| A collapse that no ruling covers | The phase runs in full |
+| A governance proposal (`ADOPT`) | Not adopted: the work continues on the current settings |
+| A business question | No new commitment: the agent builds only what does not depend on the answer, or uses the narrower reading, recorded as an assumption, never as a decision (section 0) |
+| The critic-run limit or the cost budget crossed | No further spend on that path |
+| A builder that failed twice on a task | The task is blocked, and other tasks continue |
+| A refused AUTO action | Not done |
+
+### 12.4 Answers
+
+The operator reviews the inbox daily and answers every item in one batch with one code: `DECIDE <code>`, followed in the same message by one line per item, `D-n <option>`. Items not named stay open. The gate logs the message and its hash, and the agent works from the gate's copy (as for `ANSWER`, ruling R4). Code-free `ANSWER` stays for questions, but it cannot relax a strict choice.
+
+An answer may relax a choice: it may accept a waiver, allow a `PROCEED-PAST` for a broken check, accept a risk, or choose a wider reading. The agent then applies it:
+- in an open phase, directly;
+- in a closed non-mandatory phase, by AUTO-REOPEN (3.2), with the item as its cause. The item's cycles count toward R6;
+- in a mandatory gate's phase (section 1), only by `REOPEN` with a code and a new `APPROVE`, as before.
+
+A relaxation is limited by the same rules as the operator's own command: `DECIDE` cannot waive a confirmed high finding or pass security past phase 9, and it cannot accept a risk that a code could not accept.
+
+`STATUS` shows the number of open items and the age of the oldest. The approval package (1.1) lists every item answered since the last gate and every item still open.
+
+### 12.5 The only stop
+
+The run stops only when every remaining path depends on an open item. Examples:
+- a mandatory gate is ready, so the next phase needs the operator's `APPROVE`;
+- the release (phase 11, or 11b);
+- a risk outside the policy with no strict fix, in a phase that every remaining path must pass;
+- the only remaining task is blocked;
+- an integrity failure, after which the gate refuses every command.
+
+When it stops, the agent reports the items that block, each with its recommendation, and the `DECIDE` line that would unblock it. It never retries on its own.
+
+### 12.6 Auto-close with open items
+
+A phase whose deliverables apply the strict option of each of its open items may auto-close (2.1). The items stay in the inbox. Where the strict option leaves something awaiting the operator (an unaccepted risk, a waiver, a `PROCEED-PAST`), the phase is not clean and stays open.
