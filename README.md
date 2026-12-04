@@ -110,6 +110,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel082/run.py       # 0.8.2: unfixed image High/Critical accepted only by APPROVE 9 (ledger set), scans of the images the gate builds, exempted ACs, list items with a colon
 /usr/bin/python3 tests/rel083/run.py       # 0.8.3: OS packages in gate builds: every apk add / apt-get install pinned (pkg=version), no upgrades, no fallback; Alpine and Debian package servers for builds only
 /usr/bin/python3 tests/rel084/run.py       # 0.8.4: claude-security pinned in MOADIX's marketplace (git-subdir, sha 3de591b), installed version from installed_plugins.json, tested versions only, no SARIF no pass
+/usr/bin/python3 tests/rel090/run.py       # 0.9.0: Amendment 5 part 1: AUTO-CLOSE countersigned by the next code, CARRY-SETTLED, AUTO-COLLAPSE, the weakening check, pytm by size (MF-30)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

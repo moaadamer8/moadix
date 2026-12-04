@@ -166,6 +166,12 @@ def plan(root):
                 _validate_overrides(doc)
             if parts[1] == "product-tools.yaml":
                 _validate_tools(doc)
+            if parts[1] == "autonomy.yaml":  # 0.9.0: never a mandatory gate, never orchestration (not built)
+                from . import auto
+                try:
+                    auto.validate_settings(doc)
+                except auto.SettingsError as e:
+                    raise ProposalError(str(e)) from None
             target = os.path.join(root, state.SDLC, "config", parts[1])
             out.append((rel, target, raw, {"kind": "config"}))
         elif rel == "product.yaml":

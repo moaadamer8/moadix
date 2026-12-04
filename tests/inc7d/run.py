@@ -307,7 +307,19 @@ def test_applicability_and_inputs():
     files["stryker.conf.js"] = "module.exports = {}\n"
     files["likec4.config.ts"] = "export default {}\n"
     m = product("execmissing", files)
-    for gate, want in (("pytm", "needs tm/model.py"), ("eslint", "package-lock.json is required"),
+    # 0.9.0 (MF-30): pytm without tm/model.py fails at size M and L; at size S (the fixture BRD) it does not run
+    rc, out = run(m, "pytm")
+    record(G, "pytm at size S without tm/model.py: N/A by the size rule (MF-30)",
+           rc == 0 and "N/A" in out and "size S" in out and not calls(), out)
+    brd = os.path.join(m, "sdlc", "00-brd.md")
+    with open(brd) as f:
+        text = f.read()
+    with open(brd, "w") as f:
+        f.write(text.replace("- **Size:** S", "- **Size:** M"))
+    E.commit(m, "size M")
+    rc, out = run(m, "pytm")
+    record(G, "pytm: needs tm/model.py (size M)", rc == 1 and "needs tm/model.py" in out and not calls(), out)
+    for gate, want in (("eslint", "package-lock.json is required"),
                        ("dependency-cruiser", "needs .dependency-cruiser.json"), ("likec4", "needs model sources"),
                        ("stryker", "stryker.conf.js) is refused"), ("likec4", "likec4.config.ts) is refused")):
         rc, out = run(m, gate)

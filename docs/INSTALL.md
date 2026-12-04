@@ -273,6 +273,58 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.8.4 to 0.9.0
+
+0.9.0 builds Amendment 5 part 1, increment 1a of `docs/ROUND-0.9-PLAN.md` (report: `docs/release-0.9.0-report.md`). Everything new is **off** until you adopt it per product.
+
+- **Clean phases close themselves.** Once adopted, a phase that is not a mandatory gate (0, 2, 6, 11, 11b, 12, B) closes when its validators pass on the current commit and nothing awaits you: no waiver recorded in the phase, no frozen BLOCKER, no unaccepted unfixed finding, no carry settled by N/A, no pending proposal, and no change that loosens a check without an ADR. The gate does this itself (AUTO-CLOSE). The agent cannot ask for it.
+- **Countersigned by your next code (ruling R10).** The checker still writes a ledger line only after a valid code. The gate's own actions go to `.sdlc/auto.jsonl` and take effect at once. Your next recorded command (any of them) signs them: its ledger line carries the sha256 of `.sdlc/auto-signed/<seq>.jsonl`. `STATUS` lists the actions still awaiting your signature. A changed or missing journal or archive is an INTEGRITY FAILURE.
+- **Carries settle themselves** when the phase's COVERAGE.md settles them with a section and the critic raises nothing on them (CARRY-SETTLED, inside the AUTO-CLOSE). A carry settled by N/A still needs you (`UNCARRY`).
+- **11b collapses itself under the WEB ruling** (AUTO-COLLAPSE). A size-profile collapse (1, 6b, 10c at size S) happens by itself only for the phases you list under `collapse_by_size`.
+- **The weakening check.** REVIEW and the gap critic's brief list the phase's commits that delete or skip a test, drop or widen an assertion, loosen a threshold or timeout, narrow a scan, or add an allowlist entry or an inline suppression. A flag blocks AUTO-CLOSE until an ADR names the commit. It never blocks your APPROVE.
+- **MF-30.** At size S, check-exec-pytm-4 runs only when the phase has `tm/model.py`.
+
+To turn it on in a product, have the agent propose `.sdlc-proposals/config/autonomy.yaml`, for example:
+
+```yaml
+auto_close: on            # or a list of phase labels
+auto_collapse: on         # 11b under WEB
+collapse_by_size: [10c]   # optional
+```
+
+and type `ADOPT <code>`. ADOPT refuses a mandatory gate in either list, an unknown key, or `orchestration: on` (not built).
+
+It changes `gate/auto.py` and `gate/weakening.py` (new), `gate/state.py`, `gate/opcmd.py`, `gate/validate.py`, `gate/autoval.py`, `gate/adopt.py`, `gate/verify.py`, `gate/critic.py`, `gate/contract.py`, `gate/v1/hlib.py`, `gate/v1/check_exec.py`, `gate/v1/check_approvals.py` and `gate/v1/build_scorecard.py`, and adds `tests/rel090`. Nothing changes in the hook's rules, the checker program, the Keychain, the managed policy or the overlay.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.0"`.
+
+**2. Run the Terminal-only checks.** The new suite runs inside Claude Code too; the corpus and the install dry run need Terminal (test keychains).
+
+```
+cd ~/moadix
+/usr/bin/python3 tests/rel090/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
+/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.0
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.0**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.0 -m "MOADIX 0.9.0" && git push origin v0.9.0`.
+
+**In a product.** Nothing changes until you adopt `autonomy.yaml`. Existing ledgers replay unchanged.
+
 ## Updating from 0.8.3 to 0.8.4
 
 0.8.4 pins Claude Security, the phase-9 finding source, in MOADIX itself (report: `docs/release-0.8.4-report.md`):

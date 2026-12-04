@@ -366,6 +366,13 @@ def applies(root, st, gate, label):
     if not topic:
         return False, "gate %s has no phase %s" % (gate, label)
     ents = contract.coverage_entries(root, st, label) or {}
+    if gate == "pytm" and str(label) == "4":
+        # 0.9.0 (task-tracker MF-30): the size rule turns pytm on at size M (and L, which builds on M). At S and XS
+        # the gate runs it only when the phase chose it (tm/model.py exists); an undeclared size runs it.
+        size, _ruling = contract.size_and_ruling(root, st)
+        if size in ("S", "XS") and not os.path.isfile(os.path.join(root, "tm", "model.py")):
+            return False, ("size %s: the size rule turns pytm on at size M and L; this phase has no tm/model.py, "
+                           "so the gate does not run it" % size)
     e = ents.get(topic)
     if e is not None and e.get("na") is not None:
         return False, "%s is N/A in %s (%s); the gap critic judges that reason" % (

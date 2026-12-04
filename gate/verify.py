@@ -623,6 +623,22 @@ def build_brief(root, st, name, role, base, hd, required):
     return "\n".join(L) + "\n"
 
 
+def weakening_section(root, st, label, hd):
+    """0.9.0 (Amendment 5 section 4): the phase's changes that loosen a check, for the critic to review."""
+    from . import weakening
+    try:
+        fl = weakening.judged(root, base_commit(st, label), hd)
+    except Exception as e:
+        return ["", "## Changes that loosen a check", "- (the gate could not read the phase's commits: %s)" % e]
+    if not fl:
+        return []
+    return ["", "## Changes that loosen a check (Amendment 5 section 4)",
+            "The gate flagged these changes in the phase's commits. Review each one: a change that weakens what a "
+            "check verifies, with no reason the phase's documents give, is a MAJOR on the topic it affects. A flag "
+            "with no ADR naming its commit keeps the phase from closing by itself; the ADR is the builder's to write, "
+            "not yours."] + ["- %s" % t for t in weakening.text(fl, 40)]
+
+
 def critic_brief(root, st, name, role, base, hd, required):
     """Increment 7 (Amendment 3 section 1): the gap critic's brief, from the gate's topic
     catalogue and the scope's files only. Deterministic for the same artifacts."""
@@ -691,6 +707,7 @@ def critic_brief(root, st, name, role, base, hd, required):
           "operator has not overridden is not a finding by itself."]
     from . import critic
     L += critic.brief_sections(root, st, label, hd, active_waivers(st), required)
+    L += weakening_section(root, st, label, hd)
     L += ["", "## Evidence",
           "Write exactly one file with the Write tool: %s" % ev,
           "It is JSON with these keys and no others (gate/config/critic.schema.json):",

@@ -110,7 +110,10 @@ def main():
                   % (p.get("label"), p.get("name"), mode, p.get("approver"), ev_txt, flag))
 
     if not args.quiet:
-        pending = [p for p in hlib.phases_of(doc) if str(p.get("status")) != "APPROVED"]
+        auto = [p for p in hlib.phases_of(doc) if str(p.get("status")) == "AUTO-CLOSED"]
+        if auto:  # 0.9.0 (Amendment 5): closed by the gate on a clean phase, listed in the next approval package
+            print("\n  auto-closed by the gate: %s" % ", ".join(str(x.get("label")) for x in auto))
+        pending = [p for p in hlib.phases_of(doc) if str(p.get("status")) not in ("APPROVED", "AUTO-CLOSED")]
         if pending:
             print("\n  not yet approved: %s" % ", ".join(str(x.get("label")) for x in pending))
 

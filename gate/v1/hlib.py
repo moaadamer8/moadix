@@ -430,6 +430,7 @@ PRODUCT_CONFIG = frozenset({
     "mobile.yaml", "traceability-exemptions.yaml", "hardcoded-state-exemptions.yaml",
     "product-tools.yaml",  # increment 5: the gate-run tools' product settings (images, load, live, env, release)
     "coverage-overrides.yaml",  # increment 7: the operator's overrides of the size rule (turn_on, na)
+    "autonomy.yaml",  # 0.9.0 (Amendment 5): auto-close, auto-collapse (gate/auto.py)
 })
 
 
@@ -484,7 +485,8 @@ def rel_to_root(path, root, cwd=None):
 # Phase model
 # --------------------------------------------------------------------------
 
-STATUSES = ("draft", "in-review", "APPROVED", "PROCEED-PAST")  # 0.7.0: PROCEED-PAST closes a phase
+STATUSES = ("draft", "in-review", "APPROVED", "PROCEED-PAST", "AUTO-CLOSED")  # 0.7.0: PROCEED-PAST closes a phase;
+# 0.9.0: AUTO-CLOSED (Amendment 5) closes one too, and is never shown as APPROVED
 
 
 def load_phase_doc(root):
@@ -572,9 +574,9 @@ def v1_phase_doc(st):
     for i, p in enumerate(st.get("phases") or []):
         status = str(p.get("status") or "draft")
         ph = {"id": int(p.get("id", i)), "label": str(p.get("label")), "name": p.get("name"),
-              "status": "APPROVED" if status == "APPROVED" else
-                        ("PROCEED-PAST" if status == "PROCEED-PAST" else "draft"),
-              "approver": "operator" if status == "APPROVED" else None,
+              "status": status if status in ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED") else "draft",
+              "approver": "operator" if status == "APPROVED" else ("gate (auto-close)" if status == "AUTO-CLOSED"
+                                                                   else None),
               "timestamp": p.get("at"), "evidence": []}
         if status == "APPROVED" and str(p.get("label")) in facts:
             ph.update(facts[str(p.get("label"))])
@@ -684,7 +686,7 @@ def current_phase_id(doc, root_dir=None):
     """
     skip = collapsed_labels(root_dir) if root_dir else set()
     for p in phases_of(doc):
-        if str(p.get("status")) != "APPROVED" and str(p.get("label")) not in skip:
+        if str(p.get("status")) not in ("APPROVED", "AUTO-CLOSED") and str(p.get("label")) not in skip:
             return int(p["id"])
     return None
 

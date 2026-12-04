@@ -60,7 +60,9 @@ If any fails, the phase needs one operator command, and only one (section 5).
 
 ### 2.2 Recording
 
-The gate's worker closes the phase; the agent cannot request it. Ledger line type `AUTO-CLOSE`, signed, with validator and evidence digests, the policy digest and finding counts. It can never be read as an `APPROVE`. `STATUS` shows `AUTO-CLOSED`. `REOPEN` works on it as on an approved phase.
+The gate's worker closes the phase; the agent cannot request it. Ledger line type `AUTO-CLOSE`, signed, with validator and evidence digests, the policy digest and finding counts.
+
+Ruling R10 (2026-12-04): **countersigned, not signed without a code.** The checker keeps its rule that a ledger line exists only after a valid operator code. The gate writes `AUTO-CLOSE`, `AUTO-COLLAPSE` (and later `POLICY-ACCEPT` and `FIX-LANE`) to the gate-only journal `.sdlc/auto.jsonl`, and they take effect at once. The next operator command the gate records signs every pending journal entry: the entries go to `.sdlc/auto-signed/<seq>.jsonl`, and the line's payload carries that file's sha256 (the checker caps a payload at 16 KiB). Between codes the state rests on files the agent cannot write, the same trust APPROVE places in validator results. Built in 0.9.0. It can never be read as an `APPROVE`. `STATUS` shows `AUTO-CLOSED`. `REOPEN` works on it as on an approved phase.
 
 Ruling R3 (2026-11-28): no `pause_after`. The run keeps going until something needs the operator.
 
@@ -257,6 +259,7 @@ All decided on 2026-11-28:
 Decided on 2026-12-04:
 - R8: operator policies (fix-all, no skipping, risk appetite), set once per product in phase 0 or 4 and approved at that phase; the decision inbox `sdlc/DECISIONS-PENDING.md`, where the agent records anything outside the policies, takes the strictest option and continues; one daily `DECIDE` with one code; the run stops only when every remaining path depends on an open item (section 12).
 - R9: the precondition at the top of this amendment ("build only after one product has passed every phase") is waived for round 0.9 (`docs/ROUND-0.9-PLAN.md`): task-tracker's run is the evidence. Part 1 (section 10, item 1) is built now and proven on task-tracker's remaining phases and on a fresh size S product. `DECIDE <code>` and the phase 4 rule of 12.1 are confirmed.
+- R10: code-free gate actions are countersigned by the next operator code, through the journal `.sdlc/auto.jsonl` and the archive `.sdlc/auto-signed/<seq>.jsonl` (2.2). The checker is unchanged.
 
 ## 12. Operator policies and the decision inbox
 

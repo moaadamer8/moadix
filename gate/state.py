@@ -143,14 +143,21 @@ def verify_ledger(root, product_id):
 
 
 def decode_payload(entry):
+    if isinstance(entry.get("_payload"), dict):  # 0.9.0: an auto line (countersigned or pending)
+        return entry["_payload"]
     try:
         return json.loads(base64.b64decode(entry.get("payload_b64") or "e30=").decode())
     except (ValueError, binascii.Error):
         return {}
 
 
-DONE = ("APPROVED", "PROCEED-PAST", "COLLAPSED")
-PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE")
+DONE = ("APPROVED", "PROCEED-PAST", "COLLAPSED", "AUTO-CLOSED")
+# 0.9.0 (Amendment 5): a phase closed by a decision, the operator's or the gate's own under the adopted
+# autonomy settings. AUTO-CLOSED is never APPROVED: it is shown, listed and reopened as itself.
+DECIDED = ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED")
+AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE")
+AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B"})
+PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE") + AUTO_VERBS
 
 
 def _fresh_phases(table):
@@ -173,6 +180,21 @@ def _apply(phases, verb, e, pl):
         ph.update(status="PROCEED-PAST", seq=e["seq"], at=e["ts"], note=pl.get("reason"),
                   commit=pl.get("source_commit"),
                   evidence=[{"validator": v, "result": "fail"} for v in (pl.get("failing") or [])] or None)
+    elif verb == "AUTO-CLOSE":
+        # 0.9.0 (Amendment 5 section 2.2): closed by the gate on a clean phase; never read as an APPROVE.
+        val = pl.get("validation") or {}
+        ph.update(status="AUTO-CLOSED", seq=e["seq"], at=e["ts"],
+                  note="auto-closed by the gate (%s)" % ("countersigned" if e.get("_auto") == "signed" else
+                                                         "awaiting countersignature"),
+                  commit=pl.get("source_commit"),
+                  evidence=[{"validator": r.get("validator"), "result": r.get("result"),
+                             "exit_code": r.get("exit_code")} for r in (val.get("results") or [])] or None)
+    elif verb == "AUTO-COLLAPSE":
+        ph.update(status="COLLAPSED", seq=e["seq"], at=e["ts"],
+                  note="auto-collapsed (%s): %s" % (pl.get("basis") or "ruling", pl.get("reason") or ""),
+                  commit=pl.get("source_commit"),
+                  evidence=[{"validator": v, "result": "not-run (collapsed)"} for v in (pl.get("checks_not_run") or [])]
+                  or None)
     elif verb == "COLLAPSE":
         # Increment 6 (item C): a size-profile collapse is a RECORDED ruling, not a silent skip.
         ph.update(status="COLLAPSED", seq=e["seq"], at=e["ts"], note=pl.get("reason"), commit=pl.get("source_commit"),
@@ -193,7 +215,24 @@ def _clean(phases):
     return [{k: v for k, v in p.items() if v is not None} for p in phases]
 
 
-def replay(product_id, entries):
+def _expand(entries, pending, signed):
+    """0.9.0: the ledger entries with each line's countersigned auto entries in front of it (they happened
+    before the operator's command; gate/auto.py load_signed), then the journal's pending ones (seq None)."""
+    out = []
+    for e in entries:
+        for a in (signed or {}).get(e["seq"]) or []:
+            if isinstance(a, dict) and str(a.get("action") or "").split(" ", 1)[0] in AUTO_VERBS:
+                out.append({"seq": e["seq"], "ts": a.get("ts") or e["ts"], "action": str(a["action"]),
+                            "_payload": a.get("payload") if isinstance(a.get("payload"), dict) else {},
+                            "_auto": "signed"})
+        out.append(e)
+    for a in pending or []:
+        out.append({"seq": None, "ts": a.get("ts"), "action": str(a.get("action")),
+                    "_payload": a.get("payload") if isinstance(a.get("payload"), dict) else {}, "_auto": "pending"})
+    return out
+
+
+def replay(product_id, entries, pending=(), signed=None):
     """Phase state from verified ledger entries.
 
     Increment 6 (Amendment 2): INIT's payload says whether the product was onboarded
@@ -222,20 +261,31 @@ def replay(product_id, entries):
                 elif c["status"] == "closed" and ids.get(c.get("closed_by"), -1) >= at:
                     c.update(status="open", closed_seq=None, closed_by=None)
             return
-        if verb not in ("APPROVE", "PROCEED-PAST"):
+        if verb not in ("APPROVE", "PROCEED-PAST", "AUTO-CLOSE"):
             return
         for item in pl.get("carries") or []:
             if isinstance(item, dict) and item.get("id"):
                 carries[str(item["id"])] = dict(item, scope=scope_name, status="open", seq=e["seq"])
-        if verb == "APPROVE":
+        if verb in ("APPROVE", "AUTO-CLOSE"):  # 0.9.0: AUTO-CLOSE settles carries cited in COVERAGE.md
             for cid in pl.get("carries_closed") or []:
                 c = carries.get(str(cid))
                 if c and c["status"] == "open" and c["scope"] == scope_name:
                     c.update(status="closed", closed_seq=e["seq"], closed_by=pl.get("phase"))
 
-    for e in entries:
+    rejected = []
+    for e in _expand(entries, pending, signed):
         verb = e["action"].split(" ", 1)[0]
         pl = decode_payload(e)
+        if verb in AUTO_VERBS:
+            fid0 = pl.get("feature")
+            sc = features[fid0]["phases"] if fid0 and fid0 in features else product
+            cur = _current(sc)
+            if (fid0 and (fid0 not in features or features[fid0]["status"] != "active")) or cur is None or \
+                    cur["label"] != pl.get("phase") or (verb == "AUTO-CLOSE" and pl.get("phase") in AUTO_MANDATORY):
+                rejected.append("%s (%s): phase %s is not the current phase%s" % (
+                    e["action"], "pending" if e.get("_auto") == "pending" else "ledger seq %s" % e["seq"],
+                    pl.get("phase"), " or is a mandatory gate" if verb == "AUTO-CLOSE" else ""))
+                continue
         if verb == "INIT":
             if pl.get("mode") == "onboarding":
                 mode = "onboarding"
@@ -336,6 +386,8 @@ def replay(product_id, entries):
         "_carries": carries,
         "_uncarried": sorted(uncarried),
         "_waiver_payload": wpay,
+        "_auto_pending": [{"action": a.get("action"), "ts": a.get("ts")} for a in pending or []],
+        "_auto_rejected": rejected,
     }
 
 
@@ -405,7 +457,17 @@ def current_state(root):
     if links:
         problems.append("hard link(s) to gate state: %s (a second path to these bytes bypasses .sdlc/ "
                         "protection)" % ", ".join(links))
-    st = replay(prod["product"], entries if ok else [])
+    pending, signed = [], {}
+    if ok:
+        from . import auto  # late: auto imports this module
+        signed, sprob = auto.load_signed(root, entries)
+        pending, _stale, jprob = auto.check(root)
+        problems.extend(sprob + jprob)
+        if jprob:
+            pending = []
+    st = replay(prod["product"], entries if ok else [], pending, signed)
+    if st.get("_auto_rejected"):
+        problems.extend("auto action refused by replay: %s" % r for r in st["_auto_rejected"])
     if ok:
         for path, want in rendered_files(root, st).items():
             on_disk = ""
@@ -436,7 +498,10 @@ def unverified_state(root):
             continue
         if isinstance(b, dict) and b.get("product") == prod["product"]:
             entries.append(b)
-    return replay(prod["product"], entries)
+    from . import auto  # 0.9.0: the gate's own actions, unchecked here like the rest
+    signed, _sp = auto.load_signed(root, entries)
+    pending = [j for j in auto.read(root) if "_malformed" not in j]
+    return replay(prod["product"], entries, pending, signed)
 
 
 def append_line(root, line_json):

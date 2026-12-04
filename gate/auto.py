@@ -1,0 +1,494 @@
+"""0.9.0 (Amendment 5 part 1): what the gate does without an operator code, and how it is countersigned.
+
+Off until the operator adopts `.sdlc-proposals/config/autonomy.yaml` (ADOPT <code>):
+
+  auto_close: on            # every phase that is not a mandatory gate; or a list of phase labels
+  auto_collapse: on         # a phase the platform ruling retires (11b under WEB) collapses by itself
+  collapse_by_size: [10c]   # size-profile collapses the operator chose in advance (each must be one the
+                            # size profile allows at the product's size)
+  orchestration: off        # Amendment 5 section 6 is not built; `on` is refused
+
+ADOPT refuses a file that names a mandatory gate (0, 2, 6, 11, 11b, 12, B) under auto_close or
+collapse_by_size, an unknown key, or orchestration on.
+
+Recording (ruling R10, 2026-12-04: countersign). The checker writes a ledger line only after a
+valid operator code, and that does not change. An action the gate takes on its own (AUTO-CLOSE,
+AUTO-COLLAPSE) goes to the journal `.sdlc/auto.jsonl` and takes effect at once. The next operator
+command the gate records (any verb, with its code) carries every pending journal entry in its
+payload (`countersigned`), so the signed ledger holds them, and the journal is emptied. Between
+codes the state rests on the journal, which only the gate writes (the agent cannot write
+.sdlc/: the hook and the sandbox refuse it), the same trust APPROVE already places in the
+validator results under .sdlc/cache/.
+
+The checker caps a payload at 16 KiB, so the operator's line carries a reference, not the
+entries: `countersigned: {"file": "auto-signed/<seq>.jsonl", "sha256", "count", "actions",
+"hashes"}`. The gate writes the entries to .sdlc/auto-signed/<seq>.jsonl before the checker
+records the line (and removes the file if it refuses). Replay reads the file and checks its
+sha256 against the signed one: a missing or changed file is an integrity failure.
+
+Each journal line: {"n", "after_seq", "prev", "ts", "action", "payload", "hash"}. `prev` chains
+the lines from the hash of the ledger's last line, `after_seq` is that line's seq, and `hash` is
+the sha256 of the line without it. A journal line that does not chain from the ledger's head,
+or names a seq other than the ledger's length, is an integrity failure. Replay applies an auto
+line only to the current phase of its scope, and AUTO-CLOSE never to a mandatory gate; any other
+is an integrity failure too (state.replay `_auto_rejected`).
+
+What "clean" means is Amendment 5 section 2.1, checked by `clean()`; the weakening check is
+gate/weakening.py.
+"""
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import time
+
+from . import state
+
+JOURNAL = "auto.jsonl"
+CONFIG = "autonomy.yaml"
+MANDATORY = state.AUTO_MANDATORY  # one definition (gate/state.py), declared in hardcoded-state-exemptions.yaml
+AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE")
+KEYS = ("auto_close", "auto_collapse", "collapse_by_size", "orchestration")
+MAX_STEPS = 20
+
+
+class SettingsError(Exception):
+    pass
+
+
+# ---------------------------------------------------------------- settings
+def _labels():
+    from . import pathmap
+    return set(pathmap.LABELS) | {"B"}
+
+
+def _onoff(v):
+    if v is True or str(v).lower() in ("on", "true", "yes"):
+        return True
+    if v is False or v is None or str(v).lower() in ("off", "false", "no"):
+        return False
+    return None
+
+
+def validate_settings(doc):
+    """Raise SettingsError when an autonomy.yaml proposal is not adoptable."""
+    if not isinstance(doc, dict):
+        raise SettingsError("autonomy.yaml must be a mapping")
+    bad = sorted(k for k in doc if k not in KEYS)
+    if bad:
+        raise SettingsError("autonomy.yaml: unknown key(s) %s; allowed: %s" % (", ".join(bad), ", ".join(KEYS)))
+    labels = _labels()
+    ac = doc.get("auto_close")
+    if isinstance(ac, list):
+        for x in ac:
+            if str(x) not in labels:
+                raise SettingsError("autonomy.yaml: auto_close names %r, which is not a phase" % x)
+            if str(x) in MANDATORY:
+                raise SettingsError("autonomy.yaml: auto_close names phase %s, a mandatory gate: it is always an "
+                                    "explicit APPROVE with a code (Amendment 5 section 1)" % x)
+    elif "auto_close" in doc and _onoff(ac) is None:
+        raise SettingsError("autonomy.yaml: auto_close is on, off or a list of phase labels")
+    if "auto_collapse" in doc and _onoff(doc.get("auto_collapse")) is None:
+        raise SettingsError("autonomy.yaml: auto_collapse is on or off")
+    cs = doc.get("collapse_by_size")
+    if cs is not None:
+        if not isinstance(cs, list):
+            raise SettingsError("autonomy.yaml: collapse_by_size is a list of phase labels")
+        for x in cs:
+            if str(x) not in labels or str(x) in MANDATORY:
+                raise SettingsError("autonomy.yaml: collapse_by_size names %r; only a phase that is not a mandatory "
+                                    "gate may be listed" % x)
+    if _onoff(doc.get("orchestration")):
+        raise SettingsError("autonomy.yaml: orchestration is not built (Amendment 5 section 6); leave it off")
+
+
+def settings(root):
+    """The adopted settings, or None when autonomy is not adopted (or the file does not validate)."""
+    p = os.path.join(root, state.SDLC, "config", CONFIG)
+    if not os.path.isfile(p):
+        return None
+    try:
+        from .v1 import hlib
+        with open(p, encoding="utf-8") as f:
+            doc = hlib.parse_yaml(f.read())
+        validate_settings(doc)
+    except Exception:
+        return None
+    ac = doc.get("auto_close")
+    close = {str(x) for x in ac} if isinstance(ac, list) else (
+        (_labels() - MANDATORY) if _onoff(ac) else set())
+    return {"close": close - MANDATORY, "collapse": bool(_onoff(doc.get("auto_collapse"))),
+            "by_size": {str(x) for x in (doc.get("collapse_by_size") or [])} - MANDATORY}
+
+
+# ---------------------------------------------------------------- the journal
+def journal_path(root):
+    return os.path.join(root, state.SDLC, JOURNAL)
+
+
+def _hash(obj):
+    body = {k: v for k, v in obj.items() if k != "hash"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
+def read(root):
+    p = journal_path(root)
+    if not os.path.exists(p):
+        return []
+    out = []
+    with open(p) as f:
+        for n, raw in enumerate(f, 1):
+            raw = raw.strip()
+            if not raw:
+                continue
+            try:
+                out.append(json.loads(raw))
+            except ValueError:
+                out.append({"_malformed": raw[:80], "_line": n})
+    return out
+
+
+def _ledger_head(root):
+    lines = state.read_ledger(root)
+    last = lines[-1] if lines else None
+    h = last.get("hash") if isinstance(last, dict) else None
+    signed = set()
+    if isinstance(last, dict) and isinstance(last.get("body"), str):
+        with contextlib.suppress(ValueError):
+            cs = state.decode_payload(json.loads(last["body"])).get("countersigned")
+            signed = {str(h) for h in (cs.get("hashes") or [])} if isinstance(cs, dict) else set()
+    return len(lines), (h or "GENESIS"), signed
+
+
+def check(root):
+    """(pending entries, stale count, problems): the journal lines still to countersign, checked
+    against the ledger's head. Lines the ledger's last line already countersigned are stale (the
+    journal was not emptied after the write): ignored here, removed by the next advance()."""
+    seq, prev, signed = _ledger_head(root)
+    pending, stale, problems = [], 0, []
+    for i, j in enumerate(read(root), 1):
+        if "_malformed" in j:
+            problems.append("auto journal line %d is not JSON" % i)
+            continue
+        if not all(k in j for k in ("n", "after_seq", "prev", "ts", "action", "payload", "hash")):
+            problems.append("auto journal line %d is malformed" % i)
+            continue
+        if j["hash"] in signed:
+            stale += 1
+            continue
+        if _hash(j) != j["hash"]:
+            problems.append("auto journal line %d: hash does not match its content" % i)
+        if j["after_seq"] != seq:
+            problems.append("auto journal line %d was written after ledger seq %s, but the ledger is at seq %d and "
+                            "its last line did not countersign it" % (i, j["after_seq"], seq))
+        if j["prev"] != prev:
+            problems.append("auto journal line %d does not chain from the line before it (or the ledger's head)" % i)
+        if str(j["action"]).split(" ", 1)[0] not in AUTO_VERBS:
+            problems.append("auto journal line %d: %r is not a gate action" % (i, j["action"]))
+        prev = j["hash"]
+        pending.append(j)
+    return pending, stale, problems
+
+
+@contextlib.contextmanager
+def _locked(root):
+    p = journal_path(root) + ".lock"
+    with open(p, "a") as f:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
+def _rewrite(root, items):
+    p = journal_path(root)
+    tmp = p + ".tmp"
+    with open(tmp, "w") as f:
+        f.write("".join(json.dumps(j, sort_keys=True) + "\n" for j in items))
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, p)
+
+
+def _append(root, action, payload):
+    """Append one gate action, chained (caller holds the lock and has checked the journal)."""
+    seq, prev, _signed = _ledger_head(root)
+    pending, _stale, problems = check(root)
+    if problems:
+        raise state.GateError("auto journal: " + "; ".join(problems))
+    j = {"n": len(pending) + 1, "after_seq": seq, "prev": pending[-1]["hash"] if pending else prev,
+         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "action": action, "payload": payload}
+    j["hash"] = _hash(j)
+    _rewrite(root, pending + [j])
+    return j
+
+
+SIGNED_DIR = "auto-signed"
+
+
+def signed_path(root, seq):
+    return os.path.join(root, state.SDLC, SIGNED_DIR, "%d.jsonl" % int(seq))
+
+
+def _signed_bytes(items):
+    return "".join(json.dumps(j, sort_keys=True) + "\n" for j in items).encode()
+
+
+def countersign_prepare(root, seq):
+    """(reference for the payload, entries) for the operator line about to be recorded as `seq`: the
+    pending entries written to .sdlc/auto-signed/<seq>.jsonl. (None, []) when nothing is pending."""
+    pending, _stale, problems = check(root)
+    if problems:
+        raise state.GateError("auto journal: " + "; ".join(problems))
+    if not pending:
+        return None, []
+    items = [{k: j[k] for k in ("n", "after_seq", "prev", "ts", "action", "payload", "hash")} for j in pending]
+    raw = _signed_bytes(items)
+    p = signed_path(root, seq)
+    os.makedirs(os.path.dirname(p), exist_ok=True)
+    with open(p + ".tmp", "wb") as f:
+        f.write(raw)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(p + ".tmp", p)
+    ref = {"file": "%s/%d.jsonl" % (SIGNED_DIR, int(seq)), "sha256": hashlib.sha256(raw).hexdigest(),
+           "count": len(items), "actions": [j["action"] for j in items], "hashes": [j["hash"] for j in items]}
+    return ref, items
+
+
+def countersign_abort(root, seq):
+    with contextlib.suppress(OSError):
+        os.unlink(signed_path(root, seq))
+
+
+def load_signed(root, entries):
+    """({seq: [entries]}, problems): the archived auto entries each verified ledger line countersigned."""
+    out, problems = {}, []
+    for e in entries:
+        cs = state.decode_payload(e).get("countersigned")
+        if cs is None:
+            continue
+        if not isinstance(cs, dict) or cs.get("file") != "%s/%d.jsonl" % (SIGNED_DIR, e["seq"]):
+            problems.append("ledger seq %s: countersigned reference is malformed" % e.get("seq"))
+            continue
+        try:
+            with open(signed_path(root, e["seq"]), "rb") as f:
+                raw = f.read()
+        except OSError:
+            problems.append("ledger seq %s countersigned %s, which is missing" % (e["seq"], cs["file"]))
+            continue
+        if hashlib.sha256(raw).hexdigest() != cs.get("sha256"):
+            problems.append("ledger seq %s: %s differs from what the line signed" % (e["seq"], cs["file"]))
+            continue
+        try:
+            items = [json.loads(ln) for ln in raw.decode().splitlines() if ln.strip()]
+        except ValueError:
+            problems.append("ledger seq %s: %s is not JSON lines" % (e["seq"], cs["file"]))
+            continue
+        if [j.get("hash") for j in items] != list(cs.get("hashes") or []):
+            problems.append("ledger seq %s: %s does not hold the entries the line signed" % (e["seq"], cs["file"]))
+            continue
+        out[e["seq"]] = items
+    return out, problems
+
+
+def clear(root, items):
+    """After the operator line carrying `items` was recorded: drop them from the journal."""
+    done = {j["hash"] for j in items}
+    with _locked(root):
+        keep = [j for j in read(root) if j.get("hash") not in done]
+        if keep:
+            _rewrite(root, keep)
+        else:
+            with contextlib.suppress(OSError):
+                os.unlink(journal_path(root))
+
+
+# ---------------------------------------------------------------- clean (section 2.1)
+def _scope_phase(st, label):
+    return next((p for p in st["phases"] if p["label"] == label), None)
+
+
+def clean(root, st, label):
+    """(reasons, extras). No reasons: phase `label` is clean on the current commit and may auto-close.
+    extras: the validation the close rests on, the carries it settles and the weakening flags."""
+    from . import adopt, contract, critic, validation, verify, weakening
+    reasons, extras = [], {}
+    if label in MANDATORY:
+        return ["phase %s is a mandatory gate: always APPROVE %s <code>" % (label, label)], extras
+    cfg = settings(root)
+    if not cfg or label not in cfg["close"]:
+        return ["auto-close is not adopted for phase %s (.sdlc/config/%s)" % (label, CONFIG)], extras
+    status, data, detail = validation.read(root, label, st)
+    if status != "fresh":
+        return ["the validators have no fresh result for this commit (%s)" % detail], extras
+    if data.get("verdict") != "pass":
+        reasons.append("the validators did not all pass (%s)" % data.get("verdict"))
+    bad = [r["validator"] for r in data.get("results") or [] if r.get("result") not in ("pass", "n/a-by-profile")]
+    if bad and data.get("verdict") == "pass":
+        reasons.append("validator(s) %s did not pass" % ", ".join(bad))
+    if data.get("frozen_blockers"):
+        reasons.append("%d frozen BLOCKER(s) await the operator" % len(data["frozen_blockers"]))
+    if any(not u.get("accepted_seq") for u in data.get("unfixed") or []):
+        reasons.append("unfixed scanner findings await the operator's acceptance (APPROVE 9)")
+    extras["validation"] = {"commit": data["key"]["commit"], "verdict": data.get("verdict"),
+                            "finished_at": data.get("finished_at"), "digest": data.get("_digest"),
+                            "results": [{"validator": r["validator"], "result": r["result"],
+                                         "exit_code": r.get("exit_code")} for r in data.get("results") or []],
+                            "minor": data.get("minor"), "minor_file": data.get("minor_file")}
+    # no exception: no waiver recorded while this phase was current (a PROCEED-PAST would have closed it)
+    aw = verify.active_waivers(st)
+    wpay = st.get("_waiver_payload") or {}
+    mine = sorted(wid for wid in aw if (wpay.get(wid) or {}).get("phase_at") == label and
+                  (wpay.get(wid) or {}).get("feature") == st.get("feature"))
+    if mine:
+        reasons.append("waiver(s) recorded in this phase: %s" % ", ".join(mine))
+    # carries: each one addressed here is settled with a cited section the critic raised nothing on
+    ev, _run, _sch = verify.current_critic(root, st, label)
+    closing = set(critic.carries_closing(st, label, ev, aw)) if ev else set()
+    ents = contract.coverage_entries(root, st, label) or {}
+    settled = []
+    for cid, _c in critic.carries_in(st, label, aw):
+        e = ents.get(cid)
+        if cid not in closing:
+            reasons.append("carry %s: the critic raised a finding on it, or has no evidence" % cid)
+        elif e is None or e.get("na") is not None:
+            reasons.append("carry %s is settled by N/A; dropping a carry is the operator's UNCARRY" % cid)
+        else:
+            settled.append({"id": cid, "coverage": contract.coverage_rel(st, label), "line": e.get("line"),
+                            "sections": [list(s) for s in e.get("sections") or []][:6]})
+    if label == "9":
+        sec = sorted(cid for cid, c in critic.open_carries(st, aw) if str(c.get("class")) == "security")
+        if sec:
+            reasons.append("security carry(ies) still open: %s; a security carry never passes phase 9 by itself" %
+                           ", ".join(sec))
+    extras["carries_settled"] = settled
+    extras["carries_closed"] = [s["id"] for s in settled]
+    # proposals
+    props = adopt.pending(root)
+    if props or os.path.exists(os.path.join(root, adopt.DIR, adopt.WAIVERS)):
+        reasons.append("proposals await the operator in %s/: %s" % (
+            adopt.DIR, ", ".join(props + ([adopt.WAIVERS] if os.path.exists(os.path.join(root, adopt.DIR,
+                                                                                         adopt.WAIVERS)) else []))))
+    # weakening (section 4)
+    try:
+        fl = weakening.judged(root, verify.base_commit(st, label), data["key"]["commit"])
+    except Exception as e:  # unreadable history: not clean, never a pass
+        reasons.append("the weakening check could not read the phase's commits (%s)" % e)
+        fl = []
+    open_fl = [f for f in fl if not f.get("adr")]
+    if open_fl:
+        reasons.append("%d change(s) loosen a check with no ADR naming the commit: %s" % (
+            len(open_fl), "; ".join(weakening.text(open_fl, 3))))
+    extras["weakening"] = {"flags": len(fl), "accepted": [{"commit": f["commit"][:12], "kind": f["kind"],
+                                                           "path": f["path"], "adr": f["adr"]} for f in fl if
+                                                          f.get("adr")][:20]}
+    # budget: the gate has no critic-run limit or cost budget yet (Amendment 4 section 6 is not built)
+    return reasons, extras
+
+
+# ---------------------------------------------------------------- collapse (section 3.4)
+def collapse_ruling(root, st, label):
+    """(payload, None) when phase `label` may collapse by itself, else (None, reason)."""
+    from . import opcmd
+    cfg = settings(root)
+    if not cfg:
+        return None, "autonomy is not adopted"
+    if cfg["collapse"]:
+        ruled = opcmd._ruling_collapse(root, st, label)
+        if ruled:
+            return dict(ruled, basis="platform ruling"), None
+    if label in cfg["by_size"]:
+        extra, why = opcmd._collapse_gate(root, st, label)
+        if extra and not extra.get("ruling"):
+            return dict(extra, basis="size profile, chosen in autonomy.yaml"), None
+        return None, why
+    return None, "no ruling retires phase %s" % label
+
+
+# ---------------------------------------------------------------- advance
+def advance(root):
+    """Close or collapse the current phase while the rules allow, then the next. Returns the
+    journal entries written. Never raises: called from the validator worker, the Stop hook and
+    after every recorded operator command."""
+    written = []
+    try:
+        if settings(root) is None:
+            return written
+        with _locked(root):
+            _pending, stale, problems = check(root)
+            if problems:
+                return written
+            if stale:
+                _rewrite(root, check(root)[0])
+            for _ in range(MAX_STEPS):
+                st, problems = state.current_state(root)
+                if problems or st["current_phase"] == "done":
+                    break
+                label = st["current_phase"]
+                ph = _scope_phase(st, label)
+                head = _head(root)
+                base = {"phase": label, "source_commit": head}
+                if st.get("feature"):
+                    base["feature"] = st["feature"]
+                pl, _why = collapse_ruling(root, st, label)
+                if pl:
+                    j = _append(root, "AUTO-COLLAPSE %s" % label, dict(base, **pl))
+                elif ph and label not in MANDATORY:
+                    reasons, extras = clean(root, st, label)
+                    if reasons:
+                        break
+                    j = _append(root, "AUTO-CLOSE %s" % label, dict(base, policy_sha256=_settings_sha(root),
+                                                                   **extras))
+                else:
+                    break
+                written.append(j)
+                st2, problems2 = state.current_state(root)
+                if not problems2 or all("phase.yaml differs" in p for p in problems2):
+                    state.write_phase(root, st2)
+    except Exception as e:  # never block the worker or the hook; the next trigger tries again, and REVIEW shows it
+        _log(root, "advance failed: %r" % (e,))
+        return written
+    return written
+
+
+def log_path(root):
+    return os.path.join(root, state.SDLC, "cache", "auto.log")
+
+
+def _log(root, line):
+    """The last errors of advance(), kept so a failure can be diagnosed from the gate's own files (MF-56)."""
+    import traceback
+    with contextlib.suppress(OSError):
+        os.makedirs(os.path.dirname(log_path(root)), exist_ok=True)
+        with open(log_path(root), "a") as f:
+            f.write("%s %s\n%s\n" % (time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), line,
+                                     traceback.format_exc(limit=4)))
+
+
+def last_error(root):
+    with contextlib.suppress(OSError):
+        with open(log_path(root)) as f:
+            text = f.read()
+        blocks = [b for b in text.split("\n") if " advance failed: " in b]
+        return blocks[-1] if blocks else None
+    return None
+
+
+def _head(root):
+    import subprocess
+    p = subprocess.run([state.GIT, "-C", root, "rev-parse", "--verify", "HEAD"], capture_output=True, text=True)
+    return p.stdout.strip() if p.returncode == 0 else None
+
+
+def _settings_sha(root):
+    p = os.path.join(root, state.SDLC, "config", CONFIG)
+    with open(p, "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+
+
+def describe(items):
+    """Plain words for replies: 'AUTO-CLOSE 1, AUTO-COLLAPSE 11b'."""
+    return ", ".join(str(j.get("action")) for j in items)

@@ -249,7 +249,7 @@ def upstream_phase(st, path):
             p = next((x for x in (st or {}).get("product_phases") or [] if x["label"] == lab), None)
             cands.append((lab, globs, p["status"] if p else None))
     for lab, globs, status in cands:
-        if status in ("APPROVED", "PROCEED-PAST") and pathmap.any_glob(globs, path):
+        if status in state.DECIDED and pathmap.any_glob(globs, path):  # 0.9.0: AUTO-CLOSED freezes too
             return lab
     return None
 

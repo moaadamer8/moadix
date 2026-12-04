@@ -322,3 +322,8 @@ exemptions:
     token: 9
     reason: "0.7.0 ruling (docs/critic-convergence-design.md, section 2): security, privacy and tenant-isolation gaps are never carried past phase 9. This file is the declaring source of that rule (carry.protected_last_phase); gate/critic.py reads it from here"
     owner: operator
+  - file: gate/state.py
+    axis: phase
+    token: 11b
+    reason: "AUTO_MANDATORY policy (Amendment 5 section 2.3, rulings R1 and R2): the phases the gate never closes by itself. A decision the operator made about phases, not derived from them; gate/auto.py reads this one definition"
+    owner: operator

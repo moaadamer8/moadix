@@ -825,11 +825,11 @@ def _approved_ids(root, st):
     commits = []
     for ph in (st or {}).get("phases") or []:
         c = ph.get("commit")
-        if c and c not in commits and ph.get("status") in ("APPROVED", "PROCEED-PAST"):
+        if c and c not in commits and ph.get("status") in ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED"):
             commits.append(c)
     for ph in (st or {}).get("product_phases") or []:
         c = ph.get("commit")
-        if c and c not in commits and ph.get("status") in ("APPROVED", "PROCEED-PAST"):
+        if c and c not in commits and ph.get("status") in ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED"):
             commits.append(c)
     out = {}
     for c in commits:
@@ -1636,6 +1636,17 @@ def coverage_doc():
          "`.sdlc-proposals/config/traceability-exemptions.yaml` (ADOPT): `{kind: untested-story, story: US-001, "
          "reason: ...}` for a whole story, or `{kind: untested-ac, ac: US-001/AC-2, reason: ...}` for one criterion. "
          "The ac-coverage-critic's check (check-verifiers) then accepts it with no test and prints it as exempt.",
+         "",
+         "**Phases that close themselves (0.9.0, Amendment 5).** When the operator has adopted "
+         "`.sdlc-proposals/config/autonomy.yaml` (`auto_close: on`, `auto_collapse: on`, optional `collapse_by_size: "
+         "[...]`), the gate closes a phase that is not a mandatory gate (0, 2, 6, 11, 11b, 12, B) by itself once its "
+         "validators pass on your last commit and nothing awaits the operator. You never ask for it: commit, end your "
+         "turn, and REVIEW says `Auto-close: ready` or why not. A carry addressed to the phase is settled by a section "
+         "in COVERAGE.md (never by N/A, which is the operator's UNCARRY). A commit that deletes or skips a test, drops "
+         "or widens an assertion, loosens a threshold or timeout, narrows a scan or mutation scope, or adds an "
+         "allowlist entry or inline suppression is flagged (REVIEW and the gap critic's brief list each one). A flag "
+         "keeps the phase open until an ADR names that commit (7 or more hex digits) and says why the check did not "
+         "lose anything it needs; never loosen a check to make a fix pass.",
          "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "

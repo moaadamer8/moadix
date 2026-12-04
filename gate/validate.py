@@ -203,6 +203,7 @@ def main():
         return 0
     with open(lf, "w") as f:
         f.write("%d %f" % (os.getpid(), time.time()))
+    finished = False
     try:
         st, problems = state.current_state(root)
         if problems:
@@ -286,10 +287,16 @@ def main():
         with open(tmpf, "w") as f:
             json.dump(data, f, indent=1, sort_keys=True)
         os.replace(tmpf, validation.cache_file(root, label))
+        finished = True
         return 0
     finally:
         with contextlib.suppress(OSError):
             os.unlink(lf)
+        if finished:
+            # 0.9.0 (Amendment 5 section 2.2): the gate's worker closes a clean phase; the agent cannot request it.
+            # After the lock is gone: until then the result reads as still running.
+            from gate import auto
+            auto.advance(root)
 
 
 if __name__ == "__main__":

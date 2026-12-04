@@ -311,7 +311,7 @@ def _precheck(name, g, st):
             g["phase"], st["current_phase"], ", in feature %s" % st["feature"] if st.get("feature") else "")
     if name == "FEATURE":
         return _feature_precheck(g["id"], st)
-    if name == "REOPEN" and ph["status"] not in ("APPROVED", "PROCEED-PAST"):
+    if name == "REOPEN" and ph["status"] not in state.DECIDED:  # 0.9.0: an AUTO-CLOSED phase reopens too
         return "phase %s is not approved, so there is nothing to reopen" % g["phase"]
     if name == "WAIVE":
         ids = waive_ids(g["id"])
@@ -380,6 +380,21 @@ def _validation_text(status, data, detail, label):
     if status == "dirty":
         return "validators for phase %s cannot run yet (%s)" % (label, detail)
     return "validators for phase %s cannot be judged (%s)" % (label, detail)
+
+
+def auto_text(root, st, label):
+    """0.9.0: REVIEW says whether the phase would close by itself, and why not."""
+    from . import auto
+    try:
+        if label in auto.MANDATORY:
+            return ". Phase %s is a mandatory gate: APPROVE %s <code>" % (label, label)
+        if auto.settings(root) is None:
+            return ""
+        reasons, _x = auto.clean(root, st, label)
+        return ". Auto-close: %s" % ("ready; the gate closes the phase on its next run" if not reasons else
+                                     "not clean: " + " | ".join(reasons[:6]))
+    except Exception as e:  # REVIEW always answers
+        return ". Auto-close: unknown (%s)" % type(e).__name__
 
 
 def _approve_gate(root, st, label):
@@ -1134,6 +1149,9 @@ def handle(hook_input):
         if not problems:
             with contextlib.suppress(Exception):  # STATUS always answers
                 val += contract_status(root, st)
+            if st.get("_auto_pending"):  # 0.9.0
+                val += " The gate's own actions awaiting countersignature by the next operator code: %s." % ", ".join(
+                    str(a["action"]) for a in st["_auto_pending"])
         return _ctx("STATUS. %s. %s.%s Relay this to the operator verbatim." % (integrity, _summary(st), val))
     if name == "REVIEW":
         ph = _phase(st, g["phase"])
@@ -1151,6 +1169,7 @@ def handle(hook_input):
             if status == "fresh" and data["verdict"] != "pass":
                 text += ". Findings: " + " | ".join(validation.findings(data))
             text += proposals_text(root, st)
+            text += auto_text(root, st, ph["label"])
         else:
             ev = ph.get("evidence") or []
             relied = _approval_digest(st, ph["label"])
@@ -1290,17 +1309,32 @@ def handle(hook_input):
         tail = proceeded_summary(st) if name == "APPROVE" and g.get("phase") == pathmap.RELEASE else ""
         return _ctx("%s NOT recorded: %s. Nothing changed; the code is spent.%s" % (name, why, tail))
 
+    # 0.9.0 (Amendment 5, ruling R10): this line countersigns every action the gate took on its own since the last
+    # code (gate/auto.py): the entries go to .sdlc/auto-signed/<seq>.jsonl, the line signs their sha256.
+    from . import auto
+    try:
+        countersigned, auto_items = auto.countersign_prepare(root, st["ledger_seq"] + 1)
+    except (state.GateError, OSError) as e:
+        _burn_all(message)
+        return _ctx("%s NOT recorded: the gate's own pending actions could not be countersigned (%s). Nothing "
+                    "changed; the code is spent. Tell the operator to run STATUS." % (name, e))
+    if countersigned:
+        payload["countersigned"] = countersigned
     action = message.strip()[: -len(code) - 1]  # the command without its code
     prod = state.load_product(root)
     rc, out = state.run_checker(["record", "--product", prod["product"], "--action", action, "--code", code,
                                  "--payload-b64", base64.b64encode(json.dumps(payload, sort_keys=True).encode()).decode()])
     if rc != 0:
+        if countersigned:
+            auto.countersign_abort(root, st["ledger_seq"] + 1)
         _burn_all(message)  # including this code: a refused valid code (e.g. during a pause) must not stay live
         tail = " The stack WAS stopped and measured (%s), but nothing was recorded or tagged." % json.dumps(
             park["counts"]) if park else ""
         return _ctx("%s NOT recorded: %s. Nothing changed.%s" % (name, _refusal(out), tail))
     _burn_all(message, keep=code)
     state.append_line(root, out)
+    if auto_items:
+        auto.clear(root, auto_items)
     if adoption:
         adopt.apply(root, adoption)
     merged = ""
@@ -1316,6 +1350,9 @@ def handle(hook_input):
     st2, problems2 = state.current_state(root)
     if not problems2 or all("phase.yaml differs" in p for p in problems2):
         state.write_phase(root, st2)
+    advanced = auto.advance(root)  # 0.9.0: e.g. APPROVE 11, then 11b collapses under a WEB ruling
+    if advanced:
+        st2, _p = state.current_state(root)
     seq = json.loads(json.loads(out)["body"])["seq"]
     nxt = ""
     if name == "APPROVE":
@@ -1380,4 +1417,9 @@ def handle(hook_input):
         nxt = " Stack stopped; counts %s; tagged %s." % (json.dumps(park["counts"], sort_keys=True), tag) if rc == 0 \
             else " Stack stopped; counts %s; the tag %s could NOT be created (%s)." % (
                 json.dumps(park["counts"], sort_keys=True), tag, err[:120])
+    if countersigned:
+        nxt += " This line countersigns the gate's own actions since the last code: %s." % ", ".join(
+            countersigned["actions"])
+    if advanced:
+        nxt += " The gate then took, on its own (countersigned by the next code): %s." % auto.describe(advanced)
     return _ctx("%s recorded (ledger seq %d).%s Tell the operator it was recorded." % (action, seq, nxt))

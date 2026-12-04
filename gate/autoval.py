@@ -27,6 +27,11 @@ def trigger(cwd):
         st, problems = state.current_state(root)
         if problems:
             return False, "gate state failed its integrity check"
+        from . import auto  # 0.9.0: a phase a ruling retires collapses, a clean one with a fresh result closes
+        if auto.advance(root):
+            st, problems = state.current_state(root)
+            if problems:
+                return False, "gate state failed its integrity check"
         from . import bmadcore
         bmadcore.ensure(root)  # increment 6: BMad core's scripts in _bmad/ (gitignored: never dirties the tree)
         from . import contract

@@ -244,7 +244,7 @@ NA_KINDS = [
 # MOADIX 0.7.0 (Addition 2): a phase the operator closed with PROCEED-PAST counts as closed here,
 # like an approval. It is never silent: each one is listed with its reason and every finding it
 # passed that is still open (na_lines "proceeded-past"). Open carried items block (ruling Q5).
-CLOSED = ("APPROVED", "PROCEED-PAST")
+CLOSED = ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED")  # 0.9.0
 NA_TAG = {k: t for k, _h, t in NA_KINDS}
 
 
