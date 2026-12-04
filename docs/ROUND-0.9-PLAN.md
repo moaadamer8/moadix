@@ -200,7 +200,7 @@ In order of cost to task-tracker, then by dependencies.
 |---|---|---|---|
 | 6 | **Scanner accuracy:** join Trivy and OSV by CVE and package and take the higher severity; query OSV by source package; fail an unmatched distribution package; read the root compose file's `build:` and pass `build.target` everywhere; Unknown severity without a fix treated like an unfixed High | MF-76, MF-77, MF-67, MF-70, MF-68 | MF-67 is in Amendment 4's backlog (undecided: read the root compose file or fail on unbuilt `build:`, and whether `--target` ships with it). The others have no ruling (undecided) |
 | 7 | **Tests on the shipped images:** the suite and Stryker run on a database and Node image built from the product, or at least the evidence names the image used and warns on a major-version difference | MF-69, MF-45 | Undecided |
-| 8 | **Small gate defects** (one batch) | MF-29 (ASVS on accepted-risk rows), MF-31 (check_lld SEC-ID scope), MF-37 (`compose.yaml`, `knip.json`, `tsconfig.*.json` in phase 7), MF-61 (Schemathesis memory), MF-72 (request-review phase argument) | Undecided. First confirm which of MF-29 to MF-45 are still open: no release report names them |
+| 8 | **Small gate defects** (one batch; see "Small fixes" below) | MF-29 (ASVS on accepted-risk rows), MF-31 (check_lld SEC-ID scope), MF-37 (`compose.yaml`, `knip.json`, `tsconfig.*.json` in phase 7), MF-61 (Schemathesis memory), MF-72 (request-review phase argument), GF-1 (PARK needs prior setup) | Undecided. First confirm which of MF-29 to MF-45 are still open: no release report names them |
 | 9 | **Supported test runner for phases 7 and 8:** the gate runs the declared test targets in a confined container | MF-38, MF-39, MF-40 | Undecided. Confirm the status first. It cost four operator round trips |
 | 10 | **Amendment 4 build part 1:** hotfix lane, XS class, operate phase, Claude Code version check, doctor, deep security audit (SV18) | A4 sections 1, 2, 3, 9, 12 | Decided. Build after increment 2: the hotfix lane shares the fix lane's failing-then-passing test and diff limits |
 | 11 | **Amendment 4 build part 2:** design quality pipeline, media and motion, launch extras | A4 sections 4, 7, 11 | Decided |
@@ -210,6 +210,21 @@ In order of cost to task-tracker, then by dependencies.
 | 15 | **Production readiness:** long-lead approvals, pending-external items in 6b, TLS, staging, hosting provider, monthly cost, privacy per market | A4 proposals 1 to 7 | Undecided. Rule before the first hosted product reaches phase 6b |
 | 16 | **Model per agent role:** the gate assigns each agent's model from a pinned config (critics, threat model, security review and architecture on Opus; reviewers and builders on Sonnet at XS and S, Opus at M and L; mechanical work on Haiku; a Sonnet builder relaunched on Opus after a BLOCKER or two failures; a critic never weaker than the builder it checks; the model recorded in evidence; override only by ADOPT; Fable off security roles until tested) | A4 proposal 17 | Undecided. Fits with Amendment 5 part 4 (sequential builders), since builders and relaunches exist only there, after the 6.7 spike shows how a launch's model can be enforced. Measure on one product first, against single-model runs |
 | 17 | **Mobile app performance; real-scale load testing** | A4 proposals 15, 16 | Undecided. Needs a product with a mobile client, or with staging (proposal 4) |
+
+### Small fixes
+
+Findings about the gate itself (GF-n), raised by the operator during round 0.9, beside task-tracker's MF-n. They go in row 8's batch.
+
+- **GF-1: PARK needs prior setup** (operator, 2026-12-04).
+  - **Finding:** `PARK <code>` is refused unless `.sdlc/product.yaml` has a `park:` section (the stop command and the counts, `gate/opcmd.py` `_park_spec`). So the first PARK of a product costs an extra proposal and an `ADOPT <code>`.
+  - **Wanted:** parking works with no prior setup.
+  - **Direction** (to confirm when built):
+    - with no `park:` section, PARK stops the stack the gate already knows: `live.compose` from `product-tools.yaml`, through `docker compose -f <file> stop`;
+    - it records one default count, the product's running containers before and after;
+    - a declared `park:` section still overrides the defaults;
+    - with no declared stack either, PARK records the line and the tag with empty counts and says that nothing was stopped, instead of refusing;
+    - the commands keep today's limits: `docker` or `podman` only, resolved from the gate's trusted directories.
+  - **Test:** a fixture product with no `park:` section parks with one code; one with `park:` keeps its declared commands.
 
 The rest of Amendment 5 follows its own build order (section 10): parts 2 to 6 (fix-first and AUTO-REOPEN after increment 2, the 6.7 spike, sequential builders, the measurement, parallel builders). They are decided but not in this round.
 
