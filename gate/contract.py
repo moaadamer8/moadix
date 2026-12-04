@@ -1509,6 +1509,11 @@ def _app_origin_example():
     return confined.APP_HOST, confined.app_origin(3000)
 
 
+def _waiver_fields():
+    from . import opcmd
+    return list(opcmd.WAIVER_FIELDS.items())
+
+
 def coverage_doc():
     """commands/coverage.md, generated from the catalogue (tests/inc7 checks the file matches)."""
     cat = catalogue()
@@ -1714,6 +1719,23 @@ def coverage_doc():
          "checks that each pin it names is at its current or proposed version. Never ADOPT it. The vulnerability "
          "database check-trivy reads must be at most 3 days old in phase 9 and at release, 7 days elsewhere.",
          "",
+         "**The preflight (0.9.5).** When you launch the gap critic or call /moadix:request-review, the gate first "
+         "runs the phase's linters and refuses while any of them FAILs, printing every FAIL line (task-tracker "
+         "SI-4). It runs the contract lints above; from phase 7 on, the task format check-traceability applies in "
+         "phase 8 (each task's **Implements stories:**, **Design:** naming a file that exists, **Satisfies "
+         "SEC-IDs:**, and a task for every story) and a check that every test case in your committed test files "
+         "names a story, an SF-n or a SEC-ID in its title or in a describe block around it; and every file in "
+         "`.sdlc-proposals/`, checked as ADOPT would check it. Run `python3 -I \"${CLAUDE_PLUGIN_ROOT}/gate/"
+         "contract.py\" preflight . <phase>` before you launch the critic, and `... contract.py\" proposals . "
+         "<phase>` after you write a proposal. In `.sdlc-proposals/waivers.yaml` each field has one rule:",
+         *["- `%s`: %s" % kv for kv in _waiver_fields()],
+         "",
+         "**SEC-IDs in phase 8's map (0.9.5).** Each SEC-ID the threat model gives owner phase 5 or 7 is a "
+         "criterion of the ac-coverage critic's map, like an acceptance criterion. Name its tests after it "
+         "(`SEC-001 ...`), and make them carry out its verification method: when the product declares an API "
+         "contract in product-surface.yaml, a SEC-ID whose tests call none of its routes is a blocking finding "
+         "(task-tracker MF-73).",
+         "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "
          "`.sdlc-proposals/standing.md` for the operator to ADOPT.",
@@ -1757,13 +1779,33 @@ def main(argv):
         sys.stdout.write(coverage_doc())
         return 0
     if len(argv) != 3:
-        print("usage: contract.py <coverage|discovery|adr|trace|ears|cite|skeleton> <product-root> <phase-label>")
+        print("usage: contract.py <coverage|discovery|adr|trace|ears|cite|skeleton|preflight|proposals> <product-root> "
+              "<phase-label>")
         return 2
     lint, root, label = argv
     if lint.endswith("-lint"):
         lint = lint[:-len("-lint")]
+    if lint in ("preflight", "proposals"):  # 0.9.5: the gate's preflight (SI-4) and the proposal lints
+        sys.path.insert(0, os.path.dirname(GATE_DIR))
+        from gate import adopt, preflight, state
+        try:
+            st, problems = state.current_state(root)
+        except state.GateError as e:
+            st, problems = state.unverified_state(root), []
+            print("NOTE feedback run: the ledger was not verified here (%s); only the gate's run counts" % e)
+        if problems:
+            print("UNKNOWN gate state failed its integrity check: %s" % "; ".join(problems))
+            return 2
+        out = preflight.run(root, st, label) if lint == "preflight" else [
+            "FAIL proposals: %s" % x for x in adopt.lint(root, st)]
+        for x in out:
+            print(x)
+        if not out:
+            print("OK %s: phase %s" % (lint, label))
+        return 1 if out else 0
     if lint not in ("coverage", "discovery", "adr", "trace", "ears", "cite", "skeleton"):
-        print("usage: contract.py <coverage|discovery|adr|trace|ears|cite|skeleton> <product-root> <phase-label>")
+        print("usage: contract.py <coverage|discovery|adr|trace|ears|cite|skeleton|preflight|proposals> <product-root> "
+              "<phase-label>")
         return 2
     sys.path.insert(0, os.path.dirname(GATE_DIR))
     from gate import state

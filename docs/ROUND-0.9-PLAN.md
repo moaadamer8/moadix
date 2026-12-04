@@ -172,7 +172,7 @@ Ranked by cost:
 
 ### Increment 5 (0.9.5): Preflight before the critic: test-name traceability (SI-4) and proposal checks when written
 
-**Status:** direction (2026-12-04). **Ruled 2026-12-04 (second ruling):** build it as written, with Amendment 4 proposal 9 decided as recommended below.
+**Status:** direction (2026-12-04). **Ruled 2026-12-04 (second ruling):** build it as written, with Amendment 4 proposal 9 decided as recommended below. **Built in 0.9.5** (`docs/release-0.9.5-report.md`).
 - SI-4 is task-tracker's adopted standing instruction: before every gap-critic run, run all the gate's linters and fix their FAILs. Making the gate run it is MF-41's suggestion.
 - Amendment 4 proposal 9 (every SEC-ID has a test) is undecided and overlaps this increment.
 

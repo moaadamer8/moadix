@@ -116,6 +116,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel092/run.py       # 0.9.2: the fix lane (Amendment 4 proposal 8): lane writes, Fix-Lane trailer and limits, fails-then-passes proof, FIX-LANE, lane reviewers, MF-43, MF-75
 /usr/bin/python3 tests/rel093/run.py       # 0.9.3: critic convergence: a frozen-text MAJOR capped at MINOR unless security, privacy or tenant; one malformed finding dropped, not the run (MF-79)
 /usr/bin/python3 tests/rel094/run.py       # 0.9.4: pins: the vulnerability database age limit, the stale-pin preflight (MF-81), the pin helper and its proposal check
+/usr/bin/python3 tests/rel095/run.py       # 0.9.5: the preflight before the critic and request-review (SI-4, MF-41): contract lints, static traceability from phase 7, proposal lints; SEC-IDs in the coverage map (Amendment 4 proposal 9, MF-73)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

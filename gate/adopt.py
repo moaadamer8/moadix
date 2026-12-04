@@ -147,74 +147,125 @@ def plan(root):
         raise ProposalError("%d files proposed; at most %d per ADOPT" % (len(rels), MAX_FILES))
     out = []
     for rel in rels:
-        full = os.path.join(d, rel)
-        st = os.lstat(full)
-        if not os.path.isfile(full) or os.path.islink(full) or st.st_nlink > 1:
-            raise ProposalError("%s/%s is not a plain file (links are refused)" % (DIR, rel))
-        if st.st_size > MAX_BYTES:
-            raise ProposalError("%s/%s is %d bytes; the limit is %d" % (DIR, rel, st.st_size, MAX_BYTES))
-        with open(full, "rb") as f:
-            raw = f.read()
-        if rel == STANDING:
-            out.append((rel, standing_path(root), standing_result(root, raw), {"kind": "standing"}))
-            continue
-        try:
-            text = raw.decode("utf-8")
-            doc = hlib.parse_yaml(text)
-        except Exception as e:
-            raise ProposalError("%s/%s is not valid YAML (%s)" % (DIR, rel, e)) from None
-        if not isinstance(doc, dict) or not doc:
-            raise ProposalError("%s/%s must be a non-empty YAML mapping" % (DIR, rel))
-        parts = rel.split(os.sep)
-        if len(parts) == 2 and parts[0] == "config" and parts[1] in hlib.PRODUCT_CONFIG:
-            if parts[1] == "coverage-overrides.yaml":
-                _validate_overrides(doc)
-            if parts[1] == "product-tools.yaml":
-                _validate_tools(doc)
-            if parts[1] == "policies.yaml":  # 0.9.1: set by APPROVE 0 or APPROVE 4; ADOPT changes it later
-                from . import policy
-                cur = state.unverified_state(root).get("current_phase")
-                if cur in policy.SETTING_PHASES:
-                    raise ProposalError("config/policies.yaml is adopted by APPROVE %s <code>, the phase that sets "
-                                        "the policies, not by ADOPT" % cur)
-                try:
-                    policy.validate(doc, root)
-                except policy.PolicyError as e:
-                    raise ProposalError(str(e)) from None
-            if parts[1] == "autonomy.yaml":  # 0.9.0: never a mandatory gate, never orchestration (not built)
-                from . import auto
-                try:
-                    auto.validate_settings(doc)
-                except auto.SettingsError as e:
-                    raise ProposalError(str(e)) from None
-            target = os.path.join(root, state.SDLC, "config", parts[1])
-            out.append((rel, target, raw, {"kind": "config"}))
-        elif rel == "product.yaml":
-            bad = sorted(k for k in doc if k not in PRODUCT_KEYS)
-            if bad:
-                raise ProposalError("product.yaml may only set %s; refused key(s): %s" % (
-                    ", ".join(PRODUCT_KEYS), ", ".join(bad)))
-            if "park" in doc:
-                _validate_park(doc["park"])
-            target = state.paths(root)["product"]
-            with open(target, encoding="utf-8") as f:
-                current = f.read()
-            merged = merge_product(current, text, list(doc))
-            after = hlib.parse_yaml(merged) or {}
-            before = hlib.parse_yaml(current) or {}
-            for k in doc:
-                if after.get(k) != doc[k]:
-                    raise ProposalError("product.yaml: merging %s did not reproduce the proposed value" % k)
-            for k in before:
-                if k not in doc and after.get(k) != before.get(k):
-                    raise ProposalError("product.yaml: merging would change %s, which was not proposed" % k)
-            if state.yamlite.parse_flat(merged).get("product") != state.yamlite.parse_flat(current).get("product"):
-                raise ProposalError("product.yaml: the merge would change the product id")
-            out.append((rel, target, merged.encode("utf-8"), {"kind": "product", "keys": sorted(doc)}))
-        else:
-            raise ProposalError("%s/%s is not adoptable. Allowed: product.yaml (keys %s), %s and config/<name> for "
-                                "%s" % (DIR, rel, ", ".join(PRODUCT_KEYS), STANDING, ", ".join(sorted(hlib.PRODUCT_CONFIG))))
+        out.append(_plan_one(root, d, rel, hlib))
     return out
+
+
+def _plan_one(root, d, rel, hlib, lint=False):
+    """(rel, target_abs, new_bytes, info) for one proposal, or ProposalError. `lint`: the shape only (0.9.5), so a
+    policies.yaml proposal is checked even in the phase whose APPROVE adopts it."""
+    full = os.path.join(d, rel)
+    st = os.lstat(full)
+    if not os.path.isfile(full) or os.path.islink(full) or st.st_nlink > 1:
+        raise ProposalError("%s/%s is not a plain file (links are refused)" % (DIR, rel))
+    if st.st_size > MAX_BYTES:
+        raise ProposalError("%s/%s is %d bytes; the limit is %d" % (DIR, rel, st.st_size, MAX_BYTES))
+    with open(full, "rb") as f:
+        raw = f.read()
+    if rel == STANDING:
+        return (rel, standing_path(root), standing_result(root, raw), {"kind": "standing"})
+    try:
+        text = raw.decode("utf-8")
+        doc = hlib.parse_yaml(text)
+    except Exception as e:
+        raise ProposalError("%s/%s is not valid YAML (%s)" % (DIR, rel, e)) from None
+    if not isinstance(doc, dict) or not doc:
+        raise ProposalError("%s/%s must be a non-empty YAML mapping" % (DIR, rel))
+    parts = rel.split(os.sep)
+    if len(parts) == 2 and parts[0] == "config" and parts[1] in hlib.PRODUCT_CONFIG:
+        if parts[1] == "coverage-overrides.yaml":
+            _validate_overrides(doc)
+        if parts[1] == "product-tools.yaml":
+            _validate_tools(doc)
+        if parts[1] == "product-surface.yaml":  # 0.9.5 (MF-74, MF-80)
+            _validate_surface(doc)
+        if parts[1] == "policies.yaml":  # 0.9.1: set by APPROVE 0 or APPROVE 4; ADOPT changes it later
+            from . import policy
+            cur = state.unverified_state(root).get("current_phase")
+            if cur in policy.SETTING_PHASES and not lint:
+                raise ProposalError("config/policies.yaml is adopted by APPROVE %s <code>, the phase that sets "
+                                    "the policies, not by ADOPT" % cur)
+            try:
+                policy.validate(doc, root)
+            except policy.PolicyError as e:
+                raise ProposalError(str(e)) from None
+        if parts[1] == "autonomy.yaml":  # 0.9.0: never a mandatory gate, never orchestration (not built)
+            from . import auto
+            try:
+                auto.validate_settings(doc)
+            except auto.SettingsError as e:
+                raise ProposalError(str(e)) from None
+        target = os.path.join(root, state.SDLC, "config", parts[1])
+        return (rel, target, raw, {"kind": "config"})
+    if rel == "product.yaml":
+        bad = sorted(k for k in doc if k not in PRODUCT_KEYS)
+        if bad:
+            raise ProposalError("product.yaml may only set %s; refused key(s): %s" % (
+                ", ".join(PRODUCT_KEYS), ", ".join(bad)))
+        if "park" in doc:
+            _validate_park(doc["park"])
+        target = state.paths(root)["product"]
+        with open(target, encoding="utf-8") as f:
+            current = f.read()
+        merged = merge_product(current, text, list(doc))
+        after = hlib.parse_yaml(merged) or {}
+        before = hlib.parse_yaml(current) or {}
+        for k in doc:
+            if after.get(k) != doc[k]:
+                raise ProposalError("product.yaml: merging %s did not reproduce the proposed value" % k)
+        for k in before:
+            if k not in doc and after.get(k) != before.get(k):
+                raise ProposalError("product.yaml: merging would change %s, which was not proposed" % k)
+        if state.yamlite.parse_flat(merged).get("product") != state.yamlite.parse_flat(current).get("product"):
+            raise ProposalError("product.yaml: the merge would change the product id")
+        return (rel, target, merged.encode("utf-8"), {"kind": "product", "keys": sorted(doc)})
+    raise ProposalError("%s/%s is not adoptable. Allowed: product.yaml (keys %s), %s and config/<name> for "
+                        "%s" % (DIR, rel, ", ".join(PRODUCT_KEYS), STANDING, ", ".join(sorted(hlib.PRODUCT_CONFIG))))
+
+
+def lint(root, st=None):
+    """0.9.5 (task-tracker MF-32, MF-33, MF-74, MF-80): every proposal in .sdlc-proposals/ checked when written, as
+    ADOPT (or APPROVE ... WITH-WAIVERS for waivers.yaml) would check it, each error naming the file, the field and
+    the rule. [] when all are well formed. The gate's preflight (gate/preflight.py) refuses the critic's launch and
+    request-review on them; `contract.py proposals <root> <phase>` prints them. Changes nothing."""
+    hlib = _hlib()
+    d = proposals_dir(root)
+    out = []
+    if os.path.isfile(os.path.join(d, WAIVERS)):
+        from . import opcmd
+        _items, _digest, probs = opcmd.proposed_waivers(root, st or state.unverified_state(root))
+        out += ["%s/%s: %s" % (DIR, WAIVERS, x) for x in probs]
+    for rel in pending(root):
+        full = os.path.join(d, rel)
+        try:
+            ls = os.lstat(full)
+            if not os.path.isfile(full) or os.path.islink(full) or ls.st_nlink > 1:
+                raise ProposalError("%s/%s is not a plain file (links are refused)" % (DIR, rel))
+            if ls.st_size > MAX_BYTES:
+                raise ProposalError("%s/%s is %d bytes; the limit is %d" % (DIR, rel, ls.st_size, MAX_BYTES))
+            _plan_one(root, d, rel, hlib, lint=True)
+        except ProposalError as e:
+            out.append(str(e))
+    return out
+
+
+def _validate_surface(doc):
+    """0.9.5 (task-tracker MF-74, MF-80): product-surface.yaml's shape, so a scalar `cannot_see` is refused when
+    written, not found when check-surface-coverage prints it one character per line."""
+    probs = []
+    if "cannot_see" in doc and not (isinstance(doc["cannot_see"], list) and
+                                    all(isinstance(x, str) and x.strip() for x in doc["cannot_see"])):
+        probs.append("cannot_see must be a list of strings, one `- <what the enumerator cannot see>` line each, "
+                     "not a single value")
+    if "enumerate" in doc and not isinstance(doc["enumerate"], dict):
+        probs.append("enumerate must be a mapping (`api:` and `screens:`, each with `command:` or `method: none`)")
+    if "registered" in doc and not (isinstance(doc["registered"], list) and
+                                     all(isinstance(x, dict) and x.get("surface") for x in doc["registered"])):
+        probs.append("registered must be a list of mappings, each with `surface: \"METHOD /path\"`")
+    if "contract" in doc and not isinstance(doc["contract"], str):
+        probs.append("contract must be one repo-relative path")
+    if probs:
+        raise ProposalError("config/product-surface.yaml: %s" % "; ".join(probs))
 
 
 # ---------------------------------------------------------------- standing instructions (0.7.0)

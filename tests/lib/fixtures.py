@@ -43,6 +43,7 @@ class Env(object):
         self.shim = os.path.join(self.base, "shim-bin")
         self.offset = 0
         self.secret = None
+        self.preflight = False  # 0.9.5: the gate's preflight (gate/preflight.py) is off unless a suite turns it on
 
     # ------------------------------------------------------------ setup
     def build(self):
@@ -89,6 +90,9 @@ class Env(object):
         e = dict(os.environ, MOADIX_GUARD_ROOT=self.base, MOADIX_GUARD_REPO=REPO, MOADIX_GUARD_SHIM=self.shim,
                  MOADIX_TEST_CLOCK_OFFSET=str(self.offset), MOADIX_TEST_ENGINE=os.path.join(self.shim, "engine-double"),
                  MOADIX_DOUBLE_DIR=os.path.join(self.base, "engine-double"))
+        e.pop("MOADIX_FIXTURE_NO_PREFLIGHT", None)
+        if not self.preflight:
+            e["MOADIX_FIXTURE_NO_PREFLIGHT"] = "1"
         e.update(extra)
         return e
 

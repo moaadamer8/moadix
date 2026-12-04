@@ -187,6 +187,44 @@ def parse_tasks(path):
     return out
 
 
+def task_problems(root, groot, tasks):
+    """The task-format checks (C1), as messages. 0.9.5: shared with the gate's preflight (gate/preflight.py), which
+    runs them from phase 7 on, so a task format phase 8 refuses is found while phase 7 is open (MF-47, MF-48)."""
+    errs = []
+    lld_mod_dir = os.path.join(root, groot, "sdlc", "05-lld", "modules")
+    for tid in sorted(tasks):
+        t = tasks[tid]
+        if not t.get("design"):
+            errs.append("task %s names no '**Design:**'. Every task states the LLD module "
+                        "doc it implements -- the seam where v0.4's Convert button was built "
+                        "into a gap the design had left." % tid)
+        else:
+            dpath = t["design"]
+            cand = [os.path.join(root, groot, dpath), os.path.join(root, dpath),
+                    os.path.join(lld_mod_dir, os.path.basename(dpath))]
+            if not any(os.path.exists(c) for c in cand):
+                errs.append("task %s names design %r, which does not exist. A bundle "
+                            "pointing at a design that is not there is worse than one "
+                            "pointing at nothing: it reads as checked." % (tid, dpath))
+        if t.get("secs") is None:
+            errs.append("task %s has no '**Satisfies SEC-IDs:**' line. Write `none` if it "
+                        "discharges none -- silence and `none` look identical, and only one "
+                        "of them was decided." % tid)
+    return errs
+
+
+def no_task(sid):
+    return ("PRD story %s is implemented by no task in 07-tasks.md. Add a task "
+            "naming it under '**Implements stories:**', or remove the story: a "
+            "story nobody was asked to build is not a story." % sid)
+
+
+def story_task_problems(stories, tasks):
+    """A PRD story no task implements, as messages (0.9.5: shared with the preflight)."""
+    named = {sid for t in tasks.values() for sid in t["stories"]}
+    return [no_task(sid) for sid in sorted(stories) if sid not in named]
+
+
 def parse_targets(root):
     """{artifact_basename: {'id','level','strips'}} from product-tests.yaml.
 
@@ -422,9 +460,7 @@ def main():
             # Promoted from a warning in Stage C. A PRD story that no task
             # implements is a story nobody was asked to build, and it reached
             # phase 8 as a line of grey text.
-            errs.append("PRD story %s is implemented by no task in 07-tasks.md. Add a task "
-                        "naming it under '**Implements stories:**', or remove the story: a "
-                        "story nobody was asked to build is not a story." % sid)
+            errs.append(no_task(sid))
 
         # ---- the UI-state-transition gate --------------------------------
         ui_acs = [a for a in (stories[sid].get("acs") or []) if UI_TAG in a["tags"]]
@@ -481,25 +517,7 @@ def main():
     # A task with NO `Satisfies SEC-IDs` line is refused even though `none` is
     # accepted: silence and "none" render identically to a reader, and only one
     # of them was decided.
-    lld_mod_dir = os.path.join(root, groot, "sdlc", "05-lld", "modules")
-    for tid in sorted(tasks):
-        t = tasks[tid]
-        if not t.get("design"):
-            errs.append("task %s names no '**Design:**'. Every task states the LLD module "
-                        "doc it implements -- the seam where v0.4's Convert button was built "
-                        "into a gap the design had left." % tid)
-        else:
-            dpath = t["design"]
-            cand = [os.path.join(root, groot, dpath), os.path.join(root, dpath),
-                    os.path.join(lld_mod_dir, os.path.basename(dpath))]
-            if not any(os.path.exists(c) for c in cand):
-                errs.append("task %s names design %r, which does not exist. A bundle "
-                            "pointing at a design that is not there is worse than one "
-                            "pointing at nothing: it reads as checked." % (tid, dpath))
-        if t.get("secs") is None:
-            errs.append("task %s has no '**Satisfies SEC-IDs:**' line. Write `none` if it "
-                        "discharges none -- silence and `none` look identical, and only one "
-                        "of them was decided." % tid)
+    errs += task_problems(root, groot, tasks)
 
     # ---- B2: a test that traces to nothing is the feature-creep signal -----
     # Both of these were warnings. A test exercising undeclared functionality is

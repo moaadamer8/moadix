@@ -63,6 +63,23 @@ def on_request_review(cwd):
     return started, detail
 
 
+def preflight_refusal(cwd):
+    """0.9.5 (task-tracker SI-4, MF-41): the deny reason for /moadix:request-review while the phase's preflight has a
+    FAIL line (gate/preflight.py), else None. Never raises: when the gate cannot tell, the call goes through and the
+    validators and APPROVE still judge the phase."""
+    try:
+        root = state.find_root(cwd)
+        if not root:
+            return None
+        st, problems = state.current_state(root)
+        if problems:
+            return None
+        from . import preflight
+        return preflight.refusal(root, st, st["current_phase"], "/moadix:request-review")
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def is_request_review(tool, tool_input):
     if tool == "Skill":
         return bool(REQUEST_REVIEW.match(str((tool_input or {}).get("skill") or "")))

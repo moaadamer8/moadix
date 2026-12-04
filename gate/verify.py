@@ -259,6 +259,8 @@ def docset(root, st, name, role, base, hd, required):
         paths += critic_upstream(root, st, hd, required)
     elif role.get("coverage"):
         paths += [s[3] for s in stories(root, st)]  # the acceptance criteria the tests are mapped to
+        if os.path.isfile(os.path.join(root, THREAT_MODEL)):
+            paths.append(THREAT_MODEL)  # 0.9.5: and the SEC-IDs (Amendment 4 proposal 9)
     paths = sorted(set(paths))
     blobs = {}
     if paths:
@@ -418,7 +420,139 @@ def ac_exemptions(root):
             m = re.match(r"^((?:US|NFR)-\d+)/(AC-\d+)$", str(e.get("ac") or "").strip(), re.I)
             if m:
                 out["%s/%s" % (m.group(1).upper(), m.group(2).upper())] = reason
+        elif kind == "untested-sec":  # 0.9.5: `sec: SEC-001`, a SEC-ID no test in this environment can verify
+            m = re.match(r"^SEC-\d{3}$", str(e.get("sec") or "").strip(), re.I)
+            if m:
+                out[m.group(0).upper()] = reason
     return out
+
+
+# ---------------------------------------------------------------- SEC-IDs in the coverage map (0.9.5)
+# Amendment 4 proposal 9 (ruled 2026-12-04): each SEC-ID the threat model gives phase 5 or 7 is a criterion of the
+# ac-coverage critic's map, on the same terms as an acceptance criterion: unmapped, the evidence is malformed; mapped
+# to no test, it blocks. task-tracker MF-73: a SEC-ID "verified" by tests that call no route verified nothing, so a
+# SEC-ID whose cited test cases reach no route the product's surface lists is flagged (blocking; exempt it with
+# `kind: untested-sec`). The surface is the contract check-surface-coverage diffs the enumerator against (the
+# enumerator itself runs product code, in phase 9); with no contract declared yet the route check is not applied.
+THREAT_MODEL = "sdlc/04-threat-model.md"
+
+
+def sec_phases():
+    """The owner phases whose SEC-IDs a test verifies by phase 8: the threat model's owner phases but the security
+    phase, which verifies its own with the scanners (gate/v1/check_threat_model.py OWNER_PHASES)."""
+    from .v1 import check_threat_model as ctm
+    return sorted(p for p in ctm.OWNER_PHASES if p != pathmap.SECURITY)
+
+
+def _sec_blocks(root):
+    from .v1 import check_threat_model as ctm
+    try:
+        with open(os.path.join(root, THREAT_MODEL), encoding="utf-8", errors="replace") as f:
+            text = f.read()
+    except OSError:
+        return {}
+    return ctm.parse_blocks(text, "SEC")
+
+
+def _sec_field(block, name):
+    m = re.search(r"^\s*[-*]\s*\*\*%s:?\*\*:?\s*(.+)$" % re.escape(name), block, re.M | re.I)
+    return m.group(1).strip() if m else ""
+
+
+def sec_criteria(root, st=None):
+    """[(SEC id, verification method)] for every SEC-ID whose owner phase is 5 or 7, in id order."""
+    out = []
+    for sid, block in sorted(_sec_blocks(root).items()):
+        owner = re.findall(r"\d+", _sec_field(block, "Owner phase"))
+        if owner and owner[0] in sec_phases():
+            out.append((sid, _sec_field(block, "Verification method") or "(no verification method written)"))
+    return out
+
+
+def sec_brief_lines(root, st=None):
+    secs = sec_criteria(root, st)
+    L = ["## SEC-IDs a test must verify (%s, owner phase 5 or 7)" % THREAT_MODEL,
+         "Each is a criterion of your map like an acceptance criterion: cite the test cases that carry out its "
+         "verification method. A test that calls none of the product's routes verifies no SEC-ID that names one "
+         "(task-tracker MF-73), and the gate checks that."]
+    L += ["- %s: verification method: %s" % (sid, m[:300]) for sid, m in secs] or [
+        "- (none: no SEC-ID with owner phase 5 or 7)"]
+    return L
+
+
+def declared_routes(root):
+    """[(METHOD, path)] of the OpenAPI contract product-surface.yaml names; [] when none is declared or readable."""
+    from .v1 import hlib
+    p = hlib.config_path(root, "product-surface.yaml")
+    try:
+        cfg = hlib.load_yaml(p) or {} if os.path.exists(p) else {}
+        groot = (hlib.load_paths_doc(root) or {}).get("governed_root") or ""
+    except Exception:  # noqa: BLE001
+        return []
+    contract = cfg.get("contract") if isinstance(cfg, dict) else None
+    if not isinstance(contract, str) or not contract.strip():
+        return []
+    from .v1 import check_surface_coverage as scc
+    return scc.contract_surface(os.path.join(root, groot, contract)) or []
+
+
+def _route_re(path):
+    parts = re.split(r"\{[^}/]*\}|:[A-Za-z_][A-Za-z0-9_]*", path)
+    return re.compile(r"(?<![A-Za-z0-9_])" + r"[^/'\"`\s?#]+".join(re.escape(x) for x in parts) +
+                      r"(?![A-Za-z0-9_])")
+
+
+def _case_text(root, hd, cite, memo):
+    """The text of the test case a citation points at: path:start-end, or from path:line to the next test case."""
+    from . import preflight
+    m = CITATION.match(str(cite).strip())
+    if not m:
+        return ""
+    path = m.group("path")
+    nums = [int(m.group("a"))] + ([int(m.group("b"))] if m.group("b") else [])
+    key = ("case-text", hd, path)
+    if key not in memo:
+        r = subprocess.run(["/usr/bin/git", "-C", root, "show", "%s:%s" % (hd, path)], capture_output=True, timeout=30)
+        memo[key] = r.stdout.decode("utf-8", "replace").splitlines() if r.returncode == 0 else []
+    lines = memo[key]
+    if not nums or not lines:
+        return ""
+    a = max(nums[0], 1)
+    if len(nums) > 1:
+        b = nums[1]
+    else:
+        starts = [n for n, _t, _c in preflight.cases(path, "\n".join(lines)) if n > a]
+        b = (min(starts) - 1) if starts else min(len(lines), a + 80)
+    return "\n".join(lines[a - 1:b])
+
+
+def sec_coverage(root, hd, got, routes, memo=None, exempt=None):
+    """(problems, blocking) for the SEC-IDs of the coverage map `got` ({criterion: [citations]})."""
+    memo = {} if memo is None else memo
+    exempt = exempt or {}
+    pats = [_route_re(p) for _m, p in routes or []]
+    probs, blocking = [], []
+    for sid, _method in sec_criteria(root):
+        tests = got.get(sid)
+        why = exempt.get(sid)
+        if why and (not isinstance(tests, list) or not tests):
+            continue
+        if sid not in got:
+            probs.append("coverage: %s is not mapped (a SEC-ID with owner phase 5 or 7 is a criterion of the map)"
+                         % sid)
+            continue
+        if not isinstance(tests, list) or not tests:
+            blocking.append("%s has no test (its verification method is carried out by no test)" % sid)
+            continue
+        cited = [w for w in (_citation_problem(root, hd, c, memo) for c in tests) if w]
+        probs += ["coverage %s: %s" % (sid, w) for w in cited]
+        if cited or not pats or why:
+            continue
+        if not any(p.search(_case_text(root, hd, c, memo)) for c in tests for p in pats):
+            blocking.append("%s: its tests (%s) reach no route the product's surface lists, so they do not carry out "
+                            "its verification method (MF-73). Cite a test that calls the route, or exempt it "
+                            "(`kind: untested-sec`) with a reason" % (sid, ", ".join(str(c) for c in tests[:4])))
+    return probs, blocking
 
 
 # ---------------------------------------------------------------- live verifier (increment 5)
@@ -551,6 +685,8 @@ def build_brief(root, st, name, role, base, hd, required):
     else:
         L.append("- (none found in %s)" % ("sdlc/features/%s/02-*.md" % st["feature"] if st.get("feature")
                                            else "sdlc/02-*.md"))
+    if role.get("coverage") and not live:
+        L += [""] + sec_brief_lines(root, st)  # 0.9.5 (Amendment 4 proposal 9)
     if live:
         url = live_base_url(root)
         btns = buttons(root, hd, role)
@@ -618,7 +754,9 @@ def build_brief(root, st, name, role, base, hd, required):
               "directory; cite them as artifacts."]
     elif role.get("coverage"):
         L.append("- coverage: [{\"ac\": \"US-001/AC-1\", \"tests\": [\"path:line\", ...]}] with one entry per "
-                 "acceptance criterion listed above; an empty tests list means you found no test for it")
+                 "acceptance criterion and per SEC-ID listed above (`\"ac\": \"SEC-001\"` for a SEC-ID: cite the "
+                 "test cases that carry out its verification method); an empty tests list means you found no test "
+                 "for it")
     if role.get("triage"):
         L.append("- triage: [{\"id\": \"SF-2\", \"assessment\": \"confirmed\" or \"rejected\", \"severity\": one of "
                  "%s (required when confirmed), \"citations\": [\"path:line\", ...] (at least one), \"reasoning\": "
@@ -823,6 +961,11 @@ def on_agent_launch(tool_input, cwd):
     if dt:
         return "deny", ("commit first: a verifier reviews a commit, and the working tree has changes (%s)" %
                         ", ".join(dt[:5]))
+    if roles()[bare].get("critic"):  # 0.9.5 (task-tracker SI-4, MF-41): the gate runs the linters first
+        from . import preflight
+        why = preflight.refusal(root, st, label, "the gap critic's launch")
+        if why:
+            return "deny", why
     prompt, bh = schedule_and_brief(root, st, bare)
     new = dict(tool_input)
     new["prompt"] = prompt
@@ -1089,6 +1232,10 @@ def check_role(root, st, name, role, base, hd, required):
                     if why:
                         probs.append("coverage %s: %s" % (ac, why))
         info["acs"] = len(want)
+        sp, sb = sec_coverage(root, hd, got, declared_routes(root), memo, exempt)  # 0.9.5 (proposal 9, MF-73)
+        probs += sp
+        blocking += sb
+        info["secs"] = len(sec_criteria(root))
     info["findings"] = len(findings)
     if probs:
         return "failing", probs, info

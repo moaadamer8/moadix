@@ -932,6 +932,25 @@ WAIVE_DEFAULT_OWNER = "operator"
 WAIVE_DEFAULT_DAYS = 30
 PROPOSED_WAIVERS = ".sdlc-proposals/waivers.yaml"
 SCOPE_CHARS = re.compile(r"[^A-Za-z0-9_./:*@-]")
+# 0.9.5 (MF-32, MF-33): the rule of each field of a proposed waiver, named in every error and in the agent's guide
+WAIVER_FIELDS = {
+    "id": "letters, digits and `_.-`, at most 64: a verifier finding <role>.<id>, gap-critic.GC-..., SF-n, SEC-n or "
+          "CARRY-...",
+    "reason": "is required: printable ASCII without double quotes or backslashes, at most 300 characters",
+    "owner": "optional; letters, digits and `_.@-` only ([A-Za-z0-9_.@-]{1,64}), no spaces",
+    "expiry": "optional; a real date, YYYY-MM-DD",
+    "scope": "optional; a repo-relative path, letters, digits and `_./:*@-` only",
+}
+
+
+def _iso_date(s):
+    if not re.match(r"^\d{4}-\d{2}-\d{2}$", s):
+        return False
+    try:
+        datetime.date.fromisoformat(s)
+    except ValueError:
+        return False
+    return True
 
 
 def finding_doc(root, st, wid):
@@ -1026,17 +1045,23 @@ def proposed_waivers(root, st):
             continue
         wid, reason = str(r.get("id") or "").strip(), str(r.get("reason") or "").strip()
         if not re.match(r"^[A-Za-z0-9_.-]{1,64}$", wid):
-            probs.append("entry %d: id %r is not a finding id" % (n, wid))
-            continue
-        if not reason or not text.match(reason):
-            probs.append("%s: a reason is required (printable ASCII, no quotes or backslashes, at most 300)" % wid)
+            probs.append("entry %d: id %r is not a finding id (%s)" % (n, wid, WAIVER_FIELDS["id"]))
             continue
         owner = str(r.get("owner") or WAIVE_DEFAULT_OWNER)
         expiry = str(r.get("expiry") or (datetime.date.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat())
         scope = str(r.get("scope") or finding_doc(root, st, wid))
-        if not re.match(r"^[A-Za-z0-9_.@-]{1,64}$", owner) or not re.match(r"^\d{4}-\d{2}-\d{2}$", expiry) or \
-                SCOPE_CHARS.search(scope) or not scope:
-            probs.append("%s: owner, expiry or scope is malformed" % wid)
+        # 0.9.5 (task-tracker MF-32, MF-33): each field is named with its rule, all of them at once
+        bad = []
+        if not reason or not text.match(reason):
+            bad.append("reason %s" % WAIVER_FIELDS["reason"])
+        if not re.match(r"^[A-Za-z0-9_.@-]{1,64}$", owner):
+            bad.append("owner %r: %s" % (owner, WAIVER_FIELDS["owner"]))
+        if not _iso_date(expiry):
+            bad.append("expiry %r: %s" % (expiry, WAIVER_FIELDS["expiry"]))
+        if SCOPE_CHARS.search(scope) or not scope:
+            bad.append("scope %r: %s" % (scope, WAIVER_FIELDS["scope"]))
+        if bad:
+            probs.extend("%s: %s" % (wid, b) for b in bad)
             continue
         items.append({"id": wid, "reason": reason, "owner": owner, "scope": scope[:128], "expiry": expiry})
     ids = [i["id"] for i in items]

@@ -273,6 +273,48 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.4 to 0.9.5
+
+0.9.5 builds increment 5 of `docs/ROUND-0.9-PLAN.md`: the preflight before the critic, with Amendment 4 proposal 9 (your second ruling of 2026-12-04; report: `docs/release-0.9.5-report.md`).
+
+- **The gate runs SI-4 itself.** When the agent launches the gap critic or calls /moadix:request-review, the gate first runs the phase's linters. It refuses while any FAILs and prints every FAIL line (MF-41). The linters are:
+  - the contract lints;
+  - from phase 7 on, the task format phase 8 checks, and a check that every committed test case names a story, an SF-n or a SEC-ID (MF-47, MF-48, seq 70);
+  - every file in `.sdlc-proposals/`, checked as ADOPT or WITH-WAIVERS would check it.
+- **Proposals are checked when written.** `contract.py proposals . <phase>` prints each error with the file, the field and the rule (MF-32, MF-33). The guide lists each waiver field's pattern. ADOPT now refuses a `product-surface.yaml` whose `cannot_see` is not a list (MF-74, MF-80), and WITH-WAIVERS refuses an expiry that is not a real date.
+- **SEC-IDs in phase 8's map (proposal 9).** Each SEC-ID with owner phase 5 or 7 is a criterion of the ac-coverage critic's map. When the product declares an API contract, a SEC-ID whose tests call none of its routes blocks (MF-73). `kind: untested-sec` in traceability-exemptions.yaml exempts one, with a reason.
+
+It changes `gate/verify.py`, `gate/pretool.py`, `gate/autoval.py`, `gate/adopt.py`, `gate/opcmd.py`, `gate/contract.py` and `gate/v1/check_traceability.py`. It adds `gate/preflight.py` and `tests/rel095`, and regenerates `commands/coverage.md`. The hook gains two refusals (the critic's launch and request-review while the preflight FAILs). Nothing changes in the checker program, the Keychain, the managed policy or the overlay, and there is no new network use.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.5"`.
+
+**2. Run the Terminal-only checks.**
+
+```
+cd ~/moadix
+/usr/bin/python3 tests/rel095/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
+/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code. `release-0.9.5` contains 0.9.4: if 0.9.4 is not on master yet, this merge brings both, and you run 0.9.4's Terminal checks too.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.5
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.5**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.5 -m "MOADIX 0.9.5" && git push origin v0.9.5`.
+
+**In a product.** In a phase whose linters fail, the agent's next critic launch or request-review is refused, with the lines to fix. A product in phase 7 or later whose tests cite no story sees those tests listed. Name them after the story, wrap them in a `describe('US-001 …')` block, or exempt them as `untraced-case`. A product in phase 8 with SEC-IDs owned by phase 5 or 7 has its critic map them on its next run.
+
 ## Updating from 0.9.3 to 0.9.4
 
 0.9.4 builds increment 4 of `docs/ROUND-0.9-PLAN.md`: pins (ruled 2026-12-04, with your second ruling the same day on the helper and the preflight; report: `docs/release-0.9.4-report.md`).

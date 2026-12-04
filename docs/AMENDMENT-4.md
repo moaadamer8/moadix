@@ -177,7 +177,7 @@ Nothing in this section is ruled. Each item records a gap or an idea for the ope
 9. **Every SEC-ID has a test.** Phase 8's critic checks that every SEC-ID from the threat model has a test.
    Open questions: a check in the ac-coverage-critic or in the gap critic? Is it the same trace format as `@AC-id`? Which SEC-IDs are exempt because they are verified only in phase 9 (scans, configuration)?
 
-   **Decided 2026-12-04** (operator ruling; built in round 0.9, `docs/ROUND-0.9-PLAN.md` increment 5), as the plan recommended: each SEC-ID's verification method becomes a criterion in the ac-coverage-critic's map, and a SEC-ID whose only tests reach no route the surface enumerator lists is flagged (MF-73).
+   **Decided 2026-12-04** (operator ruling; built in round 0.9, `docs/ROUND-0.9-PLAN.md` increment 5), as the plan recommended: each SEC-ID's verification method becomes a criterion in the ac-coverage-critic's map, and a SEC-ID whose only tests reach no route the surface enumerator lists is flagged (MF-73). Built in 0.9.5.
 
 10. **One ADOPT per product.** Phase 6b collects every gate setting the product will need into one proposal, so the operator ADOPTs once.
     Open questions: which settings can be known by 6b, and which only appear later (for example phase 9 gitleaks allows)? Does a later change still need its own ADOPT?
@@ -225,4 +225,4 @@ Nothing in this section is ruled. Each item records a gap or an idea for the ope
 
 Open questions: does MF-67 take the read-the-root-compose fix or the fail-on-unbuilt-`build:` fix, and does `--target` ship with it? Does the update helper only propose (an `.sdlc-proposals/` file for ADOPT), and which pins does it cover: OS packages, npm packages, images, gate tools?
 
-**Decided 2026-12-04 (update helper):** it only proposes. It covers OS packages, npm packages, images and gate tools. A product pin goes to `.sdlc-proposals/` for ADOPT. A gate tool pin is a report for a MOADIX release. Built with a vulnerability database age limit of 3 days for phase 9 and release and 7 days otherwise (round 0.9, increment 4). MF-67 stays undecided.
+**Decided 2026-12-04 (update helper):** it only proposes. It covers OS packages, npm packages, images and gate tools. A product pin goes to `.sdlc-proposals/` for ADOPT. A gate tool pin is a report for a MOADIX release. Built with a vulnerability database age limit of 3 days for phase 9 and release and 7 days otherwise (round 0.9, increment 4). MF-67 stays undecided. **Changed by the second ruling the same day:** the agent applies a product pin proposal (`.sdlc-proposals/pins.yaml`) in its own commit, the gate checks the commit matches it, and ADOPT never takes it; the stale-pin preflight is built (0.9.4); MF-78 stays direction.

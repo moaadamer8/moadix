@@ -292,5 +292,8 @@ def decide(hook_input):
         why = check_bash(ti.get("command") or "", cwd, cache)
         return deny(why) if why else None
     if autoval.is_request_review(tool, ti):
+        why = autoval.preflight_refusal(cwd)  # 0.9.5 (task-tracker SI-4, MF-41)
+        if why:
+            return deny(why)
         autoval.on_request_review(cwd)  # ruling 2 (+ phase 9's Claude Security scan); changes no phase state
     return None
