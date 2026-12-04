@@ -27,6 +27,7 @@ Increment 2:
 import base64
 import contextlib
 import datetime
+import hashlib
 import json
 import os
 import re
@@ -62,7 +63,11 @@ COMMANDS = [
     ("REVIEW", re.compile(r"^REVIEW " + PH + r"$")),
     ("STATUS", re.compile(r"^STATUS$")),
 ]
-VERBS = {name for name, _ in COMMANDS}
+# 0.9.1 (Amendment 5 12.4): DECIDE <code>, then one line per inbox item, `D-n <option key>`, in the same message
+DECIDE_RX = re.compile(r"^DECIDE (?P<code>\d{6})(?P<lines>(?:\n[ \t]*D-\d{1,4}[ \t]+[a-z0-9][a-z0-9-]{0,39}[ \t]*)+)$")
+DECIDE_LINE = re.compile(r"^[ \t]*(D-\d{1,4})[ \t]+([a-z0-9][a-z0-9-]{0,39})[ \t]*$")
+DECIDE_MAX = 30
+VERBS = {name for name, _ in COMMANDS} | {"DECIDE"}
 USAGE = {
     "APPROVE": "APPROVE <phase> [WITH-WAIVERS] <code>",
     "REOPEN": "REOPEN <phase> <reason> <code>",
@@ -77,6 +82,7 @@ USAGE = {
     "ADOPT": "ADOPT <code>",
     "REVIEW": "REVIEW <phase>",
     "STATUS": "STATUS",
+    "DECIDE": "DECIDE <code>, then one line per item: D-<n> <option>",
 }
 # 0.7.1 (task-tracker MF-4): what each command does, for the README's table, which
 # command_table() generates from USAGE and this map (tests/rel071 checks they agree).
@@ -103,9 +109,12 @@ HELP = {
     "ADOPT": "Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing "
              "instructions).",
     "PARK": "Stops the product's declared stack, records the counts and tags the repo.",
+    "DECIDE": "Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per "
+              "item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules "
+              "of the operator's own command, and reopens a closed phase that is not a mandatory gate.",
 }
 TABLE_ORDER = ("INIT", "STATUS", "REVIEW", "APPROVE", "REOPEN", "WAIVE", "UNWAIVE", "UNCARRY", "PROCEED-PAST",
-               "COLLAPSE", "FEATURE", "ADOPT", "PARK")
+               "COLLAPSE", "FEATURE", "ADOPT", "DECIDE", "PARK")
 
 
 def command_table():
@@ -149,7 +158,13 @@ def _git_head(root):
 
 
 def parse(message):
-    msg = message.strip()
+    msg = message.strip().replace("\r\n", "\n")
+    if msg.split(None, 1)[:1] == ["DECIDE"]:
+        m = DECIDE_RX.match(msg)
+        if not m:
+            return "MALFORMED", {"verb": "DECIDE"}
+        answers = [DECIDE_LINE.match(ln).groups() for ln in m.group("lines").split("\n") if ln.strip()]
+        return "DECIDE", {"code": m.group("code"), "answers": answers}
     for name, rx in COMMANDS:
         m = rx.match(msg)
         if m:
@@ -458,6 +473,135 @@ def _proceed_gate(root, st, label):
     return True, failing, data
 
 
+# ---------------------------------------------------------------- 0.9.1: policies, no-skipping, DECIDE
+R6_CYCLES = 3  # ruling R6: three unsuccessful correction cycles per issue; each AUTO-REOPEN counts as one
+
+
+def _policy_adoption(root, st, label, payload):
+    """(adoption items or None, refusal or None). APPROVE 0 or APPROVE 4 adopts a proposed config/policies.yaml
+    (Amendment 5 12.1): the line records it like an ADOPT (payload `files`, checked by adopt.drift)."""
+    from . import policy
+    prop = policy.proposal_path(root)
+    if label not in policy.SETTING_PHASES or st.get("feature") or not os.path.exists(prop):
+        return None, None
+    from .v1 import hlib
+    try:
+        with open(prop, "rb") as f:
+            raw = f.read()
+        norm = policy.validate(hlib.parse_yaml(raw.decode("utf-8")), root)
+    except (policy.PolicyError, OSError, ValueError, UnicodeDecodeError) as e:
+        return None, "the proposed .sdlc-proposals/config/policies.yaml was refused: %s" % e
+    rel = os.path.join("config", policy.CONFIG)
+    items = [(rel, policy.path(root), raw, {"kind": "config"})]
+    payload["files"] = adopt.payload(root, items)["files"]
+    payload["policies"] = norm
+    return items, None
+
+
+def _decided(st, label, effect):
+    return {a.get("check") or a.get("finding"): a for a in (st.get("_decisions") or {}).values()
+            if a.get("effect") == effect and a.get("phase") == label}
+
+
+def _no_skipping(root, st, label, failing):
+    """Refusal or None: under no-skipping, PROCEED-PAST only past checks the operator's DECIDE ruled broken."""
+    from . import policy
+    if not policy.current(root)["no_skipping"]:
+        return None
+    if label == pathmap.SECURITY:
+        return "security never passes phase 9 by PROCEED-PAST (Amendment 5 section 8; no-skipping policy)"
+    ruled = _decided(st, label, "proceed-past")
+    left = [v for v in failing if v not in ruled]
+    if left:
+        return ("the no-skipping policy is on: PROCEED-PAST only past a check that is itself broken, and no DECIDE "
+                "answer rules %s broken. A failure the product causes is fixed; a check the agent believes is broken "
+                "goes to the decision inbox (kind broken-check) for DECIDE" % ", ".join(left))
+    return None
+
+
+def _decide_gate(root, st, answers, payload, message):
+    """Refusal or None. Fills payload: answers, waivers, unfixed_accepted, reopen. One refusal refuses the whole
+    message (nothing is recorded); items not named stay open."""
+    from . import auto, inbox, policy
+    if len(answers) > DECIDE_MAX:
+        return "a DECIDE answers at most %d items" % DECIDE_MAX
+    items = {it.get("id"): it for it in inbox.read(root) if "_malformed" not in it}
+    answered = st.get("_decisions") or {}
+    pol = policy.current(root)
+    phases = {p["label"]: p for p in st["phases"]}
+    out, waivers, reopen, issues, seen = [], [], [], {}, set()
+    for did, key in answers:
+        if did in seen:
+            return "%s is named twice" % did
+        seen.add(did)
+        it = items.get(did)
+        if it is None:
+            return "%s is not an item of the decision inbox (.sdlc/DECISIONS-PENDING.md)" % did
+        if did in answered:
+            return "%s was already answered (ledger seq %s)" % (did, answered[did].get("seq"))
+        o = inbox.option(it, key)
+        if o is None:
+            return "%s has no option %r (its options: %s)" % (did, key, ", ".join(x["key"] for x in it["options"]))
+        eff = o["effect"]
+        rec = {"id": did, "key": key, "effect": eff, "phase": it["phase"], "kind": it["kind"]}
+        for k in ("check", "finding"):
+            if it.get(k):
+                rec[k] = it[k]
+        out.append(rec)
+        if eff == "strict":
+            continue
+        # a relaxation: held to the rules of the operator's own command (12.4)
+        sev = str(it.get("severity") or "")
+        if eff == "waive":
+            if sev == "blocker" or (it.get("security") and sev in ("high", "critical")):
+                return "%s would waive a %s%s finding, which no command can waive" % (
+                    did, "security " if it.get("security") else "", sev.upper() if sev == "blocker" else sev)
+            if sev == "major" and pol["fix_all"]:
+                return "%s would waive a MAJOR, and the fix-all policy is on: a MAJOR is fixed, never waived" % did
+            w = {"id": it["finding"], "owner": WAIVE_DEFAULT_OWNER, "scope": "phase-%s" % it["phase"],
+                 "expiry": (datetime.date.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat(),
+                 "reason": "DECIDE %s %s" % (did, key)}
+            why = _waive_gate(root, dict(w), {})
+            if why:
+                return "%s: %s" % (did, why)
+            waivers.append(dict(w, phase=it["phase"], decided=did))
+        if eff == "proceed-past" and (it["phase"] == pathmap.SECURITY or it.get("security")):
+            return "%s would pass a security check past phase 9, which nothing allows" % did
+        if eff == "accept-risk":
+            if it["phase"] != pathmap.SECURITY or st["current_phase"] != pathmap.SECURITY:
+                return "%s accepts an unfixed image finding, which only phase 9, as the current phase, accepts" % did
+            status, data, _d = validation.read(root, pathmap.SECURITY, st)
+            if status != "fresh" or not unfixed_approvable(data) or not unfixed_payload(data):
+                return ("%s: there is no fresh phase-9 result failing only on unfixed image findings, so there is "
+                        "nothing a code could accept now" % did)
+            payload["unfixed_accepted"] = unfixed_payload(data)
+        ph = phases.get(it["phase"])
+        if ph and ph["status"] in state.DONE:
+            if it["phase"] in auto.MANDATORY:
+                return ("%s relaxes a choice in phase %s, a mandatory gate that is closed: REOPEN %s <reason> <code> "
+                        "first, then answer it" % (did, it["phase"], it["phase"]))
+            issue = it.get("finding") or it.get("check") or did
+            n = (st.get("_reopen_cycles") or {}).get(issue, 0)
+            if n >= R6_CYCLES:
+                return ("%s would reopen phase %s for %s a %s time; the correction budget (ruling R6: %d cycles) is "
+                        "used up, so the agent escalates with the history instead" % (
+                            did, it["phase"], issue, "fourth" if n == 3 else "%dth" % (n + 1), R6_CYCLES))
+            reopen.append(it["phase"])
+            issues[issue] = n + 1
+    payload["answers"] = out
+    payload["message_sha256"] = hashlib.sha256(message.strip().encode()).hexdigest()
+    payload["phase"] = st["current_phase"]
+    if waivers:
+        payload["waivers"] = waivers
+    if reopen:
+        ids = {p["label"]: p["id"] for p in st["phases"]}
+        target = min(reopen, key=lambda x: ids.get(x, 99))
+        payload["reopen"] = {"phase": target, "items": [a["id"] for a in out if a["phase"] in reopen and
+                                                        a["effect"] != "strict"],
+                             "issues": sorted(issues), "cycles": issues}
+    return None
+
+
 # ---------------------------------------------------------------- FEATURE, COLLAPSE (increment 6)
 
 def baseline_approved(st):
@@ -711,6 +855,11 @@ def _carry_waive(root, cid, extra):
     return None
 
 
+def _fix_all(root):
+    from . import policy
+    return policy.current(root)["fix_all"]
+
+
 def _waiver_policy():
     from .v1 import hlib
     out = {"require_expiry": True, "max_expiry_days": 180, "unwaivable_severities": ["high", "critical"]}
@@ -739,6 +888,9 @@ def _waive_gate(root, g, extra=None):
             g["expiry"], days, pol["max_expiry_days"])
     from . import critic
     if critic.CARRY_ID.match(g["id"]):
+        if _fix_all(root):
+            return ("%s is a carry, which counts as a MAJOR, and the fix-all policy is on: settle it in its phase "
+                    "(REOPEN it), never waive it" % g["id"])
         return _carry_waive(root, g["id"], extra if extra is not None else {})
     vf = _verifier_finding(root, g["id"], extra)
     if vf is not None:
@@ -750,6 +902,9 @@ def _waive_gate(root, g, extra=None):
         if sev == "blocker":
             return ("%s names an open BLOCKER of the gap critic (%s); a BLOCKER cannot be waived. Fix the document "
                     "and run the critic again" % (g["id"], where))
+        if sev == "major" and _fix_all(root):
+            return ("%s is a MAJOR, and the fix-all policy is on (.sdlc/config/policies.yaml): a MAJOR is fixed, never "
+                    "waived. If it cannot be fixed, it goes to the decision inbox and the phase stays open" % g["id"])
         if sev in ("major", "minor"):
             return None  # Amendment 3: a MAJOR needs a WAIVE with a reason, which the command carries
         if sev in pol["unwaivable_severities"] or sev == "unknown":
@@ -1152,6 +1307,14 @@ def handle(hook_input):
             if st.get("_auto_pending"):  # 0.9.0
                 val += " The gate's own actions awaiting countersignature by the next operator code: %s." % ", ".join(
                     str(a["action"]) for a in st["_auto_pending"])
+            from . import inbox, policy  # 0.9.1
+            pol = policy.current(root)
+            if pol["adopted"]:
+                val += " Policies: %s." % policy.describe(pol)
+            val += inbox.status_text(root, st)
+            stopped, stext = inbox.stop(root, st)
+            if stopped:
+                val += " " + stext
         return _ctx("STATUS. %s. %s.%s Relay this to the operator verbatim." % (integrity, _summary(st), val))
     if name == "REVIEW":
         ph = _phase(st, g["phase"])
@@ -1170,6 +1333,10 @@ def handle(hook_input):
                 text += ". Findings: " + " | ".join(validation.findings(data))
             text += proposals_text(root, st)
             text += auto_text(root, st, ph["label"])
+            with contextlib.suppress(Exception):  # REVIEW always answers
+                from . import inbox
+                text += "." + inbox.review_text(root, st, ph["label"]) if inbox.review_text(root, st, ph["label"]) \
+                    else ""
         else:
             ev = ph.get("evidence") or []
             relied = _approval_digest(st, ph["label"])
@@ -1192,7 +1359,7 @@ def handle(hook_input):
     if name == "FEATURE":
         payload["feature"] = g["id"]
     elif st.get("feature") and name in ("APPROVE", "REOPEN", "PROCEED-PAST", "COLLAPSE", "WAIVE", "UNWAIVE",
-                                         "UNCARRY"):
+                                         "UNCARRY", "DECIDE"):
         payload["feature"] = st["feature"]  # Amendment 2 §6: ledger lines carry the feature id
     if not why and name == "COLLAPSE":
         extra, why = _collapse_gate(root, st, g["phase"])
@@ -1232,6 +1399,11 @@ def handle(hook_input):
                                                   "exit_code": r["exit_code"]} for r in data["results"]]}
             if data["verdict"] != "pass":  # 0.8.2: failing only on the unfixed set this APPROVE accepts
                 payload["validation"]["passed_with_unfixed_accepted"] = True
+    policy_items = None
+    if not why and name == "APPROVE":
+        policy_items, why = _policy_adoption(root, st, g["phase"], payload)
+    if not why and name == "DECIDE":
+        why = _decide_gate(root, st, g["answers"], payload, message)
     merge = None
     if not why and name == "APPROVE" and st.get("feature") and g["phase"] == pathmap.RELEASE:
         from . import feature
@@ -1243,6 +1415,10 @@ def handle(hook_input):
             why = "the feature's additions cannot be merged into the product documents: %s" % e
     if not why and name == "PROCEED-PAST":
         ok, res, data = _proceed_gate(root, st, g["phase"])
+        if ok:
+            res2 = _no_skipping(root, st, g["phase"], res)
+            if res2:
+                ok, res = False, res2
         if ok:
             payload["failing"] = res
             from . import verify
@@ -1320,7 +1496,12 @@ def handle(hook_input):
                     "changed; the code is spent. Tell the operator to run STATUS." % (name, e))
     if countersigned:
         payload["countersigned"] = countersigned
-    action = message.strip()[: -len(code) - 1]  # the command without its code
+    from . import inbox  # 0.9.1: every operator line records the inbox's length and head (append-only check)
+    payload["inbox"] = inbox.head(inbox.read(root))
+    if name == "DECIDE":
+        action = "DECIDE " + " ".join("%s=%s" % (i, k) for i, k in g["answers"])
+    else:
+        action = message.strip()[: -len(code) - 1]  # the command without its code
     prod = state.load_product(root)
     rc, out = state.run_checker(["record", "--product", prod["product"], "--action", action, "--code", code,
                                  "--payload-b64", base64.b64encode(json.dumps(payload, sort_keys=True).encode()).decode()])
@@ -1337,6 +1518,8 @@ def handle(hook_input):
         auto.clear(root, auto_items)
     if adoption:
         adopt.apply(root, adoption)
+    if policy_items:
+        adopt.apply(root, policy_items)
     merged = ""
     if merge:
         from . import feature
@@ -1407,6 +1590,26 @@ def handle(hook_input):
                    g["id"], st2["current_phase"], g["id"]))
     if name == "REOPEN":
         nxt = " Phase %s is open again; continue from there." % g["phase"]
+    if name == "APPROVE" and payload.get("policies"):
+        from . import policy
+        nxt += " It adopts the product's policies: %s (.sdlc/config/policies.yaml, sha256 %s)." % (
+            policy.describe(payload["policies"]), payload["files"][0]["result_sha256"][:12])
+    if name == "DECIDE":
+        nxt = " Answered: %s." % "; ".join("%s %s (%s)" % (a["id"], a["key"], a["effect"]) for a in payload["answers"])
+        if payload.get("waivers"):
+            nxt += " It records the waiver(s) %s." % ", ".join(w["id"] for w in payload["waivers"])
+        if payload.get("unfixed_accepted"):
+            nxt += " It accepts %d unfixed High/Critical image finding(s) as residual risk (set sha256 %s)." % (
+                len(payload["unfixed_accepted"]["findings"]), payload["unfixed_accepted"]["sha256"][:12])
+        if payload.get("reopen"):
+            ro = payload["reopen"]
+            nxt += " Phase %s is reopened for %s (AUTO-REOPEN; correction cycles so far: %s)." % (
+                ro["phase"], ", ".join(ro["items"]), ", ".join("%s %d of %d" % (k, v, R6_CYCLES)
+                                                              for k, v in sorted(ro["cycles"].items())))
+        with contextlib.suppress(Exception):
+            from . import inbox as _ib
+            _ib.render(root, st2)
+            nxt += " Still open: %d item(s)." % len(_ib.open_items(root, st2))
     if name == "ADOPT":
         nxt = " Adopted into .sdlc/: %s; the proposals were removed. Validator results computed before this are now " \
               "stale." % ", ".join("%s (sha256 %s)" % (f["target"], f["result_sha256"][:12]) for f in payload["files"])

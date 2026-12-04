@@ -1648,6 +1648,23 @@ def coverage_doc():
          "keeps the phase open until an ADR names that commit (7 or more hex digits) and says why the check did not "
          "lose anything it needs; never loosen a check to make a fix pass.",
          "",
+         "**The decision inbox (0.9.1, Amendment 5 section 12).** Never stop for a decision outside the operator's "
+         "policies. Take the strictest option, apply it, and propose the item in "
+         "`.sdlc-proposals/inbox/<name>.yaml`: `phase`, `kind` (finding, broken-check, risk, unknown, carry, "
+         "collapse, proposal, business, budget, builder, auto-refused), `what` (with path:line), `evidence` (a list), "
+         "`choice` (the strict option you applied), `options` (a list of `{key, effect, text}`, the strict one first "
+         "with effect `strict`; other effects: waive, proceed-past, accept-risk, wider-reading, other), "
+         "`recommendation` (an option key), `why`, `blocks` (nothing, all, or phase <label>), and where it applies "
+         "`check` (the failing validator), `finding` (the id WAIVE would name), `severity`, `security`, `risk` "
+         "(unfixed-image). The gate takes it in at the end of your turn as `D-n` (read `.sdlc/DECISIONS-PENDING.md`; "
+         "REVIEW names a proposal it refused). The operator answers with `DECIDE <code>`. A business question gets "
+         "the narrower reading, recorded as an assumption, never a decision. Strictest options: an unfixable finding "
+         "stays open; a check you believe is broken is not passed (kind broken-check, naming the defect and showing "
+         "the product meets the check's intent); a risk outside the policy is not accepted; an UNKNOWN counts as "
+         "FAIL. Under the fix-all policy a MAJOR is never waived; under no-skipping PROCEED-PAST is refused unless a "
+         "DECIDE ruled the check broken. Work on what does not depend on the item; stop only when every remaining "
+         "path depends on one (STATUS then says Stop and gives the DECIDE line).",
+         "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "
          "`.sdlc-proposals/standing.md` for the operator to ADOPT.",

@@ -155,9 +155,9 @@ DONE = ("APPROVED", "PROCEED-PAST", "COLLAPSED", "AUTO-CLOSED")
 # 0.9.0 (Amendment 5): a phase closed by a decision, the operator's or the gate's own under the adopted
 # autonomy settings. AUTO-CLOSED is never APPROVED: it is shown, listed and reopened as itself.
 DECIDED = ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED")
-AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE")
+AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE", "POLICY-ACCEPT")  # 0.9.1: POLICY-ACCEPT (Amendment 5 12.1)
 AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B"})
-PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE") + AUTO_VERBS
+PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE")
 
 
 def _fresh_phases(table):
@@ -273,6 +273,7 @@ def replay(product_id, entries, pending=(), signed=None):
                     c.update(status="closed", closed_seq=e["seq"], closed_by=pl.get("phase"))
 
     rejected = []
+    decisions, cycles, accepts = {}, {}, []  # 0.9.1: DECIDE answers, AUTO-REOPEN cycles per issue (R6), POLICY-ACCEPT
     for e in _expand(entries, pending, signed):
         verb = e["action"].split(" ", 1)[0]
         pl = decode_payload(e)
@@ -354,6 +355,33 @@ def replay(product_id, entries, pending=(), signed=None):
                              "carry": (pl.get("carries_waived") or {}).get(wid)}
         elif verb == "UNWAIVE":
             waivers.pop(pl.get("id"), None)
+        elif verb == "POLICY-ACCEPT":
+            accepts.append({"seq": e["seq"], "phase": pl.get("phase"), "auto": e.get("_auto"),
+                            "unfixed": len((pl.get("unfixed_accepted") or {}).get("findings") or [])})
+        elif verb == "DECIDE":
+            # 0.9.1 (Amendment 5 12.4): the operator's answers to the decision inbox, under one code
+            for a in pl.get("answers") or []:
+                if isinstance(a, dict) and a.get("id"):
+                    decisions[str(a["id"])] = dict(a, seq=e["seq"], at=e["ts"])
+            for w in pl.get("waivers") or []:
+                if isinstance(w, dict) and w.get("id"):
+                    wid = str(w["id"])
+                    waivers[wid] = {"id": wid, "owner": w.get("owner"), "scope": w.get("scope"),
+                                    "expiry": w.get("expiry"), "reason": w.get("reason"), "seq": e["seq"],
+                                    "at": e["ts"], "feature": fid}
+                    wpay[wid] = {"seq": e["seq"], "source_commit": pl.get("source_commit"),
+                                 "phase_at": w.get("phase"), "feature": fid, "fingerprints": {}, "carry": None,
+                                 "decided": w.get("decided")}
+            ro = pl.get("reopen")
+            if isinstance(ro, dict) and ro.get("phase"):
+                # the AUTO-REOPEN the answer needs (3.2), signed by the DECIDE's code; counted toward R6
+                rpl = {"phase": ro["phase"], "reason": "AUTO-REOPEN for %s" % ", ".join(ro.get("items") or [])}
+                sc_name = fid if fid in features else "product"
+                sc = features[fid]["phases"] if fid in features else product
+                _carry_lines(sc_name, sc, "REOPEN", rpl, e)
+                _apply(sc, "REOPEN", e, rpl)
+                for iss in ro.get("issues") or []:
+                    cycles[str(iss)] = cycles.get(str(iss), 0) + 1
         elif verb == "PARK":
             parked = {"seq": e["seq"], "at": e["ts"], "commit": pl.get("source_commit"),
                       "counts": pl.get("counts") or {}}
@@ -388,6 +416,9 @@ def replay(product_id, entries, pending=(), signed=None):
         "_waiver_payload": wpay,
         "_auto_pending": [{"action": a.get("action"), "ts": a.get("ts")} for a in pending or []],
         "_auto_rejected": rejected,
+        "_decisions": decisions,
+        "_reopen_cycles": cycles,
+        "_policy_accepts": accepts,
     }
 
 
@@ -466,6 +497,14 @@ def current_state(root):
         if jprob:
             pending = []
     st = replay(prod["product"], entries if ok else [], pending, signed)
+    if ok:  # 0.9.1: the decision inbox: its chain, and what the last operator line recorded of it
+        from . import inbox
+        items = inbox.read(root)
+        problems.extend(inbox.check(root, items))
+        rec = None
+        for e in entries:
+            rec = decode_payload(e).get("inbox") or rec
+        problems.extend(inbox.check_against(items, rec))
     if st.get("_auto_rejected"):
         problems.extend("auto action refused by replay: %s" % r for r in st["_auto_rejected"])
     if ok:

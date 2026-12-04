@@ -1,0 +1,383 @@
+"""0.9.1 (Amendment 5 sections 12.2 to 12.5, ruling R8): the decision inbox.
+
+The agent never pauses for a decision outside the policies. It takes the strictest option (12.3), applies it,
+proposes the item and goes on with the work that does not depend on it:
+
+    .sdlc-proposals/inbox/<any name>.yaml
+        phase: "7"                       the phase it came up in
+        kind: broken-check               finding | broken-check | risk | unknown | carry | collapse | proposal |
+                                         business | budget | builder | auto-refused
+        what: "..."                      the finding, check or question, with path:line or evidence references
+        evidence: ["path:line", ...]
+        choice: "..."                    the strictest option, already applied
+        options:                         every option, the strict one first (effect strict)
+          - {key: keep-failing, effect: strict, text: "..."}
+          - {key: proceed-past, effect: proceed-past, text: "..."}
+        recommendation: proceed-past     an option key
+        why: "..."                       why the agent recommends it
+        blocks: "nothing"                nothing | phase <label> | all
+        check: check-x-7                 (broken-check: the failing validator)
+        finding: gap-critic.GC-7-3       (finding: the finding id WAIVE would name)
+        severity: MAJOR                  (finding: BLOCKER | MAJOR | MINOR | critical | high | medium | low)
+        risk: unfixed-image              (risk: unfixed-image | other)
+
+The gate takes it in (ingest, run by the Stop hook, the validator worker and every recorded command): it checks
+the fields, gives it the next ID `D-n` (never reused), appends it to the hash-chained `.sdlc/inbox.jsonl` and
+removes the proposal. A proposal that fails its check stays where it is, and REVIEW says why. Only the gate
+writes the inbox: the hook refuses the agent's writes under .sdlc/. Every operator line records the inbox's
+length and head hash (`inbox` in its payload), so a removed or changed item is an integrity failure.
+
+The gate renders `.sdlc/DECISIONS-PENDING.md` (open items) and `.sdlc/decisions.md` (the registry: answered
+items, with the answer and its ledger seq) for the agent and the operator to read. Amendment 5 names sdlc/ for
+them; a file the gate writes in the product's tree is the MF-46 trap (the agent can neither commit nor remove it),
+so they live beside the rest of the gate's state.
+
+Answers are `DECIDE <code>` (opcmd), one `D-n <option key>` line per item.
+"""
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import json
+import os
+import re
+import time
+
+from . import state
+
+KINDS = ("finding", "broken-check", "risk", "unknown", "carry", "collapse", "proposal", "business", "budget",
+         "builder", "auto-refused")
+EFFECTS = ("strict", "waive", "proceed-past", "accept-risk", "wider-reading", "other")
+KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
+ID = re.compile(r"^D-(\d{1,4})$")
+BLOCKS = re.compile(r"^(?:nothing|all|phase (?:\d{1,2}[a-z]?|B))$")
+PROPOSALS = os.path.join(".sdlc-proposals", "inbox")
+MAX_TEXT = 1200
+MAX_ITEMS = 200
+LOG = "inbox.jsonl"
+PENDING_MD = "DECISIONS-PENDING.md"
+REGISTRY_MD = "decisions.md"
+
+
+class InboxError(Exception):
+    pass
+
+
+def log_path(root):
+    return os.path.join(root, state.SDLC, LOG)
+
+
+def _hash(entry):
+    body = {k: v for k, v in entry.items() if k != "hash"}
+    return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
+def read(root):
+    out = []
+    try:
+        with open(log_path(root), encoding="utf-8") as f:
+            for i, ln in enumerate(f):
+                ln = ln.strip()
+                if not ln:
+                    continue
+                try:
+                    e = json.loads(ln)
+                except ValueError:
+                    e = {"_malformed": i + 1}
+                out.append(e if isinstance(e, dict) else {"_malformed": i + 1})
+    except FileNotFoundError:
+        pass
+    return out
+
+
+def check(root, items=None):
+    """Problems of the log itself: JSON, hashes, the chain, IDs in order."""
+    items = read(root) if items is None else items
+    problems, prev = [], "GENESIS"
+    for i, e in enumerate(items):
+        if "_malformed" in e:
+            problems.append("%s line %d is not JSON" % (LOG, e["_malformed"]))
+            return problems
+        if e.get("hash") != _hash(e):
+            problems.append("%s line %d: its hash does not match its content" % (LOG, i + 1))
+        if e.get("prev") != prev:
+            problems.append("%s line %d does not chain to the line before it" % (LOG, i + 1))
+        if e.get("id") != "D-%d" % (i + 1):
+            problems.append("%s line %d has id %s, not D-%d (IDs are never reused or skipped)" % (
+                LOG, i + 1, e.get("id"), i + 1))
+        prev = e.get("hash")
+    return problems
+
+
+def head(items):
+    return {"count": len(items), "head": items[-1].get("hash") if items else "GENESIS"}
+
+
+def check_against(items, recorded):
+    """Problems when the log no longer holds what an operator line recorded (`inbox`: count and head)."""
+    if not isinstance(recorded, dict):
+        return []
+    n = int(recorded.get("count") or 0)
+    if n == 0:
+        return []
+    if len(items) < n:
+        return ["%s holds %d item(s), but ledger recorded %d: items were removed" % (LOG, len(items), n)]
+    if items[n - 1].get("hash") != recorded.get("head"):
+        return ["%s item D-%d differs from what the ledger recorded" % (LOG, n)]
+    return []
+
+
+@contextlib.contextmanager
+def _locked(root):
+    lp = os.path.join(root, state.SDLC, "inbox.lock")
+    with open(lp, "a") as lf:
+        fcntl.flock(lf, fcntl.LOCK_EX)
+        try:
+            yield
+        finally:
+            fcntl.flock(lf, fcntl.LOCK_UN)
+
+
+def _text(v, name, required=True):
+    if v is None or v == "":
+        if required:
+            raise InboxError("%s is required" % name)
+        return None
+    s = " ".join(str(v).split())
+    if len(s) > MAX_TEXT:
+        raise InboxError("%s is %d characters; at most %d" % (name, len(s), MAX_TEXT))
+    return s
+
+
+def validate(doc, phases):
+    """The normalized item (no id, hash or chain), or InboxError."""
+    if not isinstance(doc, dict):
+        raise InboxError("an inbox item must be a YAML mapping")
+    allowed = {"phase", "kind", "what", "evidence", "choice", "options", "recommendation", "why", "blocks", "check",
+               "finding", "severity", "risk", "security"}
+    bad = sorted(str(k) for k in doc if k not in allowed)
+    if bad:
+        raise InboxError("unknown field(s) %s" % ", ".join(bad))
+    phase = str(doc.get("phase") or "")
+    if phase not in phases:
+        raise InboxError("phase %r is not a phase of this product" % phase)
+    kind = str(doc.get("kind") or "")
+    if kind not in KINDS:
+        raise InboxError("kind %r is not one of %s" % (kind, ", ".join(KINDS)))
+    ev = doc.get("evidence") or []
+    if not isinstance(ev, list) or len(ev) > 20:
+        raise InboxError("evidence must be a list of at most 20 references")
+    opts = doc.get("options")
+    if not isinstance(opts, list) or not 2 <= len(opts) <= 8:
+        raise InboxError("options must list 2 to 8 options, the strict one first")
+    norm, keys = [], set()
+    for i, o in enumerate(opts):
+        if not isinstance(o, dict) or sorted(o) != ["effect", "key", "text"]:
+            raise InboxError("option %d must have exactly key, effect and text" % (i + 1))
+        k, eff = str(o["key"]), str(o["effect"])
+        if not KEY.match(k) or k in keys:
+            raise InboxError("option key %r must be lower-case letters, digits and '-', unique" % k)
+        if eff not in EFFECTS:
+            raise InboxError("option %s: effect %r is not one of %s" % (k, eff, ", ".join(EFFECTS)))
+        if (i == 0) != (eff == "strict"):
+            raise InboxError("the first option, and only the first, is the strict one (effect strict)")
+        keys.add(k)
+        norm.append({"key": k, "effect": eff, "text": _text(o["text"], "option %s text" % k)})
+    rec = str(doc.get("recommendation") or "")
+    if rec not in keys:
+        raise InboxError("recommendation %r is not one of the option keys" % rec)
+    blocks = str(doc.get("blocks") or "nothing")
+    if not BLOCKS.match(blocks):
+        raise InboxError("blocks must be nothing, all, or phase <label>")
+    effects = {o["effect"] for o in norm}
+    if "proceed-past" in effects and not doc.get("check"):
+        raise InboxError("an option that proceeds past a check needs `check` (the failing validator)")
+    if "waive" in effects and not doc.get("finding"):
+        raise InboxError("an option that waives needs `finding` (the id WAIVE would name)")
+    if "accept-risk" in effects and str(doc.get("risk") or "") != "unfixed-image":
+        raise InboxError("only an unfixed image finding (risk: unfixed-image) can be accepted; a code could accept "
+                         "no other risk")
+    sev = doc.get("severity")
+    if sev is not None and str(sev).lower() not in ("blocker", "major", "minor", "critical", "high", "medium", "low"):
+        raise InboxError("severity %r is not BLOCKER, MAJOR, MINOR, critical, high, medium or low" % sev)
+    return {"phase": phase, "kind": kind, "what": _text(doc.get("what"), "what"),
+            "evidence": [_text(x, "evidence") for x in ev], "choice": _text(doc.get("choice"), "choice"),
+            "options": norm, "recommendation": rec, "why": _text(doc.get("why"), "why"), "blocks": blocks,
+            "check": _text(doc.get("check"), "check", False), "finding": _text(doc.get("finding"), "finding", False),
+            "severity": str(sev).lower() if sev is not None else None,
+            "risk": _text(doc.get("risk"), "risk", False), "security": bool(doc.get("security"))}
+
+
+def proposals(root):
+    d = os.path.join(root, PROPOSALS)
+    if not os.path.isdir(d):
+        return []
+    return sorted(os.path.join(d, f) for f in os.listdir(d) if f.endswith((".yaml", ".yml")))
+
+
+def errors_path(root):
+    return os.path.join(root, state.SDLC, "cache", "inbox-errors.json")
+
+
+def ingest(root, st=None):
+    """Take in every valid proposal: [new item ids]. Invalid ones stay; their reasons go to inbox-errors.json."""
+    props = proposals(root)
+    errs = {}
+    if not props:
+        with contextlib.suppress(OSError):
+            os.unlink(errors_path(root))
+        return []
+    from .v1 import hlib
+    st = st or state.unverified_state(root)
+    phases = [p["label"] for p in st["phases"]]
+    added = []
+    with _locked(root):
+        items = read(root)
+        if check(root, items):
+            return []  # a broken log is an integrity failure; nothing is added to it
+        for p in props:
+            rel = os.path.relpath(p, root)
+            try:
+                if os.path.islink(p) or not os.path.isfile(p) or os.lstat(p).st_nlink > 1:
+                    raise InboxError("not a plain file")
+                if os.path.getsize(p) > 32768:
+                    raise InboxError("larger than 32 KiB")
+                if len(items) >= MAX_ITEMS:
+                    raise InboxError("the inbox holds %d items, the most it takes" % MAX_ITEMS)
+                with open(p, encoding="utf-8") as f:
+                    doc = hlib.parse_yaml(f.read())
+                item = validate(doc, phases)
+            except Exception as e:  # noqa: BLE001 (any reason is the agent's to fix; the gate keeps going)
+                errs[rel] = str(e)
+                continue
+            item.update(id="D-%d" % (len(items) + 1), n=len(items) + 1,
+                        ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), proposal=rel,
+                        after_seq=st.get("ledger_seq"), prev=items[-1]["hash"] if items else "GENESIS")
+            item["hash"] = _hash(item)
+            with open(log_path(root), "a", encoding="utf-8") as f:
+                f.write(json.dumps(item, sort_keys=True) + "\n")
+            items.append(item)
+            added.append(item["id"])
+            os.unlink(p)
+    with contextlib.suppress(OSError):
+        os.rmdir(os.path.join(root, PROPOSALS))
+    if errs:
+        os.makedirs(os.path.dirname(errors_path(root)), exist_ok=True)
+        with open(errors_path(root), "w") as f:
+            json.dump(errs, f, sort_keys=True, indent=1)
+    else:
+        with contextlib.suppress(OSError):
+            os.unlink(errors_path(root))
+    render(root, st)
+    return added
+
+
+def proposal_errors(root):
+    try:
+        with open(errors_path(root)) as f:
+            errs = json.load(f)
+    except (OSError, ValueError):
+        return {}
+    return {k: v for k, v in errs.items() if os.path.exists(os.path.join(root, k))}
+
+
+def view(root, st):
+    """[(item, answer or None)]: every item, with the DECIDE answer the ledger records for it."""
+    ans = st.get("_decisions") or {}
+    return [(it, ans.get(it.get("id"))) for it in read(root) if "_malformed" not in it]
+
+
+def open_items(root, st):
+    return [it for it, a in view(root, st) if a is None]
+
+
+def option(item, key):
+    return next((o for o in item.get("options") or [] if o["key"] == key), None)
+
+
+def _age_days(ts):
+    try:
+        t = datetime.datetime.strptime(ts, "%Y-%m-%dT%H:%M:%SZ")
+    except (TypeError, ValueError):
+        return None
+    return max(0, (datetime.datetime.utcnow() - t).days)
+
+
+def status_text(root, st):
+    op = open_items(root, st)
+    if not op:
+        return " Decision inbox: no open item."
+    oldest = op[0]
+    age = _age_days(oldest.get("ts"))
+    return " Decision inbox: %d open item(s); the oldest, %s (phase %s), is %s day(s) old." % (
+        len(op), oldest["id"], oldest["phase"], "?" if age is None else age)
+
+
+def stop(root, st):
+    """(True, text) when every remaining path depends on an open item or on the operator (12.5)."""
+    from . import auto, validation
+    cur = st.get("current_phase")
+    op = open_items(root, st)
+    blocking = [it for it in op if it["blocks"] == "all" or it["blocks"] == "phase %s" % cur]
+    why = []
+    if cur not in (None, "done") and cur in auto.MANDATORY:
+        status, data, _d = validation.read(root, cur, st)
+        if status == "fresh" and data.get("verdict") == "pass":
+            why.append("phase %s is a mandatory gate and is ready: APPROVE %s <code>" % (cur, cur))
+    if blocking:
+        why.append("open item(s) block phase %s: %s" % (cur, ", ".join(it["id"] for it in blocking)))
+    if not why:
+        return False, None
+    lines = ["D-%s %s" % (it["id"][2:], it["recommendation"]) for it in blocking]
+    text = "Stop: every remaining path depends on the operator (%s)." % "; ".join(why)
+    if blocking:
+        text += " The DECIDE that would unblock it, with the agent's recommendations: DECIDE <code> / %s (%s)." % (
+            " / ".join(lines), "; ".join("%s: %s" % (it["id"], it["why"]) for it in blocking))
+    return True, text
+
+
+def review_text(root, st, label):
+    items = [it for it in open_items(root, st) if it["phase"] == label]
+    out = ""
+    if items:
+        out += " Open inbox items of phase %s: %s." % (label, "; ".join(
+            "%s %s: %s (strict choice applied: %s; recommended: %s)" % (
+                it["id"], it["kind"], it["what"][:160], it["choice"][:120], it["recommendation"]) for it in items[:8]))
+    errs = proposal_errors(root)
+    if errs:
+        out += " Inbox proposals the gate refused (fix them): %s." % "; ".join(
+            "%s: %s" % (k, v) for k, v in sorted(errs.items())[:6])
+    ok, text = stop(root, st)
+    if ok:
+        out += " " + text
+    return out
+
+
+def render(root, st=None):
+    """Write .sdlc/DECISIONS-PENDING.md and .sdlc/decisions.md from the log and the ledger's answers."""
+    st = st or state.unverified_state(root)
+    pend = ["# Decisions pending", "", "Generated by the MOADIX gate from .sdlc/inbox.jsonl. Do not edit: propose "
+            "items in .sdlc-proposals/inbox/; the operator answers with DECIDE <code> and one `D-n <option>` line "
+            "per item.", ""]
+    reg = ["# Decision registry", "", "Generated by the MOADIX gate: every answered inbox item, with its answer "
+           "and the ledger line that recorded it.", ""]
+    for it, a in view(root, st):
+        block = ["## %s (phase %s, %s, %s)" % (it["id"], it["phase"], it["kind"], it.get("ts")), "",
+                 "- **What happened:** %s" % it["what"],
+                 "- **Evidence:** %s" % ("; ".join(it.get("evidence") or []) or "none"),
+                 "- **Choice taken:** %s" % it["choice"],
+                 "- **Options:** %s" % "; ".join("`%s` (%s) %s" % (o["key"], o["effect"], o["text"])
+                                                 for o in it["options"]),
+                 "- **Recommendation:** `%s`: %s" % (it["recommendation"], it["why"]),
+                 "- **Blocks:** %s" % it["blocks"]]
+        if a is None:
+            pend += block + [""]
+        else:
+            reg += block + ["- **Answer:** `%s` (%s), DECIDE at ledger seq %s" % (a["key"], a["effect"], a["seq"]),
+                            ""]
+    d = os.path.join(root, state.SDLC)
+    for name, lines in ((PENDING_MD, pend), (REGISTRY_MD, reg)):
+        tmp = os.path.join(d, name + ".tmp")
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write("\n".join(lines).rstrip() + "\n")
+        os.replace(tmp, os.path.join(d, name))

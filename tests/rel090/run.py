@@ -513,8 +513,8 @@ def test_docs():
            and "tests/rel090/run.py" in inst)
     record(G, "the report exists", os.path.exists(os.path.join(REPO, "docs", "release-0.9.0-report.md")))
     record(G, "the README lists the suite", "rel090" in open(os.path.join(REPO, "README.md")).read())
-    record(G, "the plugin's version is 0.9.0", json.load(open(os.path.join(REPO, ".claude-plugin", "plugin.json")))[
-        "version"] == "0.9.0")
+    v = json.load(open(os.path.join(REPO, ".claude-plugin", "plugin.json")))["version"]
+    record(G, "the plugin's version is 0.9.0 or later", tuple(int(x) for x in v.split(".")) >= (0, 9, 0), v)
     a5 = open(os.path.join(REPO, "docs", "AMENDMENT-5.md")).read()
     record(G, "Amendment 5 records ruling R10 (countersign)", "R10" in a5 and "countersign" in a5)
 

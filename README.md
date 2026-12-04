@@ -82,6 +82,7 @@ Open Claude Code in a product's git repo and type these **as the whole message**
 | `COLLAPSE <phase> <code>` | Collapses the current phase when the size profile (S: phases 1, 6b, 10c) or the platform ruling declares it not applicable (see /moadix:coverage) allows it, recording the reason and the checks that will not run. |
 | `FEATURE <feature-id> <code>` | Starts a feature cycle on a released (or onboarded) product. |
 | `ADOPT <code>` | Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing instructions). |
+| `DECIDE <code>, then one line per item: D-<n> <option>` | Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules of the operator's own command, and reopens a closed phase that is not a mandatory gate. |
 | `PARK <code>` | Stops the product's declared stack, records the counts and tags the repo. |
 <!-- end of generated table -->
 
@@ -111,6 +112,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel083/run.py       # 0.8.3: OS packages in gate builds: every apk add / apt-get install pinned (pkg=version), no upgrades, no fallback; Alpine and Debian package servers for builds only
 /usr/bin/python3 tests/rel084/run.py       # 0.8.4: claude-security pinned in MOADIX's marketplace (git-subdir, sha 3de591b), installed version from installed_plugins.json, tested versions only, no SARIF no pass
 /usr/bin/python3 tests/rel090/run.py       # 0.9.0: Amendment 5 part 1: AUTO-CLOSE countersigned by the next code, CARRY-SETTLED, AUTO-COLLAPSE, the weakening check, pytm by size (MF-30)
+/usr/bin/python3 tests/rel091/run.py       # 0.9.1: Amendment 5 part 1: policies (fix-all, no-skipping, risk appetite), the decision inbox, DECIDE, AUTO-REOPEN and R6, POLICY-ACCEPT
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

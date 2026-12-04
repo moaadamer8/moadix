@@ -41,14 +41,16 @@ import fcntl
 import hashlib
 import json
 import os
+import re
+import subprocess
 import time
 
-from . import state
+from . import pathmap, state
 
 JOURNAL = "auto.jsonl"
 CONFIG = "autonomy.yaml"
 MANDATORY = state.AUTO_MANDATORY  # one definition (gate/state.py), declared in hardcoded-state-exemptions.yaml
-AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE")
+AUTO_VERBS = state.AUTO_VERBS  # 0.9.1: and POLICY-ACCEPT
 KEYS = ("auto_close", "auto_collapse", "collapse_by_size", "orchestration")
 MAX_STEPS = 20
 
@@ -321,14 +323,28 @@ def clean(root, st, label):
     cfg = settings(root)
     if not cfg or label not in cfg["close"]:
         return ["auto-close is not adopted for phase %s (.sdlc/config/%s)" % (label, CONFIG)], extras
+    # proposals first: they hold the phase whatever the validators say (a policy proposal in phase 4: APPROVE 4)
+    props = adopt.pending(root)
+    if props or os.path.exists(os.path.join(root, adopt.DIR, adopt.WAIVERS)):
+        reasons.append("proposals await the operator in %s/: %s" % (
+            adopt.DIR, ", ".join(props + ([adopt.WAIVERS] if os.path.exists(os.path.join(root, adopt.DIR,
+                                                                                         adopt.WAIVERS)) else []))))
     status, data, detail = validation.read(root, label, st)
     if status != "fresh":
-        return ["the validators have no fresh result for this commit (%s)" % detail], extras
-    if data.get("verdict") != "pass":
-        reasons.append("the validators did not all pass (%s)" % data.get("verdict"))
+        return reasons + ["the validators have no fresh result for this commit (%s)" % detail], extras
+    # 0.9.1: a failing check the operator's DECIDE ruled broken (effect proceed-past) does not hold the phase open
+    ruled = {a.get("check"): a["id"] for a in (st.get("_decisions") or {}).values()
+             if a.get("effect") == "proceed-past" and a.get("phase") == label and label != pathmap.SECURITY}
     bad = [r["validator"] for r in data.get("results") or [] if r.get("result") not in ("pass", "n/a-by-profile")]
-    if bad and data.get("verdict") == "pass":
-        reasons.append("validator(s) %s did not pass" % ", ".join(bad))
+    passed_by = {v: ruled[v] for v in bad if v in ruled and
+                 next(r for r in data["results"] if r["validator"] == v).get("result") == "fail"}
+    left = [v for v in bad if v not in passed_by]
+    if data.get("verdict") != "pass" and (left or not bad):
+        reasons.append("the validators did not all pass (%s)" % data.get("verdict"))
+    elif left:
+        reasons.append("validator(s) %s did not pass" % ", ".join(left))
+    if passed_by:
+        extras["checks_passed_by_decision"] = [{"validator": v, "decision": d} for v, d in sorted(passed_by.items())]
     if data.get("frozen_blockers"):
         reasons.append("%d frozen BLOCKER(s) await the operator" % len(data["frozen_blockers"]))
     if any(not u.get("accepted_seq") for u in data.get("unfixed") or []):
@@ -342,9 +358,24 @@ def clean(root, st, label):
     aw = verify.active_waivers(st)
     wpay = st.get("_waiver_payload") or {}
     mine = sorted(wid for wid in aw if (wpay.get(wid) or {}).get("phase_at") == label and
-                  (wpay.get(wid) or {}).get("feature") == st.get("feature"))
+                  (wpay.get(wid) or {}).get("feature") == st.get("feature") and not (wpay.get(wid) or {}).get("decided"))
     if mine:
         reasons.append("waiver(s) recorded in this phase: %s" % ", ".join(mine))
+    decided = sorted(wid for wid in aw if (wpay.get(wid) or {}).get("phase_at") == label and
+                     (wpay.get(wid) or {}).get("decided"))
+    if decided:  # 0.9.1: waived by the operator's DECIDE answer: nothing awaits the operator
+        extras["waived_by_decision"] = [{"id": w, "decision": wpay[w]["decided"]} for w in decided]
+    # 0.9.1 (12.6): an open inbox item whose strict choice leaves something awaiting the operator keeps it open
+    from . import inbox
+    waiting = [it["id"] for it in inbox.open_items(root, st) if it["phase"] == label and
+               it["kind"] in ("finding", "broken-check", "risk")]
+    if waiting:
+        reasons.append("open inbox item(s) %s leave a finding, a check or a risk awaiting the operator's DECIDE" %
+                       ", ".join(waiting))
+    errs = inbox.proposal_errors(root)
+    if errs or inbox.proposals(root):
+        reasons.append("inbox proposal(s) the gate has not taken in: %s" % (
+            "; ".join("%s: %s" % kv for kv in sorted(errs.items())[:3]) or "not yet read"))
     # carries: each one addressed here is settled with a cited section the critic raised nothing on
     ev, _run, _sch = verify.current_critic(root, st, label)
     closing = set(critic.carries_closing(st, label, ev, aw)) if ev else set()
@@ -366,12 +397,6 @@ def clean(root, st, label):
                            ", ".join(sec))
     extras["carries_settled"] = settled
     extras["carries_closed"] = [s["id"] for s in settled]
-    # proposals
-    props = adopt.pending(root)
-    if props or os.path.exists(os.path.join(root, adopt.DIR, adopt.WAIVERS)):
-        reasons.append("proposals await the operator in %s/: %s" % (
-            adopt.DIR, ", ".join(props + ([adopt.WAIVERS] if os.path.exists(os.path.join(root, adopt.DIR,
-                                                                                         adopt.WAIVERS)) else []))))
     # weakening (section 4)
     try:
         fl = weakening.judged(root, verify.base_commit(st, label), data["key"]["commit"])
@@ -387,6 +412,85 @@ def clean(root, st, label):
                                                           f.get("adr")][:20]}
     # budget: the gate has no critic-run limit or cost budget yet (Amendment 4 section 6 is not built)
     return reasons, extras
+
+
+# ---------------------------------------------------------------- POLICY-ACCEPT (Amendment 5 12.1)
+EVIDENCE = os.path.join("sdlc", "9", "RISK-ACCEPTANCE.yaml")
+CITE = re.compile(r"^(?P<path>[^\s:]+):(?P<line>\d{1,6})$")
+
+
+def _cited(root, head, cite):
+    m = CITE.match(str(cite or ""))
+    if not m:
+        return False
+    rc = subprocess.run([state.GIT, "-C", root, "show", "%s:%s" % (head, m.group("path"))], capture_output=True)
+    return rc.returncode == 0 and 1 <= int(m.group("line")) <= rc.stdout.count(b"\n") + 1
+
+
+def policy_evidence(root, unfixed):
+    """(evidence sha256, None), or (None, reason): sdlc/9/RISK-ACCEPTANCE.yaml at HEAD names, for every unfixed
+    finding (cve and package), where the product shows it unreachable and the guard that fails if it becomes
+    reachable, each as path:line in a file at HEAD."""
+    from .v1 import hlib
+    head = _head(root)
+    rc = subprocess.run([state.GIT, "-C", root, "show", "%s:%s" % (head, EVIDENCE)], capture_output=True)
+    if rc.returncode != 0:
+        return None, "%s is not committed" % EVIDENCE
+    try:
+        doc = hlib.parse_yaml(rc.stdout.decode("utf-8"))
+    except Exception as e:
+        return None, "%s is not valid YAML (%s)" % (EVIDENCE, e)
+    rows = (doc or {}).get("accept") if isinstance(doc, dict) else None
+    if not isinstance(rows, list):
+        return None, "%s must hold `accept:`, a list of {cve, package, unreachable, guard}" % EVIDENCE
+    have = {}
+    for r in rows:
+        if isinstance(r, dict):
+            have[(str(r.get("cve")), str(r.get("package")))] = r
+    for u in unfixed:
+        r = have.get((str(u.get("cve")), str(u.get("package"))))
+        if r is None:
+            return None, "%s has no entry for %s %s" % (EVIDENCE, u.get("cve"), u.get("package"))
+        for k in ("unreachable", "guard"):
+            if not _cited(root, head, r.get(k)):
+                return None, "%s: %s %s: %s %r is not path:line in a file at HEAD" % (
+                    EVIDENCE, u.get("cve"), u.get("package"), k, r.get(k))
+    return hashlib.sha256(rc.stdout).hexdigest(), None
+
+
+def policy_accept(root):
+    """The POLICY-ACCEPT 9 journal entry written, or None. Phase 9 is current; its fresh result fails only on
+    unfixed image findings no acceptance covers; the adopted risk appetite auto-accepts unfixed-image; phase 0
+    rules out payments and customer data; the product's evidence covers each finding."""
+    from . import opcmd, policy, validation
+    pol = policy.current(root)
+    if "unfixed-image" not in pol["auto_accept"]:
+        return None
+    st, problems = state.current_state(root)
+    if problems or st["current_phase"] != pathmap.SECURITY or st.get("feature"):
+        return None
+    if policy.sensitive(root)[0]:
+        return None
+    status, data, _d = validation.read(root, pathmap.SECURITY, st)
+    if status != "fresh" or not opcmd.unfixed_approvable(data):
+        return None
+    un = [u for u in data.get("unfixed") or [] if not u.get("accepted_seq")]
+    acc = opcmd.unfixed_payload(data)
+    if not un or not acc:
+        return None
+    for a in read(root):
+        if str(a.get("action")).startswith("POLICY-ACCEPT") and (a.get("payload") or {}).get(
+                "unfixed_accepted", {}).get("sha256") == acc["sha256"]:
+            return None
+    ev, why = policy_evidence(root, un)
+    if not ev:
+        _log(root, "POLICY-ACCEPT 9 not taken: %s" % why)
+        return None
+    return _append(root, "POLICY-ACCEPT %s" % pathmap.SECURITY, {"phase": pathmap.SECURITY, "source_commit": _head(root), "unfixed_accepted": acc,
+                                             "evidence": {"file": EVIDENCE, "sha256": ev},
+                                             "policy_sha256": pol["sha256"],
+                                             "validation": {"digest": data.get("_digest"),
+                                                            "commit": data["key"]["commit"]}})
 
 
 # ---------------------------------------------------------------- collapse (section 3.4)
@@ -415,6 +519,14 @@ def advance(root):
     after every recorded operator command."""
     written = []
     try:
+        from . import inbox
+        with contextlib.suppress(Exception):  # 0.9.1: the agent's inbox proposals; errors stay with the proposal
+            inbox.ingest(root)
+        with _locked(root):  # 0.9.1: POLICY-ACCEPT needs no autonomy.yaml, only the adopted risk appetite
+            if not check(root)[2]:
+                j = policy_accept(root)
+                if j:
+                    written.append(j)
         if settings(root) is None:
             return written
         with _locked(root):

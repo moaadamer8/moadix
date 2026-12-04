@@ -41,7 +41,7 @@ Ranked by cost:
 
 ### Increment 1a (0.9.0): Amendment 5 part 1, autonomy core
 
-**Status:** decided (Amendment 5 sections 2, 3.3, 3.4, 4, 5; rulings R1 to R7; precondition waived by R9).
+**Status:** decided (Amendment 5 sections 2, 3.3, 3.4, 4, 5; rulings R1 to R7; precondition waived by R9). **Built in 0.9.0** (`docs/release-0.9.0-report.md`): recording by countersign (ruling R10); size collapses only for phases `collapse_by_size` names; MF-2, MF-3 and MF-21 had been fixed in 0.7.1 and 0.7.2.
 
 **What it fixes:** clean non-mandatory phases close themselves (`AUTO-CLOSE`), and any other non-mandatory phase needs at most one code. A carry is settled by evidence (`CARRY-SETTLED`). A phase that does not apply, by a ruling already in the ledger, collapses without a command (`AUTO-COLLAPSE`). A fix that passes by loosening a check is flagged and blocks auto-close (the weakening check).
 
@@ -66,7 +66,7 @@ Ranked by cost:
 
 ### Increment 1b (0.9.1): Amendment 5 part 1, policies and the decision inbox
 
-**Status:** decided (Amendment 5 section 12, ruling R8, 2026-12-04; `DECIDE <code>` and the phase 4 rule confirmed the same day).
+**Status:** decided (Amendment 5 section 12, ruling R8, 2026-12-04; `DECIDE <code>` and the phase 4 rule confirmed the same day). **Built in 0.9.1** (`docs/release-0.9.1-report.md`): the inbox and its renders live under `.sdlc/` (the MF-46 trap); POLICY-ACCEPT is not tested end to end in-session; Amendment 4 proposal 10 still undecided.
 
 **What it fixes:**
 - The run no longer stops for each decision. The agent takes the strictest option, records it in `sdlc/DECISIONS-PENDING.md` and continues.

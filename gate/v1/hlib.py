@@ -431,6 +431,7 @@ PRODUCT_CONFIG = frozenset({
     "product-tools.yaml",  # increment 5: the gate-run tools' product settings (images, load, live, env, release)
     "coverage-overrides.yaml",  # increment 7: the operator's overrides of the size rule (turn_on, na)
     "autonomy.yaml",  # 0.9.0 (Amendment 5): auto-close, auto-collapse (gate/auto.py)
+    "policies.yaml",  # 0.9.1 (Amendment 5 12.1): fix-all, no-skipping, risk appetite (gate/policy.py)
 })
 
 

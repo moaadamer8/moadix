@@ -372,12 +372,22 @@ def approved_unfixed(root):
     if not ok:
         raise toolrun.ToolUnavailable("the ledger fails its check, so the unfixed set the last APPROVE %s accepted "
                                       "cannot be read: %s" % (PHASE, "; ".join(probs[:3])))
+    # 0.9.1 (Amendment 5 12.1, 12.4): a DECIDE answer (accept-risk) and the gate's POLICY-ACCEPT 9 record the
+    # set the same way; the gate's own lines come from the journal and its countersigned archives
+    from gate import auto  # noqa: E402
+    signed, sprob = auto.load_signed(root, entries)
+    pending, _stale, jprob = auto.check(root)
+    if sprob or jprob:
+        raise toolrun.ToolUnavailable("the gate's journal fails its check: %s" % "; ".join((sprob + jprob)[:3]))
     last = None
-    for ent in entries:
-        if str(ent.get("action") or "").split(" ", 1)[0] == "APPROVE":
+    for ent in state._expand(entries, pending, signed):
+        verb = str(ent.get("action") or "").split(" ", 1)[0]
+        if verb in ("APPROVE", "DECIDE", "POLICY-ACCEPT"):
             pl = state.decode_payload(ent)
-            if str(pl.get("phase")) == PHASE:
+            if verb == "APPROVE" and str(pl.get("phase")) == PHASE:
                 last = (ent.get("seq"), pl)
+            elif verb != "APPROVE" and pl.get("unfixed_accepted"):
+                last = (ent.get("seq") or "pending", pl)
     if last is None:
         return set(), None
     acc = (last[1].get("unfixed_accepted") or {}).get("findings") or []

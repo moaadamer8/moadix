@@ -114,6 +114,10 @@ BASELINE = [
 ]
 RELEASE = next(lab for _i, lab, name, _p in PHASES if name == "Release")  # the phase a feature's merge happens in
 RETRO = next(lab for _i, lab, name, _p in PHASES if name == "Retro")  # ruling 2 on increment 7: gated
+# 0.9.1 (Amendment 5 12.1): the phases that set the policies, and the one security never passes by PROCEED-PAST
+BRD = next(lab for _i, lab, name, _p in PHASES if name == "BRD")
+THREAT_MODEL = next(lab for _i, lab, name, _p in PHASES if name == "Threat Model")
+SECURITY = next(lab for _i, lab, name, _p in PHASES if name == "Security Verification")
 FEATURES_DIR = "sdlc/features"
 FEATURE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 

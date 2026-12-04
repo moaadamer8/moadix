@@ -56,12 +56,16 @@ def pending(root):
         dns.sort()
         for f in sorted(fns):
             rel = os.path.relpath(os.path.join(dp, f), d)
-            if rel != WAIVERS:  # 0.7.3: proposed waivers are recorded by APPROVE <phase> WITH-WAIVERS, never adopted
+            if rel != WAIVERS and not rel.startswith("inbox" + os.sep):
+                # 0.7.3: proposed waivers are recorded by APPROVE <phase> WITH-WAIVERS, never adopted;
+                # 0.9.1: inbox items are taken in by the gate (gate/inbox.py), never adopted
                 out.append(rel)
     return out
 
 
 WAIVERS = "waivers.yaml"
+# 0.9.1: the lines whose payload `files` adopt .sdlc/ files: ADOPT, and APPROVE 0 or 4 adopting policies.yaml
+ADOPTING = ("ADOPT", "APPROVE")
 
 
 def _sha(b):
@@ -166,6 +170,16 @@ def plan(root):
                 _validate_overrides(doc)
             if parts[1] == "product-tools.yaml":
                 _validate_tools(doc)
+            if parts[1] == "policies.yaml":  # 0.9.1: set by APPROVE 0 or APPROVE 4; ADOPT changes it later
+                from . import policy
+                cur = state.unverified_state(root).get("current_phase")
+                if cur in policy.SETTING_PHASES:
+                    raise ProposalError("config/policies.yaml is adopted by APPROVE %s <code>, the phase that sets "
+                                        "the policies, not by ADOPT" % cur)
+                try:
+                    policy.validate(doc, root)
+                except policy.PolicyError as e:
+                    raise ProposalError(str(e)) from None
             if parts[1] == "autonomy.yaml":  # 0.9.0: never a mandatory gate, never orchestration (not built)
                 from . import auto
                 try:
@@ -337,7 +351,7 @@ def adopted(root, rel):
         return False
     want = None
     for e in entries:
-        if e["action"].split(" ", 1)[0] == "ADOPT":
+        if e["action"].split(" ", 1)[0] in ADOPTING:
             for f in state.decode_payload(e).get("files") or []:
                 if f.get("target") == rel:
                     want = f.get("result_sha256")
@@ -382,7 +396,7 @@ def drift(root, entries):
     """Problems: an adopted .sdlc/ file whose bytes differ from what its last ADOPT recorded."""
     last = {}
     for e in entries:
-        if e["action"].split(" ", 1)[0] == "ADOPT":
+        if e["action"].split(" ", 1)[0] in ADOPTING:
             for f in state.decode_payload(e).get("files") or []:
                 last[f.get("target")] = (f.get("result_sha256"), e["seq"])
     out = []

@@ -175,6 +175,11 @@ def gate_version():
     return h.hexdigest()
 
 
+def _auto_digest(root):
+    """0.9.1: the gate's journal (gate/auto.py): a POLICY-ACCEPT changes what check-trivy accepts."""
+    return _digest_files([os.path.join(root, state.SDLC, "auto.jsonl")])
+
+
 def config_digest(root):
     p = state.paths(root)
     cfg = os.path.join(p["dir"], "config")
@@ -192,6 +197,7 @@ def key(root, st, label=None):
     return {"commit": head, "clean": not dirty, "dirty": dirty[:20], "gate": gate_version(),
             "config": config_digest(root), "ledger": "%d:%s" % (st["ledger_seq"], lhead),
             "verifiers": verify.evidence_digest(root, label or st.get("current_phase")),
+            "auto": _auto_digest(root),
             "scope": scope_of(st)}
 
 
