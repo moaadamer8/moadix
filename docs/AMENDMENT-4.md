@@ -167,6 +167,13 @@ Nothing in this section is ruled. Each item records a gap or an idea for the ope
    - (b) **Fixes for defects found in testing (MF-42).** Phases 8, 10a and 10b may fix `src/**` without `REOPEN 7`, only together with a test that names a TS16 defect-register entry and fails before the fix (at the parent commit) and passes after it (at HEAD). MF-42 (task-tracker, phase 8, MOADIX 0.7.5): phase 8 may write `tests/**`, but no phase after 7 owns `src/**`, so a one-line fix needs `REOPEN 7`, phase 7's verifiers and gap critic again, and a new `APPROVE 7`. The finding also suggests re-running phase 7's exec checks on that commit and listing the change for the next code review.
    Open questions: which phases may use it (8, 9, 10a to 10c)? May the lane change only test files, or also the fix itself? How is the added test reviewed, and is it recorded in the ledger?
 
+   **Decided 2026-12-04** (operator ruling; built in round 0.9, `docs/ROUND-0.9-PLAN.md` increment 2):
+   - **Phases:** 8, 9 and 10a to 10c.
+   - **What may change:** the fix together with its test, never only the test. The test names a defect-register entry (TS16 in phases 8 and 10; an SF-n, SEC-ID or image finding in phase 9). It fails at the parent commit and passes at HEAD.
+   - **Without a unit test:** a dependency override, a lockfile change or a Dockerfile pin may use the failing check as its test: the scanner check fails at the parent and passes at HEAD.
+   - **Limits:** the hotfix lane's diff limits (section 1); the two lanes share one implementation.
+   - **Record and review:** a signed `FIX-LANE` ledger line per lane commit. Phase 7's exec checks are re-run on it, and the code reviewer and the TypeScript reviewer review the lane's diff before the phase closes.
+
 9. **Every SEC-ID has a test.** Phase 8's critic checks that every SEC-ID from the threat model has a test.
    Open questions: a check in the ac-coverage-critic or in the gap critic? Is it the same trace format as `@AC-id`? Which SEC-IDs are exempt because they are verified only in phase 9 (scans, configuration)?
 
@@ -215,3 +222,5 @@ Nothing in this section is ruled. Each item records a gap or an idea for the ope
 - A helper that proposes updates to pinned packages and images.
 
 Open questions: does MF-67 take the read-the-root-compose fix or the fail-on-unbuilt-`build:` fix, and does `--target` ship with it? Does the update helper only propose (an `.sdlc-proposals/` file for ADOPT), and which pins does it cover: OS packages, npm packages, images, gate tools?
+
+**Decided 2026-12-04 (update helper):** it only proposes. It covers OS packages, npm packages, images and gate tools. A product pin goes to `.sdlc-proposals/` for ADOPT. A gate tool pin is a report for a MOADIX release. Built with a vulnerability database age limit of 3 days for phase 9 and release and 7 days otherwise (round 0.9, increment 4). MF-67 stays undecided.

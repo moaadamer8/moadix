@@ -331,3 +331,25 @@ M and L keep today's numbers. **Ruling A4**: the two numbers above.
 - **The frozen BLOCKER's channel.** check-verifiers prints `FROZEN-BLOCKER` lines. The validator worker keeps them in the result (`frozen_blockers`), and `validation.summary`, the APPROVE refusal and the APPROVE record show them in full. They are never counted as a failure.
 - **What fails the evidence, and what the gate decides.** A claim or basis problem fails the evidence, as other schema checks do (the critic runs again): a missing or unknown `decision`, `uncited` on a line cite-lint accepts, `quote-*` with no quote in the section, `no-quote` where a quote exists. Two things do not fail it: a frozen-text finding is moved, and a severity that differs from the table is replaced by the table's.
 - **A regression the gate does not accept as one** cites a different section that has not changed since the run that raised the original. It gets a new id and is judged as a new finding, so the frozen rule can then apply. The brief warns that this shifts the later ids it predicted.
+
+## 11. Round 0.9: MAJORs on frozen text, and one malformed finding (operator ruling, 2026-12-04)
+
+Status: **decided by the operator on 2026-12-04; built in 0.9.3.** Ruling: in scoped runs (run 3 on), a new MAJOR on untouched text is capped at MINOR, except security findings.
+
+### 11.1 MAJORs on frozen text
+
+§10.1 lets only a BLOCKER take an exception on frozen text. So a security MAJOR on frozen text went to the MINOR file. From 0.9.3:
+- A new MAJOR on frozen text that carries `exception: "security" | "privacy" | "tenant"` and passes the same lexical check as a BLOCKER's exception keeps its severity, MAJOR.
+- Any other new MAJOR on frozen text goes to the MINOR file, tagged `frozen`, as §10.1 (i) already does. This is now stated as the rule, not only as the effect of A1.
+- Exception (b), a contradiction with an approved upstream document, is kept as built. The ruling names only security, so the operator is asked to confirm (b) in 0.9.3's report. Removing it is a one-line change.
+
+Runs 1 and 2 are unchanged.
+
+### 11.2 One malformed finding no longer voids the run (MF-79)
+
+check-verifiers used to reject the whole `CRITIC.json` when one finding broke §10.4 (a support finding whose section quotes no source text). From 0.9.3:
+- A finding-level problem (§10.4, the claim and basis checks, a citation that does not resolve) drops only that finding.
+- The result lists it under `dropped`, with its id, severity and reason. REVIEW prints it.
+- The run's other findings count as usual.
+- If a dropped finding was a BLOCKER, the result says so. The critic raises it again, correctly formed, on its next run.
+- A problem with the file as a whole (schema, run number, source commit) still fails the evidence.

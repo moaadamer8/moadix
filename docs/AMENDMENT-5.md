@@ -256,6 +256,7 @@ All decided on 2026-11-28:
 
 Decided on 2026-12-04:
 - R8: operator policies (fix-all, no skipping, risk appetite), set once per product in phase 0 or 4 and approved at that phase; the decision inbox `sdlc/DECISIONS-PENDING.md`, where the agent records anything outside the policies, takes the strictest option and continues; one daily `DECIDE` with one code; the run stops only when every remaining path depends on an open item (section 12).
+- R9: the precondition at the top of this amendment ("build only after one product has passed every phase") is waived for round 0.9 (`docs/ROUND-0.9-PLAN.md`): task-tracker's run is the evidence. Part 1 (section 10, item 1) is built now and proven on task-tracker's remaining phases and on a fresh size S product. `DECIDE <code>` and the phase 4 rule of 12.1 are confirmed.
 
 ## 12. Operator policies and the decision inbox
 

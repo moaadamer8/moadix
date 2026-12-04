@@ -1,19 +1,19 @@
 # Round 0.9 plan
 
-Written 2026-12-04, at MOADIX 0.8.4. Docs only: nothing here is built. Sources: `docs/AMENDMENT-4.md`, `docs/AMENDMENT-5.md` (including section 12, added 2026-12-04), task-tracker's `docs/moadix-findings.md` (MF-1 to MF-82) and task-tracker's ledger (seq 1 to 70).
+Written 2026-12-04, at MOADIX 0.8.4; updated the same day with the operator's rulings (section 4). The build starts with increment 1a. Sources: `docs/AMENDMENT-4.md`, `docs/AMENDMENT-5.md` (including section 12, added 2026-12-04), task-tracker's `docs/moadix-findings.md` (MF-1 to MF-82) and task-tracker's ledger (seq 1 to 70).
 
 Each increment is one release with its own report, tests on fixtures only, a `plugin.json` version bump and a tag, as both amendments require. The version numbers are tentative.
 
 **Status labels:**
 - **Decided:** ruled by the operator, in an amendment or a design document.
-- **Direction:** the operator gave it for this round on 2026-12-04, but no design document records it yet. The text is written and approved before the build.
+- **Direction:** the operator gave it for this round on 2026-12-04 and told the build to go ahead. The increment's report records the design as built.
 - **Undecided:** a proposal with open questions (Amendment 4, "Proposals for review"), or a finding with no ruling. Not built until the operator rules.
 
 ## 0. Precondition to rule on first
 
 Amendment 5 says "Build only after one product has passed every phase on the current design". Amendment 4 has a similar rule. task-tracker has not passed every phase: it is between phases 7, 8 and 9. Increments 1 and 2 below build Amendment 5 parts.
 
-**Decision needed:** waive that precondition for round 0.9, or hold increment 1 until task-tracker has released. **Recommendation:** waive it, and prove increment 1 on task-tracker's remaining phases and on a fresh size S product. Most of the cost below comes from the missing autonomy and fix lane, so waiting for them would add the same cost again.
+**Ruled 2026-12-04: waived.** Increment 1 is built before a product has passed every phase; task-tracker's run is the evidence. Increment 1 is proven on task-tracker's remaining phases and on a fresh size S product. Recorded in Amendment 5, ruling R9.
 
 ## 1. What cost task-tracker the most time
 
@@ -32,7 +32,7 @@ The ledger has 70 lines from 2026-11-16 to 2026-12-04:
 Ranked by cost:
 
 1. **The phase 9 to 7 to 8 loop.** From seq 43 to 70, every security fix that phase 9 found in code or images took `REOPEN 7`, then `APPROVE 7`, then `PROCEED-PAST 8` back to phase 9. Each pass cost three codes, phase 7's validators and reviewers, and critic runs in two phases. This happened seven times. Examples: base-image pins (seq 52, 55), and a dependency override with a session recheck (seq 68). Phase 8 was re-passed each time over the same standing failures (a Schemathesis ST202 phase 5 contract gap) and the critic findings of each new run. Causes: MF-42, MF-44, MF-73, MF-75. Fix: the fix lane (increment 2), and one code per phase (increment 1).
-2. **Critic runs that do not converge.** Phases 0 to 3 all closed by `PROCEED-PAST` or waivers over late findings on unchanged text (MF-12, MF-18, MF-25). Operator run caps (SI-1) needed exceptions and added runs (MF-41, MF-79). Fix: increment 3.
+2. **Critic runs that do not converge.** Phases 0 to 3 all closed by `PROCEED-PAST` or waivers over late findings on unchanged text (MF-12, MF-18, MF-25). 0.7.2 built the frozen-text rule for that (design §10). Later, operator run caps (SI-1) still needed exceptions and added runs (MF-41, MF-79). Fix: increment 3 (the remainder) and increment 5.
 3. **Format and shape failures found late.** Phase 7's task format was checked only by phase 8, which cost two reopens (seq 25, 28; MF-47, MF-48). Codes were spent on proposal shape errors (MF-32, MF-33, MF-80). Test names that cite no story kept check-traceability failing at phase 8 (seq 70). Linters ran only after the critic (MF-41). Fix: increment 5.
 4. **Pins and scanners.** A withdrawn apk pin wasted a whole validator run (MF-81), and a cached build hid it (MF-82). Trivy and OSV disagreed on severity, and OSV missed Alpine source packages, which cost two `REOPEN 7` rounds (seq 52, 55; MF-76, MF-77). OpenSSL bundled in Node was invisible to every check (MF-78). Fix: increments 4 and 6.
 5. **One operator command per decision.** 15 ADOPTs, 6 WAIVEs, 3 UNCARRYs and a typed command for every collapse. Fix: increment 1 (policies, decision inbox, CARRY-SETTLED, AUTO-COLLAPSE). Amendment 4 proposal 10, one ADOPT per product, is undecided.
@@ -41,7 +41,7 @@ Ranked by cost:
 
 ### Increment 1a (0.9.0): Amendment 5 part 1, autonomy core
 
-**Status:** decided (Amendment 5 sections 2, 3.3, 3.4, 4, 5; rulings R1 to R7). Needs the precondition ruling (section 0).
+**Status:** decided (Amendment 5 sections 2, 3.3, 3.4, 4, 5; rulings R1 to R7; precondition waived by R9).
 
 **What it fixes:** clean non-mandatory phases close themselves (`AUTO-CLOSE`), and any other non-mandatory phase needs at most one code. A carry is settled by evidence (`CARRY-SETTLED`). A phase that does not apply, by a ruling already in the ledger, collapses without a command (`AUTO-COLLAPSE`). A fix that passes by loosening a check is flagged and blocks auto-close (the weakening check).
 
@@ -66,7 +66,7 @@ Ranked by cost:
 
 ### Increment 1b (0.9.1): Amendment 5 part 1, policies and the decision inbox
 
-**Status:** decided (Amendment 5 section 12, ruling R8, 2026-12-04).
+**Status:** decided (Amendment 5 section 12, ruling R8, 2026-12-04; `DECIDE <code>` and the phase 4 rule confirmed the same day).
 
 **What it fixes:**
 - The run no longer stops for each decision. The agent takes the strictest option, records it in `sdlc/DECISIONS-PENDING.md` and continues.
@@ -94,7 +94,7 @@ Ranked by cost:
 
 ### Increment 2 (0.9.2): The fix lane
 
-**Status:** undecided. Amendment 4 proposal 8 has open questions, and the operator rules on them before the build. Amendment 5 sections 3.1 and 3.2 (fix-first, AUTO-REOPEN) wait for it.
+**Status:** decided 2026-12-04: the recommended answers below are the operator's ruling, recorded in Amendment 4 proposal 8. Amendment 5 sections 3.1 and 3.2 (fix-first, AUTO-REOPEN) wait for it.
 
 **What it fixes:** a later phase fixes the defect it finds without reopening an approved phase. In task-tracker this is the largest single cost: most of the 11 `REOPEN 7` and 3 `REOPEN 8`, with their `APPROVE 7` and `PROCEED-PAST 8` (section 1, item 1).
 
@@ -106,7 +106,7 @@ Ranked by cost:
 - **MF-73:** phase 9 cannot write the tests its findings need.
 - **MF-75:** restoring a path to HEAD during a reopen is not a write.
 
-**Recommended answers to the open questions:**
+**Answers to the open questions (ruled 2026-12-04):**
 - **Which phases:** 8, 9 and 10a to 10c. Phase 9 is added because the loop in section 1 is phase 9's.
 - **What may change:** the fix itself and its test, never only the test. The test names a defect-register entry: TS16 for phases 8 and 10, and an SF-n, SEC-ID or image finding for phase 9. It must fail at the parent commit and pass at HEAD.
 - **Changes without a unit test:** a dependency override, a lockfile change or a Dockerfile pin. The failing check takes the test's place: the scanner check fails at the parent and passes at HEAD.
@@ -128,44 +128,35 @@ Ranked by cost:
 
 ### Increment 3 (0.9.3): Critic convergence on scoped runs
 
-**Status:** direction (2026-12-04). It extends `docs/critic-convergence-design.md`, where §1 to §10 are built. Write it as §11 there and have the text approved before the build.
+**Status:** decided 2026-12-04. In scoped runs, a new BLOCKER or MAJOR on untouched text is capped at MINOR, except security findings. Recorded as §11 of `docs/critic-convergence-design.md`.
 
-**What it fixes:** from the third critic run of a phase on, a scoped run raises a BLOCKER only:
-- on a line changed since the previous run, by the gate's diff between the two runs' commits;
-- or on a security topic: a threat-model, SEC-ID or SV topic, or a finding of class security.
+**Already built (0.7.2, §10 of the design, rulings A1 to A5).** From run 3 on, a run is scoped to the earlier findings and the changed text. A new finding on frozen text goes to the MINOR file, tagged `frozen`, and counts on STATUS. Frozen text is a section unchanged since run n-2. The gate decides "frozen" from the diff. Two exceptions keep a BLOCKER on frozen text: (a) security, privacy or tenant isolation; (b) a contradiction with an approved upstream document. Uncited claims are graded by the claim's role (§10.3, MF-19). task-tracker's phases 0 to 2 (MF-12, MF-18, MF-25) ran before 0.7.2.
 
-A new MINOR on untouched text goes to the phase's MINOR file, and appears in the approval package and at the retro. The gate enforces the downgrade from the diff; it does not take the critic's word for it.
-
-**Covers:**
-- MF-12, MF-18, MF-25: late BLOCKERs on unchanged text.
-- MF-79: one malformed finding voids the run. The evidence checks (§10.4) run when `CRITIC.json` is written, so the critic can correct it. Otherwise only the malformed finding is dropped, named, and the rest of the run kept.
-- SI-1's run caps, which this makes predictable.
-
-**Open questions to rule with the text:**
-- Is a new MAJOR on untouched text also capped at MINOR? With fix-all (12.1), an uncapped MAJOR keeps a phase from converging. **Recommendation:** cap it, except on security.
-- Does MF-19 (trivial uncited claims are BLOCKERs) go in here? **Recommendation:** yes, as a MINOR unless a decision depends on the claim (D1.1).
+**What this increment changes:**
+- **Security MAJORs keep their severity.** Under §10.1, only a BLOCKER may take an exception; a security MAJOR on frozen text went to the MINOR file. Now a MAJOR with `exception: security | privacy | tenant` that passes the same lexical check keeps MAJOR.
+- **The cap is written down for MAJOR.** Any other new MAJOR on frozen text is a MINOR, as §10.1 (i) already does. Under fix-all (Amendment 5 12.1), this is what lets a phase converge.
+- **Exception (b), upstream contradiction.** The ruling names only security, so this exception would no longer keep a BLOCKER on frozen text. This increment keeps (b) as built and asks the operator to confirm. Removing it is a one-line change.
+- **MF-79.** One malformed finding no longer voids the run. check-verifiers drops the malformed finding and names it in the result (`dropped`), and the rest of the run counts. If the dropped finding was a BLOCKER, the result says so, and a new run is needed only to raise it again. A schema error in the file as a whole still fails the evidence.
 
 **Tests:**
-- Fixture runs 1 to 4 on the same phase:
-  - a non-security BLOCKER on an unchanged line at run 3 becomes a MINOR;
-  - a security BLOCKER on an unchanged line stays a BLOCKER;
-  - a BLOCKER on a changed line stays a BLOCKER;
-  - a line moved but not changed counts as unchanged;
-  - runs 1 and 2 are unaffected.
-- MF-79: a malformed finding is returned to the critic at write time, or dropped alone.
+- Fixture run 3 on frozen text:
+  - a security MAJOR with an exception stays MAJOR;
+  - a MAJOR with no exception goes to the MINOR file;
+  - a security MAJOR whose quote fails the lexical check goes to the MINOR file;
+  - BLOCKER behaviour is unchanged.
+- Runs 1 and 2 are unaffected.
+- MF-79: a run with one malformed finding out of three keeps the other two and names the dropped one; a file whose top-level schema fails still fails.
 
-**Risk:** medium. A real defect on untouched text found late is downgraded. Security is exempt, the MINOR stays visible, and the retro reviews downgraded MINORs. The diff must survive renames and moved sections. MF-17 and MF-22 show where line matching went wrong before.
+**Risk:** low-medium. A real non-security defect found late on frozen text is a MINOR. It stays visible in the MINOR file, in the approval package and at the retro. Dropping a malformed BLOCKER could hide it: the result names it, and REVIEW shows it.
 
 ### Increment 4 (0.9.4): Pins
 
-**Status:**
-- The update helper is undecided (Amendment 4, next-round backlog, with open questions).
-- The stale-pin preflight, the vulnerability database age limit and bundled-library detection are direction (2026-12-04), from MF-81, MF-82 and MF-78.
+**Status:** decided 2026-12-04. Age limit: 3 days for phase 9 and release, 7 days otherwise. The update helper only proposes, and it covers OS packages, npm packages, images and gate tools. The stale-pin preflight and bundled-library detection are direction (MF-81, MF-82, MF-78).
 
 **What it fixes:**
-- **Update helper:** proposes pin updates as an `.sdlc-proposals/` file for ADOPT. It only proposes. **Recommendation** for its open question: it covers OS packages, npm packages and images first; gate tools stay MOADIX releases.
+- **Update helper:** proposes pin updates as an `.sdlc-proposals/` file for ADOPT. It only proposes. It covers OS packages, npm packages, images and gate tools. A proposal for a product pin goes to `.sdlc-proposals/` for ADOPT; a proposal for a gate tool pin (`gate/config/tools.yaml`) is a report for a MOADIX release, because the product cannot ADOPT gate pins.
 - **Stale-pin preflight:** before any long run (request-review, a validator run that builds), the gate checks every `apk add name=version` and `apt-get install name=version` against the branch's index. It refuses to start while a pin does not resolve, and names the package and the version the index has now (MF-81). The coverage guide tells the agent to build with `--no-cache` before evidence (MF-82).
-- **Vulnerability database age limit:** check-trivy and check-osv fail when their database is older than a limit, and the evidence records the database date. The limit is undecided. **Recommendation:** 3 days for phase 9 and release, 7 days otherwise.
+- **Vulnerability database age limit:** check-trivy and check-osv fail when their database is older than a limit, and the evidence records the database date. The limit is 3 days for phase 9 and release (phase 11), 7 days for every other phase.
 - **Bundled-library detection (MF-78):** for each image the gate builds, record the versions of the libraries the main runtime bundles (Node: `process.versions` and `node_shared_*`). Check them against OSV for the upstream package, and report a bundled copy older than the distribution's fixed package as a finding.
 
 **Tests:**
@@ -217,15 +208,17 @@ In order of cost to task-tracker, then by dependencies.
 | 13 | **Suites without manual runs** (`tests/run-all.sh`, optional CI) | A4 proposal 13 | Undecided. Worth ruling early: every increment above adds Terminal-only suites |
 | 14 | **Pushes without Terminal** | A4 proposal 14 | Undecided |
 | 15 | **Production readiness:** long-lead approvals, pending-external items in 6b, TLS, staging, hosting provider, monthly cost, privacy per market | A4 proposals 1 to 7 | Undecided. Rule before the first hosted product reaches phase 6b |
-| 16 | **Model per agent role** | A4 proposal 17 | Undecided. Measure after Amendment 5's 6.7 spike |
+| 16 | **Model per agent role:** the gate assigns each agent's model from a pinned config (critics, threat model, security review and architecture on Opus; reviewers and builders on Sonnet at XS and S, Opus at M and L; mechanical work on Haiku; a Sonnet builder relaunched on Opus after a BLOCKER or two failures; a critic never weaker than the builder it checks; the model recorded in evidence; override only by ADOPT; Fable off security roles until tested) | A4 proposal 17 | Undecided. Fits with Amendment 5 part 4 (sequential builders), since builders and relaunches exist only there, after the 6.7 spike shows how a launch's model can be enforced. Measure on one product first, against single-model runs |
 | 17 | **Mobile app performance; real-scale load testing** | A4 proposals 15, 16 | Undecided. Needs a product with a mobile client, or with staging (proposal 4) |
 
 The rest of Amendment 5 follows its own build order (section 10): parts 2 to 6 (fix-first and AUTO-REOPEN after increment 2, the 6.7 spike, sequential builders, the measurement, parallel builders). They are decided but not in this round.
 
-## 4. Decisions needed before the round starts
+## 4. Rulings of 2026-12-04
 
-1. **Section 0:** waive the "one product has passed every phase" precondition for round 0.9, or not.
-2. **Increment 2:** the fix lane's open questions (Amendment 4 proposal 8). The recommended answers are in increment 2.
-3. **Increment 3:** approve the §11 text for critic convergence, including whether MAJORs on untouched text are capped.
-4. **Increment 4:** the vulnerability database age limit, and the scope of the update helper.
-5. **Optional, recommended:** Amendment 4 proposal 10 with 1b, and proposal 9 with increment 5.
+1. **Section 0:** Amendment 5's precondition is waived for round 0.9; task-tracker's run is the evidence (Amendment 5, R9).
+2. **Increment 2:** the fix lane's open questions are answered as recommended, and recorded as decided in Amendment 4 proposal 8.
+3. **Increment 3:** in scoped runs, a new MAJOR on untouched text is capped at MINOR, except security findings (design §11).
+4. **Increment 4:** vulnerability database age limit of 3 days for phase 9 and release, 7 days otherwise. The update helper only proposes, and covers OS packages, npm packages, images and gate tools (Amendment 4, next-round backlog).
+5. **Increment 1b:** `DECIDE <code>` and the phase 4 rule are accepted.
+
+Still open: Amendment 4 proposals 9 and 10 (recommended with increments 5 and 1b); exception (b) in increment 3.
