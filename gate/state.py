@@ -155,7 +155,8 @@ DONE = ("APPROVED", "PROCEED-PAST", "COLLAPSED", "AUTO-CLOSED")
 # 0.9.0 (Amendment 5): a phase closed by a decision, the operator's or the gate's own under the adopted
 # autonomy settings. AUTO-CLOSED is never APPROVED: it is shown, listed and reopened as itself.
 DECIDED = ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED")
-AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE", "POLICY-ACCEPT")  # 0.9.1: POLICY-ACCEPT (Amendment 5 12.1)
+AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE", "POLICY-ACCEPT",  # 0.9.1: POLICY-ACCEPT (Amendment 5 12.1)
+              "FIX-LANE")  # 0.9.2: a proven fix-lane commit (gate/lane.py)
 AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B"})
 PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE")
 
@@ -273,7 +274,7 @@ def replay(product_id, entries, pending=(), signed=None):
                     c.update(status="closed", closed_seq=e["seq"], closed_by=pl.get("phase"))
 
     rejected = []
-    decisions, cycles, accepts = {}, {}, []  # 0.9.1: DECIDE answers, AUTO-REOPEN cycles per issue (R6), POLICY-ACCEPT
+    decisions, cycles, accepts, lanes = {}, {}, [], []  # 0.9.1: DECIDE answers, AUTO-REOPEN cycles per issue (R6), POLICY-ACCEPT
     for e in _expand(entries, pending, signed):
         verb = e["action"].split(" ", 1)[0]
         pl = decode_payload(e)
@@ -355,6 +356,9 @@ def replay(product_id, entries, pending=(), signed=None):
                              "carry": (pl.get("carries_waived") or {}).get(wid)}
         elif verb == "UNWAIVE":
             waivers.pop(pl.get("id"), None)
+        elif verb == "FIX-LANE":
+            lanes.append({"seq": e["seq"], "auto": e.get("_auto"), "phase": pl.get("phase"),
+                          "commit": pl.get("commit"), "entry": pl.get("entry"), "feature": fid})
         elif verb == "POLICY-ACCEPT":
             accepts.append({"seq": e["seq"], "phase": pl.get("phase"), "auto": e.get("_auto"),
                             "unfixed": len((pl.get("unfixed_accepted") or {}).get("findings") or [])})
@@ -419,6 +423,7 @@ def replay(product_id, entries, pending=(), signed=None):
         "_decisions": decisions,
         "_reopen_cycles": cycles,
         "_policy_accepts": accepts,
+        "_fix_lane": lanes,
     }
 
 

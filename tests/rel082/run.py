@@ -615,10 +615,11 @@ def ac_product(name, exemptions=None):
         E.write(p, ".sdlc-proposals/config/traceability-exemptions.yaml", exemptions)
         ctx = E.prompt(p, "ADOPT %s" % E.fresh())
         assert "traceability-exemptions.yaml" in ctx and "NOT" not in ctx, ctx
-    approves_until(p, name, "8")
-    E.write(p, "src/notes.ts", SRC)
-    E.write(p, "tests/notes.test.ts", TEST)
+    E.write(p, "src/notes.ts", SRC)  # 0.9.2: phase 7's code before APPROVE 7 (after it, a src/ commit is the fix lane)
     E.commit(p, "implement US-001")
+    approves_until(p, name, "8")
+    E.write(p, "tests/notes.test.ts", TEST)
+    E.commit(p, "test US-001")
     return p
 
 

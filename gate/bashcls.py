@@ -449,6 +449,23 @@ def _git_parts(args, cwd):
     return repo, "", []
 
 
+def _restores_committed(sub, sargs):
+    """0.9.2 (MF-75): `git restore <paths>` (from the index or HEAD, no other source) and `git checkout [HEAD] --
+    <paths>` put back committed content; they write nothing the gate has not already seen committed."""
+    if sub == "restore":
+        if any(a in ("-s", "-p", "--patch") or (a.startswith("--source") and a not in ("--source=HEAD",)) or
+               (a.startswith("-s") and a != "-s") for a in sargs):
+            return False
+        if "-s" in sargs or "--source" in sargs:
+            return False
+        return bool([o for o in sargs if not o.startswith("-")])
+    if sub == "checkout" and "--" in sargs:
+        before = [o for o in sargs[:sargs.index("--")] if not o.startswith("-")]
+        return before in ([], ["HEAD"]) and not any(a in ("-p", "--patch") for a in sargs) and \
+            bool(sargs[sargs.index("--") + 1:])
+    return False
+
+
 def _git_rewrites(sub, sargs):
     """True when a git subcommand can rewrite tracked files in the work tree."""
     ops = [o for o in sargs if not o.startswith("-")]
@@ -658,7 +675,9 @@ def analyse(cmd, cwd=None):
                     write(d, cur)
             elif verb == "git":
                 repo, sub, sargs = _git_parts(args, cur)
-                if sub in ("rm", "mv", "restore") or (sub == "checkout" and "--" in sargs):
+                if _restores_committed(sub, sargs):
+                    pass  # 0.9.2 (task-tracker MF-75): putting back what is committed is not a write
+                elif sub in ("rm", "mv", "restore") or (sub == "checkout" and "--" in sargs):
                     paths = list(sargs[sargs.index("--") + 1:]) if "--" in sargs else \
                         [o for o in sargs if not o.startswith("-")]
                     for path in paths or ["."]:

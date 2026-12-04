@@ -287,6 +287,10 @@ def main():
         with open(tmpf, "w") as f:
             json.dump(data, f, indent=1, sort_keys=True)
         os.replace(tmpf, validation.cache_file(root, label))
+        with contextlib.suppress(Exception):  # 0.9.2: the fix lane's check history (gate/lane.py)
+            from gate import lane
+            if isinstance(k, dict) and k.get("commit") and k.get("clean"):
+                lane.record_history(root, k["commit"], results)
         finished = True
         return 0
     finally:

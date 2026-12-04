@@ -485,6 +485,11 @@ def main():
             return 3
         if suffix in GATES and out_vol and "-d" not in a:
             src = os.path.join(OUTPUTS, suffix)
+            # 0.9.2: a product tree may carry its own canned test outputs (.double-tests/), so the fix lane's two
+            # runs (the parent with the fix's tests, then the fix) can differ, as they do on the engine
+            own = _own_outputs(m.get("/src"), suffix)
+            if own:
+                src = own
             if os.path.isdir(src):
                 for n in os.listdir(src):
                     if n == "exit":
@@ -496,6 +501,18 @@ def main():
                     return int(open(os.path.join(src, "exit")).read().strip() or "0")
     save(s)
     return 0
+
+
+def _own_outputs(src_vol, suffix):
+    if suffix != "tests" or not src_vol:
+        return None
+    base = vol_dir(src_vol)
+    for dp, dns, _fns in os.walk(base):
+        if ".double-tests" in dns:
+            return os.path.join(dp, ".double-tests")
+        if dp.count(os.sep) - base.count(os.sep) >= 2:
+            dns[:] = []
+    return None
 
 
 if __name__ == "__main__":

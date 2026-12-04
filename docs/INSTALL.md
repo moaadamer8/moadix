@@ -273,6 +273,51 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.1 to 0.9.2
+
+0.9.2 builds increment 2 of `docs/ROUND-0.9-PLAN.md`: the fix lane (Amendment 4 proposal 8, decided 2026-12-04; report: `docs/release-0.9.2-report.md`). A later phase fixes a defect in phase 7's code without `REOPEN 7`.
+
+- **What the agent may write.** In phases 8, 9, 10a, 10b and 10c the hook now allows phase 7's code paths (`src/**`, `package.json`, the lockfile, the Dockerfile, compose and the rest of phase 7's list) and the test paths. Phase 7's documents stay frozen, and phase 11 and later have no lane.
+- **What a lane commit must carry.**
+  - A trailer `Fix-Lane: <entry>` naming the defect, which the phase's documents define at that commit: DEF-n in phases 8 and 10; SF-n, SEC-n or the CVE in phase 9.
+  - The fix together with a test, never a test alone. A dependency override, lockfile change or Dockerfile pin may instead name the check that failed before it: `Fix-Lane-Check: <validator id>`.
+  - At most 10 files and 300 changed lines. In package.json only devDependencies and overrides may change, so no runtime dependency is added (MF-44).
+  - No auth, payment or tenancy module unless you waive that commit first: `WAIVE FIX-LANE-<commit> reason=<why> <code>`.
+- **The proof.** A new validator, `check-lane-<phase>`, runs the product's tests (the confined `tests` gate, `product-tools.yaml tests.command`) twice: on the commit's parent with the commit's test files, where they must fail, and on the commit, where they must pass. A pin's check must have failed on an earlier commit and pass on this one or a later one. Each result is cached by commit. With a lane commit in the phase, the same validator also re-runs phase 7's tsc, eslint, knip and dependency-cruiser at HEAD.
+- **The record.** Each proven commit becomes a `FIX-LANE <phase>` gate action in the journal, signed by your next code like the other gate actions; STATUS lists it until then. Phase 7's code reviewer (and the TypeScript reviewer, for code files) is scheduled in the lane phase on the lane's files. The weakening check reads lane commits like any other.
+- **Two small fixes.** `stryker.config.json` is phase 8's (MF-43). `git restore <paths>` and `git checkout [HEAD] -- <paths>`, which put back committed content, are no longer refused as writes to frozen paths; restoring from another commit still is (MF-75).
+
+It changes `gate/pathmap.py` and `gate/bashcls.py` (the hook's write rules), `gate/verify.py`, `gate/auto.py`, `gate/state.py`, `gate/validate.py`, `gate/v1/check_exec.py`, `gate/contract.py`, `gate/config/registry.yaml` and `gate/config/verifiers.yaml`, adds `gate/lane.py`, `gate/v1/check_lane.py` and `tests/rel092`, and regenerates `commands/coverage.md`. Nothing changes in the checker program, the Keychain, the managed policy or the overlay.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.2"`.
+
+**2. Run the Terminal-only checks.**
+
+```
+cd ~/moadix
+/usr/bin/python3 tests/rel092/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
+/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.2
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.2**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.2 -m "MOADIX 0.9.2" && git push origin v0.9.2`.
+
+**In a product.** Nothing changes until a lane phase is current and the agent commits outside the phase's own paths. A product in phase 8 to 10c gets one more validator (`check-lane-<phase>`), which passes when there is no lane commit. A validator result computed on 0.9.1 is stale on 0.9.2 (the gate's configuration changed), so the next turn's end runs the validators again. If you update straight from 0.9.0, read the 0.9.1 section first; `release-0.9.2` contains 0.9.1.
+
 ## Updating from 0.9.0 to 0.9.1
 
 0.9.1 builds increment 1b of `docs/ROUND-0.9-PLAN.md`: the operator's policies and the decision inbox (Amendment 5 section 12, ruling R8; report: `docs/release-0.9.1-report.md`). Nothing changes in a product until the agent proposes an inbox item or the policies.

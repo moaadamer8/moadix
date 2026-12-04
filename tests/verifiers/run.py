@@ -79,10 +79,10 @@ def head(p):
 
 
 # ------------------------------------------------------------------ fixture helpers
-def operator_approves_until(p, pid, target):
+def operator_approves_until(p, pid, target, start=None):
     """The operator approves every phase before `target` (the stub checker records
-    each line with a fresh code, as the UserPromptSubmit hook would)."""
-    for label in pathmap.LABELS[:pathmap.LABELS.index(target)]:
+    each line with a fresh code, as the UserPromptSubmit hook would), from `start` when given."""
+    for label in pathmap.LABELS[pathmap.LABELS.index(start) if start else 0:pathmap.LABELS.index(target)]:
         pl = {"phase": label, "source_commit": head(p),
               "validation": {"verdict": "pass", "results": [], "digest": "sha256:fixture"}}
         r = E.checker("record", "--product", pid, "--action", "APPROVE %s" % label, "--code", E.fresh(),
@@ -100,9 +100,15 @@ def product(name, pid, phase, ts=True):
     E.commit(p, "docs")
     E.init(p, pid)
     E.commit(p, "init")
-    operator_approves_until(p, pid, phase)
+    # 0.9.2: past phase 7 the code is phase 7's, written before APPROVE 7 (later, a src/ commit is the fix lane)
+    late = phase in pathmap.LABELS and pathmap.LABELS.index(phase) > pathmap.LABELS.index("7")
+    if late:
+        operator_approves_until(p, pid, "7")
     E.write(p, "src/notes.ts" if ts else "src/notes.py", SRC)
     E.write(p, "tests/notes.test.ts", TEST)
+    if late:
+        E.commit(p, "implement US-001 (phase 7)")
+    operator_approves_until(p, pid, phase, start="7" if late else None)
     E.write(p, ".sdlc/knowledge.md", "# Operational knowledge\n\n## Notes store\nsrc/notes.ts keeps notes in "
                                       "memory; restart loses them.\n\n## Unrelated\nThe CDN purges at 02:00.\n")
     E.commit(p, "implement US-001")

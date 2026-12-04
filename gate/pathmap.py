@@ -87,7 +87,9 @@ PHASES = [
         "package-lock.json", "tsconfig.json", "next.config.*", "next-env.d.ts", "drizzle.config.*",
         "vitest.config.*", "playwright.config.*", "eslint.config.*", ".prettierrc*", "prettier.config.*",
         ".prettierignore", ".github/workflows/**", "tests/**", "sdlc/7/**", ".dependency-cruiser.json"]),
-    (9, "8", "Testing", ["sdlc/08-*.md", "tests/**", "ui-tests/**", "test-results/**", "pytest.ini", "sdlc/8/**", "sdlc/B-test-inventory.md"]),
+    # 0.9.2 (task-tracker MF-43): stryker.config.json is phase 8's (TS10, check-exec-stryker reads it)
+    (9, "8", "Testing", ["sdlc/08-*.md", "tests/**", "ui-tests/**", "test-results/**", "pytest.ini", "sdlc/8/**",
+                         "sdlc/B-test-inventory.md", "stryker.config.json"]),
     (10, "9", "Security Verification", ["sdlc/09-*.md", "security/**", "sdlc/9/**", "sdlc/B-known-gaps.md"]),
     (11, "10a", "Live Verification", ["sdlc/10a-*.md", "evidence/live/**", "evidence/live-mobile/**", "evidence/authz/**", "sdlc/10a/**"]),
     (12, "10b", "Regression Suites", ["sdlc/10b-*.md", "e2e/**", "e2e-mobile/**", ".maestro/**", ".github/workflows/**", "sdlc/10b/**"]),
@@ -118,6 +120,13 @@ RETRO = next(lab for _i, lab, name, _p in PHASES if name == "Retro")  # ruling 2
 BRD = next(lab for _i, lab, name, _p in PHASES if name == "BRD")
 THREAT_MODEL = next(lab for _i, lab, name, _p in PHASES if name == "Threat Model")
 SECURITY = next(lab for _i, lab, name, _p in PHASES if name == "Security Verification")
+# 0.9.2 (Amendment 4 proposal 8, the fix lane): the phases that may fix phase 7's code without REOPEN 7, and what
+# they may write: phase 7's code paths (never its documents) and the test paths of phases 7 and 8
+IMPL = next(lab for _i, lab, name, _p in PHASES if name == "Tasks and Implementation")
+LANE = tuple(lab for _i, lab, name, _p in PHASES if name in (
+    "Testing", "Security Verification", "Live Verification", "Regression Suites", "Concurrency and Load"))
+LANE_GLOBS = [g for _i, lab, _n, pats in PHASES if lab == IMPL for g in pats if not g.startswith("sdlc/")] + \
+    ["ui-tests/**", "pytest.ini", "stryker.config.json"]
 FEATURES_DIR = "sdlc/features"
 FEATURE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 
@@ -297,6 +306,11 @@ def classify(abspath, root, current_phase_id, foreign=False, phases=None, featur
     if current_phase_id in owners:
         return Decision(True, "%s belongs to the current phase %s" % (rel, labels[current_phase_id]), "phase-current")
     cur = "%s (%s)" % (labels[current_phase_id], phases[current_phase_id][2])
+    if labels[current_phase_id] in LANE and all(o < current_phase_id for o in owners) and any_glob(LANE_GLOBS, rel):
+        return Decision(True, "%s belongs to approved phase %s; the fix lane lets phase %s fix it: commit the fix with "
+                              "its test and a `Fix-Lane: <register entry>` trailer (the gate proves the test fails "
+                              "before the fix and passes after it, before the phase closes)" % (
+                                  rel, names, labels[current_phase_id]), "fix-lane")
     if all(o > current_phase_id for o in owners):
         return Decision(False, "%s belongs to phase %s, which has not started; the current phase is %s and must "
                                "be approved first" % (rel, names, cur), "phase-later")

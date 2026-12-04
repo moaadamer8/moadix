@@ -113,6 +113,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel084/run.py       # 0.8.4: claude-security pinned in MOADIX's marketplace (git-subdir, sha 3de591b), installed version from installed_plugins.json, tested versions only, no SARIF no pass
 /usr/bin/python3 tests/rel090/run.py       # 0.9.0: Amendment 5 part 1: AUTO-CLOSE countersigned by the next code, CARRY-SETTLED, AUTO-COLLAPSE, the weakening check, pytm by size (MF-30)
 /usr/bin/python3 tests/rel091/run.py       # 0.9.1: Amendment 5 part 1: policies (fix-all, no-skipping, risk appetite), the decision inbox, DECIDE, AUTO-REOPEN and R6, POLICY-ACCEPT
+/usr/bin/python3 tests/rel092/run.py       # 0.9.2: the fix lane (Amendment 4 proposal 8): lane writes, Fix-Lane trailer and limits, fails-then-passes proof, FIX-LANE, lane reviewers, MF-43, MF-75
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

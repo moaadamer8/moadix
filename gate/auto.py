@@ -414,6 +414,26 @@ def clean(root, st, label):
     return reasons, extras
 
 
+# ---------------------------------------------------------------- FIX-LANE (Amendment 4 proposal 8)
+def fix_lane(root):
+    """The FIX-LANE journal entries written for the current phase's proven lane commits (cached proofs only:
+    advance() never starts a test run; check-lane-<phase> does, in the validator worker)."""
+    from . import lane
+    st, problems = state.current_state(root)
+    if problems or st["current_phase"] not in pathmap.LANE:
+        return []
+    out = []
+    for c, _changed in lane.lane_commits(root, st, st["current_phase"]):
+        if c in lane.recorded(st) or not os.path.exists(lane.cache_path(root, c)):
+            continue
+        for pl in lane.to_record(root, st, st["current_phase"]):
+            if pl["commit"] == c:
+                if st.get("feature"):
+                    pl["feature"] = st["feature"]
+                out.append(_append(root, "FIX-LANE %s" % st["current_phase"], dict(pl, source_commit=_head(root))))
+    return out
+
+
 # ---------------------------------------------------------------- POLICY-ACCEPT (Amendment 5 12.1)
 EVIDENCE = os.path.join("sdlc", "9", "RISK-ACCEPTANCE.yaml")
 CITE = re.compile(r"^(?P<path>[^\s:]+):(?P<line>\d{1,6})$")
@@ -527,6 +547,7 @@ def advance(root):
                 j = policy_accept(root)
                 if j:
                     written.append(j)
+                written += fix_lane(root)  # 0.9.2: each proven fix-lane commit
         if settings(root) is None:
             return written
         with _locked(root):

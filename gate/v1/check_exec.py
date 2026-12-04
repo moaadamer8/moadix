@@ -1003,8 +1003,9 @@ def keep_logs(root, label, gate, dest, rc, so, se, services=None):
     return rel, line
 
 
-def run_gate(root, st, gate, label, run_id=None):
-    """(fails, notes, data, dest). `run_id` lets the engine suite label the run with its own prefix."""
+def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
+    """(fails, notes, data, dest). `run_id` lets the engine suite label the run with its own prefix. 0.9.2:
+    `treeish` is what is exported (the fix lane runs the tests on its parent with the fix's tests, gate/lane.py)."""
     g, pt = GATES[gate], _pt(root)
     run_id = run_id or "x" + secrets.token_hex(5)
     tmp = toolrun.mkdtemp("moadix-exec-")
@@ -1025,9 +1026,10 @@ def run_gate(root, st, gate, label, run_id=None):
                 pre_notes.append("schemathesis: ST201 also accepts %s for each operation whose contract documents it "
                                  "(product-tools.yaml schemathesis.refusal-statuses)" % ", ".join(map(str, refusals)))
         export = os.path.join(tmp, "export.tar")
-        p = subprocess.run([state.GIT, "-C", root, "archive", "--format=tar", "-o", export, "HEAD"], capture_output=True)
+        p = subprocess.run([state.GIT, "-C", root, "archive", "--format=tar", "-o", export, treeish],
+                           capture_output=True)
         if p.returncode != 0:
-            raise confined.Unavailable("git archive HEAD failed")
+            raise confined.Unavailable("git archive %s failed" % treeish)
         img = confined.image(g["image"])
         user = (confined.config().get("images") or {}).get(g["image"], {}).get("user")
         r = confined.Run(run_id, pt)

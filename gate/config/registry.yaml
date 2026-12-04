@@ -1167,3 +1167,54 @@ components:
       - axe
       - --phase
       - 10a
+# 0.9.2 (Amendment 4 proposal 8): the fix lane's commits in the phases that may fix phase 7's code (gate/lane.py)
+  - id: check-lane-8
+    kind: validator
+    scope: both
+    phase: 8
+    status: active
+    module: check_lane
+    timeout: 3600
+    args:
+      - --phase
+      - 8
+  - id: check-lane-9
+    kind: validator
+    scope: both
+    phase: 9
+    status: active
+    module: check_lane
+    timeout: 3600
+    args:
+      - --phase
+      - 9
+  - id: check-lane-10a
+    kind: validator
+    scope: both
+    phase: 10a
+    status: active
+    module: check_lane
+    timeout: 3600
+    args:
+      - --phase
+      - 10a
+  - id: check-lane-10b
+    kind: validator
+    scope: both
+    phase: 10b
+    status: active
+    module: check_lane
+    timeout: 3600
+    args:
+      - --phase
+      - 10b
+  - id: check-lane-10c
+    kind: validator
+    scope: both
+    phase: 10c
+    status: active
+    module: check_lane
+    timeout: 3600
+    args:
+      - --phase
+      - 10c

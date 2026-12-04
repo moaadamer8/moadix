@@ -289,6 +289,13 @@ def scheduled(root, st, label=None):
             if str(r.get("phase")) == "*" and contract.gated(label) and contract.topics(label):
                 out[name] = (role_for(name, label), base, hd, critic_paths(root, st, label, hd))
             continue
+        if r.get("lane") and str(label) in pathmap.LANE and str(r.get("phase")) != str(label):
+            # 0.9.2 (Amendment 4 proposal 8): phase 7's reviewers review the fix lane's files before the phase closes
+            from . import lane
+            req = in_scope(r, lane.files(root, st, label))
+            if req:
+                out[name] = (dict(r, phase=str(label)), base, hd, req)
+            continue
         if str(r.get("phase")) != str(label):
             continue
         if str(r.get("when") or "always") == "unconfirmed":

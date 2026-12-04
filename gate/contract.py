@@ -1665,6 +1665,17 @@ def coverage_doc():
          "DECIDE ruled the check broken. Work on what does not depend on the item; stop only when every remaining "
          "path depends on one (STATUS then says Stop and gives the DECIDE line).",
          "",
+         "**The fix lane (0.9.2, Amendment 4 proposal 8).** In phases 8, 9, 10a, 10b and 10c you fix the defect you "
+         "find in phase 7's code without REOPEN 7: you may write phase 7's code paths and the tests (never phase 7's "
+         "documents). Record the defect first (DEF-n in the defect register in phases 8 and 10; SF-n, SEC-n or the "
+         "CVE in the phase 9 report), then commit the fix together with a test that fails without it, one defect per "
+         "commit, with the trailer `Fix-Lane: <entry>`. A dependency override, lockfile change or Dockerfile pin may "
+         "instead carry `Fix-Lane-Check: <validator id>`, naming the check that failed before it. A lane commit "
+         "changes at most 10 files and 300 lines, never adds a runtime dependency (package.json: devDependencies and "
+         "overrides only), and touches an auth, payment or tenancy module only after the operator's WAIVE "
+         "FIX-LANE-<commit>. check-lane-<phase> runs your tests on the parent and on the commit; phase 7's code "
+         "reviewer reviews the lane's files before the phase closes. A larger change is REOPEN 7.",
+         "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "
          "`.sdlc-proposals/standing.md` for the operator to ADOPT.",

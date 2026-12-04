@@ -94,7 +94,7 @@ Ranked by cost:
 
 ### Increment 2 (0.9.2): The fix lane
 
-**Status:** decided 2026-12-04: the recommended answers below are the operator's ruling, recorded in Amendment 4 proposal 8. Amendment 5 sections 3.1 and 3.2 (fix-first, AUTO-REOPEN) wait for it.
+**Status:** decided 2026-12-04: the recommended answers below are the operator's ruling, recorded in Amendment 4 proposal 8. Amendment 5 sections 3.1 and 3.2 (fix-first, AUTO-REOPEN) wait for it. **Built in 0.9.2** (`docs/release-0.9.2-report.md`): the FIX-LANE line is a countersigned gate action; oasdiff and squawk limits wait for the hotfix lane (row 10); a pin's proof reads the gate's check history, which starts with 0.9.2.
 
 **What it fixes:** a later phase fixes the defect it finds without reopening an approved phase. In task-tracker this is the largest single cost: most of the 11 `REOPEN 7` and 3 `REOPEN 8`, with their `APPROVE 7` and `PROCEED-PAST 8` (section 1, item 1).
 
