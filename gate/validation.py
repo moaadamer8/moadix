@@ -419,10 +419,17 @@ def allowlisted(results):
 FROZEN_HEAD = "Frozen findings rated BLOCKER by the critic, not blocking"
 
 
+DROPPED_HEAD = "Dropped critic findings (malformed, not counted; the critic raises them again on its next run)"
+
+
 def frozen_text(data):
-    """0.7.2 (ruling A1): the frozen-text findings the critic rated BLOCKER, in full, or ""."""
+    """0.7.2 (ruling A1): the frozen-text findings the critic rated BLOCKER, in full, or "". 0.9.3 (MF-79): and
+    the critic findings dropped as malformed."""
     fb = (data or {}).get("frozen_blockers") or []
-    return "%s: %s" % (FROZEN_HEAD, " | ".join(fb)) if fb else ""
+    dr = (data or {}).get("dropped") or []
+    parts = (["%s: %s" % (FROZEN_HEAD, " | ".join(fb))] if fb else []) + (
+        ["%s: %s" % (DROPPED_HEAD, " | ".join(dr))] if dr else [])
+    return ". ".join(parts)
 
 
 def findings(data, limit=6):

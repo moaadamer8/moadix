@@ -48,6 +48,8 @@ def main(argv):
             print("MINOR %s:%s: %s" % (verify.PLUGIN, name, m))
         for m in info.get("frozen_blockers") or []:  # 0.7.2 (ruling A1): shown in REVIEW and APPROVE, never blocking
             print("FROZEN-BLOCKER %s:%s: %s" % (verify.PLUGIN, name, m))
+        for m in info.get("dropped") or []:  # 0.9.3 (MF-79): a malformed finding is dropped, named, never counted
+            print("DROPPED %s:%s: %s" % (verify.PLUGIN, name, m))
         for w in info.get("waived") or []:
             print("OK %s:%s: waived by the operator: %s" % (verify.PLUGIN, name, w))
         for a in info.get("exempt_acs") or []:  # 0.8.2 (MF-66): traceability-exemptions.yaml, as ADOPT recorded it

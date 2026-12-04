@@ -179,7 +179,7 @@ def verify_digest(root, label):
 
 def row_of(vid, cmd, c, rc, out):
     lines = [ln for ln in out.splitlines() if ln.strip() and not ln.strip().startswith(
-        ("MINOR ", "FROZEN-BLOCKER ", "ALLOWLISTED ", "UNFIXED"))]
+        ("MINOR ", "FROZEN-BLOCKER ", "DROPPED ", "ALLOWLISTED ", "UNFIXED"))]
     first = lines[0] if lines else ""
     verifiers = str(c.get("module")) == "check_verifiers"
     if verifiers and rc != 0:  # 0.8.1: the line that says why, not an OK line of another verifier
@@ -224,6 +224,7 @@ def main():
             results = []
             minor = []  # increment 7 (Amendment 3 section 5): MINOR findings go to a file, not the summary
             frozen_blockers = []  # 0.7.2 (ruling A1): shown in full in REVIEW and APPROVE, never blocking
+            dropped = []  # 0.9.3 (MF-79): malformed critic findings, dropped and named
             allowed = []  # 0.8.0 (task-tracker MF-59): allowlisted test-fixture findings, shown in REVIEW
             unfixed, unfixed_only = [], []  # 0.8.2
             rows = {}  # 0.8.1: validator id -> (component, full output), for the end-of-run verifier re-check
@@ -258,6 +259,8 @@ def main():
                           if ln.strip().startswith("MINOR ")]
                 frozen_blockers += [ln.strip()[len("FROZEN-BLOCKER "):] for ln in out.splitlines()
                                     if ln.strip().startswith("FROZEN-BLOCKER ")]
+                dropped += [ln.strip()[len("DROPPED "):] for ln in out.splitlines()
+                            if ln.strip().startswith("DROPPED ")]  # 0.9.3 (MF-79)
                 # 0.8.0 (MF-59): from the whole output (the stored output keeps only its tail)
                 allowed += validation.allowlisted([{"validator": vid, "output": out}])
                 # 0.8.2: the unfixed image findings (REVIEW lists them; APPROVE records the set) and whether they are the
@@ -279,6 +282,7 @@ def main():
         data = {"version": 1, "phase": label, "scope": validation.scope_of(st), "key": k, "started_at": started,
                 "finished_at": now(), "minor": len(minor), "minor_file": os.path.relpath(mf, root),
                 "frozen_blockers": frozen_blockers,
+                "dropped": dropped,
                 "allowlisted": allowed,  # 0.8.0 (MF-59): shown in REVIEW
                 "unfixed": unfixed, "unfixed_sha256": validation.unfixed_digest(unfixed) if unfixed else None,
                 "unfixed_only": unfixed_only,  # 0.8.2: listed in REVIEW; APPROVE records the set

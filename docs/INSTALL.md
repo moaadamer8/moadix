@@ -273,6 +273,45 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.2 to 0.9.3
+
+0.9.3 builds increment 3 of `docs/ROUND-0.9-PLAN.md`: critic convergence on scoped runs (design section 11 of `docs/critic-convergence-design.md`, ruled 2026-12-04; report: `docs/release-0.9.3-report.md`).
+
+- **MAJORs on frozen text.** From the critic's third run, a new MAJOR on a section unchanged since run n-2 is capped at MINOR: it goes to the MINOR file tagged `frozen`, as a BLOCKER without an exception already did. A MAJOR that claims the security, privacy or tenant exception, and whose quote or fix names that class's words, keeps MAJOR and still blocks until fixed or waived. The upstream exception (a contradiction with an approved earlier document) keeps a BLOCKER only. Runs 1 and 2 are unchanged.
+- **One malformed finding no longer voids the run (MF-79).** A problem with one finding drops that finding and nothing else: a citation that does not resolve, a quote not at its citation, a topic of another phase, a finding the schema refuses, or a claim or basis problem. The other findings count. REVIEW and the APPROVE reply list dropped findings under "Dropped critic findings", and a dropped BLOCKER is said to be one: the critic raises it again on its next run. A problem with the file as a whole (schema, phase, stamps, topics checked) still fails the evidence.
+- **One question for you:** keep the upstream exception for BLOCKERs? The ruling names only security. The report explains; removing it is a one-line change.
+
+It changes `gate/critic.py`, `gate/contract.py`, `gate/v1/check_verifiers.py`, `gate/validate.py` and `gate/validation.py`, and adds `tests/rel093`. Nothing changes in the hook's rules, the checker program, the Keychain, the managed policy or the overlay.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.3"`.
+
+**2. Run the Terminal-only checks.**
+
+```
+cd ~/moadix
+/usr/bin/python3 tests/rel093/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
+/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.3
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.3**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.3 -m "MOADIX 0.9.3" && git push origin v0.9.3`.
+
+**In a product.** A critic run already archived keeps its frozen list; the change applies to the next critic evidence the gate reads. A phase whose critic evidence failed only on one malformed finding passes check-verifiers on its next validator run, apart from that finding. If you update straight from 0.9.1, read the 0.9.2 section first; `release-0.9.3` contains 0.9.2.
+
 ## Updating from 0.9.1 to 0.9.2
 
 0.9.2 builds increment 2 of `docs/ROUND-0.9-PLAN.md`: the fix lane (Amendment 4 proposal 8, decided 2026-12-04; report: `docs/release-0.9.2-report.md`). A later phase fixes a defect in phase 7's code without `REOPEN 7`.

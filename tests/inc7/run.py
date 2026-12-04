@@ -534,8 +534,14 @@ def test_critic():
         rc = subprocess.run([fixtures.PY, "-I", os.path.join(E.home, "gate", "v1", "_launch.py"),
                              os.path.join(E.home, "gate", "v1", "check_verifiers.py"), "--phase", "2"], cwd=p,
                             env=E.env(MOADIX_PRODUCT_ROOT=p), capture_output=True, text=True)
-        record(G, "planted CRITIC.json: %s -> the evidence fails" % label, rc.returncode == 1 and why in rc.stdout,
-               short(rc.stdout, 400))
+        # 0.9.3 (MF-79): a problem of one finding drops that finding, named, and the rest of the run counts
+        dropped = [ln for ln in rc.stdout.splitlines() if ln.startswith("DROPPED ")]
+        if "findings" in kw:
+            record(G, "planted CRITIC.json: %s -> the finding is dropped and named (MF-79)" % label,
+                   rc.returncode == 0 and len(dropped) == 1 and why in dropped[0], short(rc.stdout, 400))
+        else:  # a problem of the file as a whole still fails the evidence
+            record(G, "planted CRITIC.json: %s -> the evidence fails" % label,
+                   rc.returncode == 1 and why in rc.stdout and not dropped, short(rc.stdout, 400))
     reg = {c["id"] for c in __import__("hlib").load_yaml(os.path.join(REPO, "gate", "config", "registry.yaml"))["components"]}
     record(G, "phase 12 (Retro) is gated (ruling 2): its contract validator and gap-critic check are registered",
            contract.gated("12") and len(contract.topics("12")) == 10 and {"check-contract-12", "check-verifiers-12"} <= reg,

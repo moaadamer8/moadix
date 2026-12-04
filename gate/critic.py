@@ -255,9 +255,12 @@ def upstream_phase(st, path):
 
 
 def frozen_exception(root, st, f, commit, memo):
-    """None when a new finding on frozen text passes an exception (§10.1), else the reason it does not."""
-    if f.get("severity") != "BLOCKER":
-        return "only a BLOCKER under an exception may be raised on frozen text"
+    """None when a new finding on frozen text passes an exception (§10.1), else the reason it does not.
+    0.9.3 (§11.1, ruled 2026-12-04): a MAJOR may take the security, privacy or tenant exception too; any other
+    MAJOR on frozen text is capped at MINOR. The upstream exception keeps a BLOCKER only."""
+    sev = f.get("severity")
+    if sev not in ("BLOCKER", "MAJOR"):
+        return "only a BLOCKER or MAJOR under an exception may be raised on frozen text"
     exc = f.get("exception")
     if exc in EXCEPTIONS:
         words = rules()["class_keywords"].get(EXCEPTIONS[exc]) or []
@@ -265,6 +268,9 @@ def frozen_exception(root, st, f, commit, memo):
             return None
         return "exception %s claimed, but its quote and fix name none of the catalogue's %s words" % (
             exc, EXCEPTIONS[exc])
+    if exc == "upstream" and sev != "BLOCKER":
+        return ("exception upstream keeps only a BLOCKER on frozen text; a MAJOR there is capped at MINOR (only "
+                "security, privacy or tenant keeps a MAJOR)")
     if exc == "upstream":
         m = CITATION.match(str(f.get("upstream") or "").strip())
         if not m:
@@ -779,10 +785,10 @@ def brief_sections(root, st, label, hd, active, paths=()):
               "sections changed since run %d (commit %s), listed here in full. Read any other document only to "
               "judge a change against it." % (r2["n"], str(r2.get("commit"))[:12]),
               "Frozen text: a section unchanged since run %d (commit %s). The gate refuses to count a NEW finding "
-              "there unless it is a BLOCKER with \"exception\": \"security\", \"privacy\" or \"tenant\" (its quote "
-              "or fix names that class's terms), or \"exception\": \"upstream\" with \"upstream\": \"path:line\" "
-              "in an approved earlier phase's document it contradicts. Without one it goes to the operator's MINOR "
-              "file and blocks nothing. A finding about missing text cites the nearest line where the text belongs."
+              "there unless it is a BLOCKER or MAJOR with \"exception\": \"security\", \"privacy\" or \"tenant\" "
+              "(its quote or fix names that class's terms), or a BLOCKER with \"exception\": \"upstream\" and "
+              "\"upstream\": \"path:line\" in an approved earlier phase's document it contradicts. Any other "
+              "finding there, a MAJOR included, goes to the operator's MINOR file and blocks nothing. A finding about missing text cites the nearest line where the text belongs."
               % (r1["n"], str(r1.get("commit"))[:12])]
         memo = {}
         ch = changed_sections(root, r2.get("commit"), hd, list(paths), memo)

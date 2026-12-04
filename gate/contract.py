@@ -1288,6 +1288,10 @@ def truncate_fixes(ev):
     return out
 
 
+FINDING_AT = re.compile(r"^CRITIC\.json\.findings\[(\d+)\]")
+FINDING_PROBLEM = re.compile(r"^finding (\S+?)(?=: | names )")
+
+
 def critic_check(root, st, label, ev, hd, citation_problem, active_waivers, run=None):
     """(problems, blocking, info) for the gap critic's CRITIC.json: the schema, every topic of
     the phase (and every carry addressed to it) checked, each finding's topic one of them, its
@@ -1298,7 +1302,15 @@ def critic_check(root, st, label, ev, hd, citation_problem, active_waivers, run=
     late findings, regressions."""
     from . import critic
     cut = truncate_fixes(ev)  # 0.8.1 (task-tracker MF-52): a long fix is cut with a marker, never the whole file refused
-    probs = validate_schema(ev, schema())
+    # 0.9.3 (task-tracker MF-79, design §11.2): a problem of one finding drops that finding (named under `dropped`);
+    # only a problem of the file as a whole fails the evidence
+    per_index, probs = {}, []
+    for pr in validate_schema(ev, schema()):
+        m = FINDING_AT.match(pr)
+        if m:
+            per_index.setdefault(int(m.group(1)), []).append(pr[len(m.group(0)):].strip() or pr)
+        else:
+            probs.append(pr)
     feature = bool(st and st.get("feature"))
     want = {t for t, _ in topics(label, feature)}
     cin = {cid for cid, _c in critic.carries_in(st, label, active_waivers)}
@@ -1313,27 +1325,41 @@ def critic_check(root, st, label, ev, hd, citation_problem, active_waivers, run=
         probs.append("topics_checked misses the carried item(s) %s: a gap critic checks every carry addressed to the "
                      "phase" % ", ".join(miss))
     run = run or {"map": {}, "late": [], "regressions": [], "problems": [], "prints": {}}
-    probs += list(run.get("problems") or [])
+    per_id = {}
+    for pr in run.get("problems") or []:
+        m = FINDING_PROBLEM.match(pr)
+        if m:
+            per_id.setdefault(m.group(1), []).append(pr[len("finding %s" % m.group(1)):].lstrip(": ") or pr)
+        else:
+            probs.append(pr)
+    dropped = []
     frozen_runs, sev_set = run.get("frozen") or {}, run.get("severity") or {}
     frozen_minor, frozen_blockers, severity_notes = [], [], []
     uncarried = set((st or {}).get("_uncarried") or [])
     prios = None
     blocking, majors, minors, waived, carried, lapsed = [], [], [], [], [], []
-    for i, f in enumerate(ev.get("findings") or []):
+    for i, f in enumerate(ev.get("findings") or []) if isinstance(ev.get("findings"), list) else []:
+        fprobs = list(per_index.get(i) or [])
         if not isinstance(f, dict):
+            dropped.append("#%d: %s" % (i + 1, "; ".join(fprobs) or "not an object"))
             continue
         fid = str(f.get("id") or "#%d" % (i + 1))
         tid = str(f.get("topic") or "")
         gid = run["map"].get(fid)
+        fprobs += per_id.get(fid) or []
         if tid not in want and tid not in cin:
-            probs.append("finding %s: topic %r is not a topic of phase %s nor a carry addressed to it" % (
-                fid, tid, label))
+            fprobs.append("topic %r is not a topic of phase %s nor a carry addressed to it" % (tid, label))
         why = citation_problem(f.get("citation"))
         if why:
-            probs.append("finding %s: %s" % (fid, why))
+            fprobs.append(why)
         elif f.get("quote") and not _quote_in(root, hd, str(f.get("citation")), str(f.get("quote"))):
-            probs.append("finding %s: its quote is not at %s (evidence must quote the document)" % (
-                fid, f.get("citation")))
+            fprobs.append("its quote is not at %s (evidence must quote the document)" % f.get("citation"))
+        if fprobs:
+            dropped.append("%s %s (%s)%s: %s%s" % (
+                fid, f.get("severity"), tid, " [%s]" % gid if gid else "", "; ".join(fprobs)[:400],
+                " -- a BLOCKER, not counted: the critic raises it again, correctly formed, on its next run"
+                if f.get("severity") == "BLOCKER" else ""))
+            continue
         sev = f.get("severity")
         if gid in sev_set:  # 0.7.2 (§10.3, ruling A3): the claim table's severity, from claim_class and decision
             severity_notes.append("%s %s: severity %s set by the uncited-claim rule (the critic said %s)" % (
@@ -1390,7 +1416,7 @@ def critic_check(root, st, label, ev, hd, citation_problem, active_waivers, run=
     info = {"blockers": blocking, "majors": [m for m, _g in majors], "minors": minors, "waived": waived,
             "frozen": len(frozen_minor), "frozen_blockers": frozen_blockers,
             "carried": carried, "lapsed": sorted(set(lapsed)), "late": list(run.get("late") or []),
-            "regressions": list(run.get("regressions") or []), "carry_note": note,
+            "regressions": list(run.get("regressions") or []), "carry_note": note, "dropped": dropped,
             "topics": len(want), "findings": len(ev.get("findings") or [])}
     return probs, blocking + ["%s (WAIVE %s.%s with a reason, or fix it)" % (
         m, CRITIC, g or "<GC id>") for m, g in majors], info

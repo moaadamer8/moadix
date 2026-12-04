@@ -336,10 +336,14 @@ def test_convergence():
            "[%s] [regression]" % m2 in ctx and "[%s] [late]" % late in ctx and "[%s]" % m3 not in ctx,
            short(ctx, 700) + " " + short(run))
     # a same_as the gate refuses
-    contract_fixture.critic(E, p, "0", findings=[finding(p, "0", "B14", "MAJOR", "C1", same_as=m3)])
+    # 0.9.3 (MF-79): the refused same_as drops that finding only; the run's other MAJOR still blocks
+    contract_fixture.critic(E, p, "0", findings=[finding(p, "0", "B14", "MAJOR", "C1", same_as=m3),
+                                                 finding(p, "0", "B14", "MAJOR", "C2")])
     rv, ctx = approve(p, "0")
-    record(G, "planted: same_as naming a finding on another topic -> the evidence fails",
-           "NOT recorded" in ctx and "was on topic B13" in ctx, short(ctx, 400))
+    record(G, "planted: same_as naming a finding on another topic -> that finding is dropped and named (MF-79), "
+              "and the run's other MAJOR still blocks",
+           "NOT recorded" in ctx and "Dropped critic findings" in ctx and "was on topic B13" in ctx and
+           "MAJOR C2" in ctx, short(ctx, 600))
     # the waiver lapses when the cited text changes
     set_cov(p, "0", "B13", "N/A: this fixture has no competitors worth naming, reworded after the waiver")
     E.commit(p, "reword B13")
