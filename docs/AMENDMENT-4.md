@@ -177,6 +177,8 @@ Nothing in this section is ruled. Each item records a gap or an idea for the ope
 9. **Every SEC-ID has a test.** Phase 8's critic checks that every SEC-ID from the threat model has a test.
    Open questions: a check in the ac-coverage-critic or in the gap critic? Is it the same trace format as `@AC-id`? Which SEC-IDs are exempt because they are verified only in phase 9 (scans, configuration)?
 
+   **Decided 2026-12-04** (operator ruling; built in round 0.9, `docs/ROUND-0.9-PLAN.md` increment 5), as the plan recommended: each SEC-ID's verification method becomes a criterion in the ac-coverage-critic's map, and a SEC-ID whose only tests reach no route the surface enumerator lists is flagged (MF-73).
+
 10. **One ADOPT per product.** Phase 6b collects every gate setting the product will need into one proposal, so the operator ADOPTs once.
     Open questions: which settings can be known by 6b, and which only appear later (for example phase 9 gitleaks allows)? Does a later change still need its own ADOPT?
 

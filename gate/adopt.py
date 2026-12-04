@@ -56,7 +56,7 @@ def pending(root):
         dns.sort()
         for f in sorted(fns):
             rel = os.path.relpath(os.path.join(dp, f), d)
-            if rel != WAIVERS and not rel.startswith("inbox" + os.sep):
+            if rel not in (WAIVERS, PINS) and not rel.startswith("inbox" + os.sep):
                 # 0.7.3: proposed waivers are recorded by APPROVE <phase> WITH-WAIVERS, never adopted;
                 # 0.9.1: inbox items are taken in by the gate (gate/inbox.py), never adopted
                 out.append(rel)
@@ -64,6 +64,7 @@ def pending(root):
 
 
 WAIVERS = "waivers.yaml"
+PINS = "pins.yaml"  # 0.9.4: the pin helper's proposal, applied by the agent's commit (gate/pins.py), never adopted
 # 0.9.1: the lines whose payload `files` adopt .sdlc/ files: ADOPT, and APPROVE 0 or 4 adopting policies.yaml
 ADOPTING = ("ADOPT", "APPROVE")
 

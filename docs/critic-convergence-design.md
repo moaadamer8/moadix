@@ -341,7 +341,7 @@ Status: **decided by the operator on 2026-12-04; built in 0.9.3.** Ruling: in sc
 §10.1 lets only a BLOCKER take an exception on frozen text. So a security MAJOR on frozen text went to the MINOR file. From 0.9.3:
 - A new MAJOR on frozen text that carries `exception: "security" | "privacy" | "tenant"` and passes the same lexical check as a BLOCKER's exception keeps its severity, MAJOR.
 - Any other new MAJOR on frozen text goes to the MINOR file, tagged `frozen`, as §10.1 (i) already does. This is now stated as the rule, not only as the effect of A1.
-- Exception (b), a contradiction with an approved upstream document, is kept as built. The ruling names only security, so the operator is asked to confirm (b) in 0.9.3's report. Removing it is a one-line change.
+- Exception (b), a contradiction with an approved upstream document, is kept as built, for BLOCKERs only. The ruling named only security; the operator confirmed (b) on 2026-12-04, after 0.9.3.
 
 Runs 1 and 2 are unchanged.
 

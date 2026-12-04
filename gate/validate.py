@@ -177,6 +177,33 @@ def verify_digest(root, label):
     return verify.evidence_digest(root, label)
 
 
+def builds(c):
+    """0.9.4: the validators that build the product's images (the executing gates, check-trivy)."""
+    return str(c.get("module")) == "check_exec" or (str(c.get("module")) == "check_scanners" and
+                                                     "trivy" in [str(a) for a in c.get("args") or []])
+
+
+def pin_preflight(root, comps):
+    """0.9.4 (MF-81): a failing row when a Dockerfile pin is gone from its branch's index, or the pin proposal is
+    not applied as written; None otherwise (nothing builds, or every pin resolves). Notes go to the run's log."""
+    if not any(builds(c) for c in comps):
+        return None
+    from gate import pins
+    try:
+        probs, notes = pins.preflight(root)
+    except Exception as e:  # the preflight never stops a run by failing itself: the build is the final check
+        sys.stderr.write("pin preflight could not run: %s: %s\n" % (type(e).__name__, e))
+        return None
+    for n in notes:
+        sys.stderr.write("pin preflight: %s\n" % n)
+    if not probs:
+        return None
+    out = "\n".join("FAIL %s" % p for p in probs)
+    return {"validator": "preflight-pins", "command": "gate/pins.py check", "exit_code": 1, "result": "fail",
+            "first_line": ("FAIL %s" % probs[0])[:200], "output": out + "\nThe run stopped before anything built: "
+            "fix the pins, then end the turn to run the validators."}
+
+
 def row_of(vid, cmd, c, rc, out):
     lines = [ln for ln in out.splitlines() if ln.strip() and not ln.strip().startswith(
         ("MINOR ", "FROZEN-BLOCKER ", "DROPPED ", "ALLOWLISTED ", "UNFIXED"))]
@@ -219,7 +246,7 @@ def main():
                    "LANG": "en_US.UTF-8", "TMPDIR": tmp, "MOADIX_PRODUCT_ROOT": root,
                    "MOADIX_PHASE_DOC": doc_path, "MOADIX_GATE_RUN": "yes", "MOADIX_FEATURE": st.get("feature") or ""}
             if os.path.exists(os.path.join(GATE_DIR, "_testguard.py")):  # test fixtures only
-                env.update({k: os.environ[k] for k in GUARD_KEYS + ("MOADIX_TEST_GITHUB_TOKEN", "MOADIX_TEST_ENGINE", "MOADIX_DOUBLE_DIR", "MOADIX_DOUBLE_OUTPUTS") if k in os.environ})
+                env.update({k: os.environ[k] for k in GUARD_KEYS + ("MOADIX_TEST_GITHUB_TOKEN", "MOADIX_TEST_ENGINE", "MOADIX_DOUBLE_DIR", "MOADIX_DOUBLE_OUTPUTS", "MOADIX_FIXTURE_CACHE") if k in os.environ})
             ruling, na = profile_na(root)
             results = []
             minor = []  # increment 7 (Amendment 3 section 5): MINOR findings go to a file, not the summary
@@ -228,7 +255,12 @@ def main():
             allowed = []  # 0.8.0 (task-tracker MF-59): allowlisted test-fixture findings, shown in REVIEW
             unfixed, unfixed_only = [], []  # 0.8.2
             rows = {}  # 0.8.1: validator id -> (component, full output), for the end-of-run verifier re-check
-            for c in validators_for(label, "feature" if st.get("feature") else "product"):
+            comps = validators_for(label, "feature" if st.get("feature") else "product")
+            pre = pin_preflight(root, comps)  # 0.9.4 (MF-81): a stale pin stops the run before anything builds
+            if pre:
+                results.append(pre)
+                comps = []
+            for c in comps:
                 vid = str(c.get("id"))
                 cmd = " ".join([str(c.get("module"))] + [str(a) for a in (c.get("args") or [])])
                 if vid in na and na[vid][1] == str(label):

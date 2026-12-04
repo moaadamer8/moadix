@@ -38,6 +38,7 @@ sys.path.insert(0, REPO)
 import fixtures  # noqa: E402
 
 E = fixtures.Env("r82").build()
+os.environ["MOADIX_FIXTURE_CACHE"] = os.path.join(E.base, "tool-cache")  # 0.9.4: the fake trivy's own DB cache
 sys.path.insert(0, os.path.join(E.home, "gate", "v1"))
 sys.path.insert(0, E.home)
 os.environ.update(MOADIX_GUARD_ROOT=E.base, MOADIX_GUARD_REPO=REPO, MOADIX_GUARD_SHIM=E.shim)
@@ -104,6 +105,15 @@ a = sys.argv[1:]
 def opt(f):
     return a[a.index(f) + 1] if f in a and a.index(f) + 1 < len(a) else None
 out = opt("--output")
+if "--download-db-only" in a:  # 0.9.4: the DB's date, which the gate checks (db-updated-at overrides now)
+    import datetime, os
+    c = a[a.index("--cache-dir") + 1]
+    os.makedirs(os.path.join(c, "db"), exist_ok=True)
+    w = os.path.join(os.path.dirname(os.path.realpath(__file__)), "db-updated-at")
+    when = open(w).read().strip() if os.path.exists(w) else \\
+        datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    json.dump({"Version": 2, "UpdatedAt": when or None}, open(os.path.join(c, "db", "metadata.json"), "w"))
+    sys.exit(0)
 if a[0] == "fs":
     open(out, "w").write('{"Results": []}')
 elif a[0] == "image" and out and opt("--input"):

@@ -128,7 +128,7 @@ Ranked by cost:
 
 ### Increment 3 (0.9.3): Critic convergence on scoped runs
 
-**Status:** decided 2026-12-04. In scoped runs, a new BLOCKER or MAJOR on untouched text is capped at MINOR, except security findings. Recorded as §11 of `docs/critic-convergence-design.md`. **Built in 0.9.3** (`docs/release-0.9.3-report.md`): exception (b), upstream, kept for BLOCKERs pending the operator's confirmation; a claim or basis problem now drops its finding instead of failing the evidence.
+**Status:** decided 2026-12-04. In scoped runs, a new BLOCKER or MAJOR on untouched text is capped at MINOR, except security findings. Recorded as §11 of `docs/critic-convergence-design.md`. **Built in 0.9.3** (`docs/release-0.9.3-report.md`): exception (b), upstream, kept for BLOCKERs (confirmed by the operator the same day); a claim or basis problem now drops its finding instead of failing the evidence.
 
 **Already built (0.7.2, §10 of the design, rulings A1 to A5).** From run 3 on, a run is scoped to the earlier findings and the changed text. A new finding on frozen text goes to the MINOR file, tagged `frozen`, and counts on STATUS. Frozen text is a section unchanged since run n-2. The gate decides "frozen" from the diff. Two exceptions keep a BLOCKER on frozen text: (a) security, privacy or tenant isolation; (b) a contradiction with an approved upstream document. Uncited claims are graded by the claim's role (§10.3, MF-19). task-tracker's phases 0 to 2 (MF-12, MF-18, MF-25) ran before 0.7.2.
 
@@ -151,7 +151,7 @@ Ranked by cost:
 
 ### Increment 4 (0.9.4): Pins
 
-**Status:** decided 2026-12-04. Age limit: 3 days for phase 9 and release, 7 days otherwise. The update helper only proposes, and it covers OS packages, npm packages, images and gate tools. The stale-pin preflight and bundled-library detection are direction (MF-81, MF-82, MF-78).
+**Status:** decided 2026-12-04. Age limit: 3 days for phase 9 and release, 7 days otherwise. The update helper only proposes, and it covers OS packages, npm packages, images and gate tools. The stale-pin preflight and bundled-library detection are direction (MF-81, MF-82, MF-78). **Ruled 2026-12-04 (second ruling, while building):** the helper's proposal for a product pin is applied by the agent's own commit, and the gate checks the commit matches the proposal (ADOPT does not write product files); the stale-pin preflight is built in 0.9.4; bundled-library detection (MF-78) stays direction. **Built in 0.9.4** (`docs/release-0.9.4-report.md`): the age limit, the stale-pin preflight and the helper; MF-78 not built.
 
 **What it fixes:**
 - **Update helper:** proposes pin updates as an `.sdlc-proposals/` file for ADOPT. It only proposes. It covers OS packages, npm packages, images and gate tools. A proposal for a product pin goes to `.sdlc-proposals/` for ADOPT; a proposal for a gate tool pin (`gate/config/tools.yaml`) is a report for a MOADIX release, because the product cannot ADOPT gate pins.
@@ -172,7 +172,7 @@ Ranked by cost:
 
 ### Increment 5 (0.9.5): Preflight before the critic: test-name traceability (SI-4) and proposal checks when written
 
-**Status:** direction (2026-12-04).
+**Status:** direction (2026-12-04). **Ruled 2026-12-04 (second ruling):** build it as written, with Amendment 4 proposal 9 decided as recommended below.
 - SI-4 is task-tracker's adopted standing instruction: before every gap-critic run, run all the gate's linters and fix their FAILs. Making the gate run it is MF-41's suggestion.
 - Amendment 4 proposal 9 (every SEC-ID has a test) is undecided and overlaps this increment.
 

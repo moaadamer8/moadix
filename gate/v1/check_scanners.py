@@ -234,6 +234,9 @@ def sarif_results(doc):
 
 
 # ---------------------------------------------------------------- osv-scanner
+DB_DATES: dict = {}  # 0.9.4: each scanner's vulnerability database date, recorded with its evidence
+
+
 def run_osv(root, out, notes):
     tree = os.path.join(out, "tree")
     os.makedirs(tree)
@@ -264,6 +267,9 @@ def run_osv(root, out, notes):
                 findings.append((sev, ids[0] if ids else "?", "%s@%s in %s (cvss %s)" % (
                     pk.get("name"), pk.get("version"), src, g.get("max_severity") or "none")))
     notes.append("osv-scanner checked every lockfile in the HEAD tree against osv.dev")
+    # 0.9.4: osv-scanner queries osv.dev live, so its database is as of the query
+    DB_DATES["osv-scanner"] = "osv.dev queried live at %s (0.0 days old, limit %d)" % (
+        time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), toolrun.db_age_limit(PHASE))
     return findings, [("osv-scanner.json", rep, info)]
 
 
@@ -563,6 +569,12 @@ def trivy_prepare(out):
                                     writable=[out, cache], network="any", env=TLS_ENV, timeout=900)
     if rc != 0:
         raise toolrun.ToolUnavailable("trivy could not update its vulnerability DB: %s" % (se or so).strip()[-300:])
+    meta = read_json(os.path.join(cache, "db", "metadata.json")) if os.path.exists(
+        os.path.join(cache, "db", "metadata.json")) else {}
+    age, limit, prob = toolrun.db_age(meta.get("UpdatedAt"), PHASE)  # 0.9.4: an undated DB is UNKNOWN
+    if prob:
+        raise RuntimeError("trivy: %s" % prob)
+    DB_DATES["trivy"] = "%s (%.1f days old, limit %d)" % (meta.get("UpdatedAt"), age, limit)
     return cache, ["--scanners", "vuln,misconfig,secret", "--format", "json", "--ignorefile", "/dev/null",
                    "--skip-db-update", "--skip-java-db-update", "--skip-check-update", "--exit-code", "0"] + base
 
@@ -673,9 +685,11 @@ def main():
             for name, path, info in files:
                 with open(path, "rb") as f:
                     data = f.read()
+                extra = {"confined": info["confined"]}
+                if DB_DATES.get(args.tool):  # 0.9.4: the database the findings come from
+                    extra["vulnerability_db"] = DB_DATES[args.tool]
                 rel, digest = toolrun.record(root, PHASE, args.tool, info["version"], name, data,
-                                             "check-scanners --tool %s" % args.tool,
-                                             {"confined": info["confined"]})
+                                             "check-scanners --tool %s" % args.tool, extra)
                 notes.append("evidence %s (sha256 %s, %s %s%s)" % (rel, digest[:12], args.tool, info["version"],
                                                                   "" if info["confined"] else ", unconfined fixture run"))
         except toolrun.ToolUnavailable as e:
@@ -684,6 +698,8 @@ def main():
             errs.append(str(e))
     finally:
         shutil.rmtree(out, ignore_errors=True)
+    if DB_DATES.get(args.tool):
+        notes.append("vulnerability database: %s" % DB_DATES[args.tool])
     for ln in ALLOWLISTED:  # 0.8.0: shown in REVIEW (gate/validate.py collects them); never the first line
         print(ln)
     rc = toolrun.report(title, notes, findings, errs, unknown)

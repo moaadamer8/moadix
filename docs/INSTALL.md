@@ -273,6 +273,48 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.3 to 0.9.4
+
+0.9.4 builds increment 4 of `docs/ROUND-0.9-PLAN.md`: pins (ruled 2026-12-04, with your second ruling the same day on the helper and the preflight; report: `docs/release-0.9.4-report.md`).
+
+- **The vulnerability database age limit.** check-trivy fails when trivy's database is more than 3 days old in phase 9 and at release (7 days in any other phase), and is UNKNOWN when the database records no date. The database date is recorded with the evidence. check-osv records that osv.dev was queried live.
+- **The stale-pin preflight (MF-81).** Before a validator run that builds an image (an executing gate or check-trivy), the gate looks up every `apk add name=version` and `apt-get install name=version` of the product's Dockerfiles in its branch's package index. A pin the index no longer has stops the run before anything builds, and REVIEW shows `preflight-pins` naming the package, the pinned version and what the index has now. The index is fetched over https only from the hosts the build proxy already allows (dl-cdn.alpinelinux.org, deb.debian.org, security.debian.org) and cached for six hours. If the branch cannot be told from the FROM tag, or the index cannot be fetched, the preflight notes it and lets the run go on.
+- **The pin helper.** The agent runs `gate/pins.py propose`, which writes `.sdlc-proposals/pins.yaml`: OS package pins, exact npm versions (a release at least 14 days old) and image digests, each with its current value, the proposed value and the basis. It changes nothing else. The agent applies it in its own commit, and the preflight checks each named pin is at its current or proposed version. ADOPT never takes the file. Gate tool pins stay with `managed/propose_pins.py`.
+- **The agent's guide** says to build with `--no-cache` before evidence (MF-82), and how to name a stage's OS branch (`# moadix-os: alpine v3.20`).
+
+It changes `gate/v1/toolrun.py`, `gate/v1/check_scanners.py`, `gate/confined.py`, `gate/validate.py`, `gate/adopt.py` and `gate/contract.py`, adds `gate/pins.py` and `tests/rel094`, and regenerates `commands/coverage.md`. The new network use is the gate fetching package indexes from those three hosts. Nothing changes in the hook's rules, the checker program, the Keychain, the managed policy or the overlay.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.4"`.
+
+**2. Run the Terminal-only checks.**
+
+```
+cd ~/moadix
+/usr/bin/python3 tests/rel094/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /usr/bin/python3 tests/tools/run.py   # the real trivy: its fresh DB passes the age limit
+/usr/bin/python3 gate/pins.py check <a product with a Dockerfile>   # read-only: fetches the real index; prints FAIL lines for stale pins, or nothing
+/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
+/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.4
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.4**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.4 -m "MOADIX 0.9.4" && git push origin v0.9.4`.
+
+**In a product.** A product whose Dockerfile pins a version its branch has dropped now stops at the preflight, before a long build fails on it. Update the pin (or run the helper), build with `--no-cache`, commit, and end the turn. If you update straight from 0.9.2, read the 0.9.3 section first; `release-0.9.4` contains 0.9.3.
+
 ## Updating from 0.9.2 to 0.9.3
 
 0.9.3 builds increment 3 of `docs/ROUND-0.9-PLAN.md`: critic convergence on scoped runs (design section 11 of `docs/critic-convergence-design.md`, ruled 2026-12-04; report: `docs/release-0.9.3-report.md`).

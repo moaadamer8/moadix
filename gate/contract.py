@@ -1702,6 +1702,18 @@ def coverage_doc():
          "FIX-LANE-<commit>. check-lane-<phase> runs your tests on the parent and on the commit; phase 7's code "
          "reviewer reviews the lane's files before the phase closes. A larger change is REOPEN 7.",
          "",
+         "**Pins (0.9.4).** Before a validator run that builds an image, the gate looks up every `apk add "
+         "name=version` and `apt-get install name=version` of your Dockerfiles in its branch's package index; a pin "
+         "the index no longer has stops the run (`preflight-pins` in REVIEW names the versions the index has). The "
+         "branch comes from the stage's FROM tag (alpine:3.20, *-alpine3.20, debian:bookworm-slim); when the tag does "
+         "not say, add `# moadix-os: alpine v3.20` or `# moadix-os: debian bookworm` to the stage. Build with "
+         "`--no-cache` before you commit evidence, so a cached layer never hides a pin that is gone (MF-82). To find "
+         "newer pins, run `python3 -I \"${CLAUDE_PLUGIN_ROOT}/gate/pins.py\" propose .`: it writes "
+         "`.sdlc-proposals/pins.yaml` (OS packages, exact npm versions at least 14 days old, image digests) and "
+         "changes nothing else. Apply it in your own commit (the fix lane after phase 7), as written: the gate "
+         "checks that each pin it names is at its current or proposed version. Never ADOPT it. The vulnerability "
+         "database check-trivy reads must be at most 3 days old in phase 9 and at release, 7 days elsewhere.",
+         "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "
          "`.sdlc-proposals/standing.md` for the operator to ADOPT.",

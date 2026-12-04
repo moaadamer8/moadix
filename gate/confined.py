@@ -513,8 +513,9 @@ def _package_command(words):
     return fam, tool, sub, pkgs, probs
 
 
-def os_package_problems(text, product_tools=None):
-    """0.8.3: the OS package installs of a Dockerfile, each problem naming its line."""
+def os_package_problems(text, product_tools=None, pins=None):
+    """0.8.3: the OS package installs of a Dockerfile, each problem naming its line. 0.9.4: `pins`, when a list,
+    receives (line, family, name, version) for every exactly pinned package (gate/pins.py)."""
     probs = []
     ins = dockerfile_instructions(text)
     for line, kw, rest in ins:
@@ -573,6 +574,8 @@ def os_package_problems(text, product_tools=None):
                 why = _pin_problem(p)
                 if why:
                     probs.append("line %d: %s: %s" % (line, shown, why))
+                elif pins is not None:
+                    pins.append((line, fam, p.split("=", 1)[0], p.split("=", 1)[1]))
             rest_ops = [cmds[j][1] for j in range(k, len(cmds)) if any(c[0] for c in cmds[j + 1:])]
             if tested:
                 probs.append("line %d: %s is tested by if/while/!, so a pinned version that does not exist would not "

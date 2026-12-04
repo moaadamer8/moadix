@@ -24,8 +24,10 @@ check_contracts (5), check_env (6b), check_scanners (9), check_claude_security
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
+import sys
 import tempfile
 import time
 
@@ -58,12 +60,52 @@ def cache_dir(name):
     """A per-user cache for tool databases (trivy's vulnerability DB). Installed:
     ~/Library/Caches/moadix/<name>. A fixture keeps one under ~/.cache so a test run
     does not download the DB again."""
-    if FIXTURE:
+    if FIXTURE and os.environ.get("MOADIX_FIXTURE_CACHE"):  # 0.9.4: a suite whose fake tool writes the cache
+        d = os.path.join(os.environ["MOADIX_FIXTURE_CACHE"], name)
+    elif FIXTURE:
         d = os.path.join(os.path.expanduser("~"), ".cache", "moadix-fixture-cache", name)
     else:
         d = os.path.join(os.path.expanduser("~"), "Library", "Caches", "moadix", name)
     os.makedirs(d, exist_ok=True)
     return d
+
+
+# 0.9.4 (round 0.9 increment 4, ruled 2026-12-04): a vulnerability database older than this many days fails the
+# scan; the strict limit applies in the security phase and at release, the default everywhere else
+DB_MAX_AGE_DAYS = {"strict": 3, "default": 7}
+
+
+def db_age_limit(label):
+    gate = os.path.dirname(GATE)
+    if gate not in sys.path:
+        sys.path.insert(0, gate)
+    from gate import pathmap
+    return DB_MAX_AGE_DAYS["strict" if str(label) in (pathmap.SECURITY, pathmap.RELEASE) else "default"]
+
+
+def db_age(updated_at, label, now=None):
+    """(age in days, limit, problem or None) for a database stamped `updated_at` (ISO 8601, UTC). Raises
+    ToolUnavailable when the stamp is missing or unreadable: an undated database is UNKNOWN, never fresh."""
+    import datetime
+    if not updated_at:
+        raise ToolUnavailable("the vulnerability database records no date (UpdatedAt), so its age is UNKNOWN")
+    s = str(updated_at).strip().replace("Z", "+00:00")
+    s = re.sub(r"(\.\d{6})\d+", r"\1", s)  # Go writes nanoseconds; Python reads microseconds
+    try:
+        t = datetime.datetime.fromisoformat(s)
+    except ValueError:
+        raise ToolUnavailable("the vulnerability database date %r cannot be read, so its age is UNKNOWN" %
+                              updated_at) from None
+    if t.tzinfo is None:
+        t = t.replace(tzinfo=datetime.timezone.utc)
+    now = now or datetime.datetime.now(datetime.timezone.utc)
+    age = (now - t).total_seconds() / 86400.0
+    limit = db_age_limit(label)
+    prob = None
+    if age > limit:
+        prob = ("the vulnerability database is %.1f days old (updated %s); phase %s allows at most %d days: update "
+                "it and run the scan again" % (age, updated_at, label, limit))
+    return age, limit, prob
 
 
 class ToolUnavailable(Exception):
