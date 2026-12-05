@@ -351,7 +351,7 @@ GATES = {
                 "needs": ["stryker.config.json"], "refuse": r"(^|/)stryker\.(conf|config)\.(js|mjs|cjs|ts)$"},
     "tests": {"phases": {"8": "TS11", "B": "BL8"}, "image": "node", "tier": "E-test", "product": True,
               "needs": ["package.json"]},
-    "schemathesis": {"phases": {"8": "TS8", "10b": "RG3"}, "image": "python", "tier": "L", "tool": ("py", "schemathesis"),
+    "schemathesis": {"phases": {"8": "TS8", "10b": "RG3"}, "image": "python", "tier": "L-fuzz", "tool": ("py", "schemathesis"),
                      "live": True},
     "zap": {"phases": {"9": "SV7"}, "image": "zap", "tier": "L", "live": True},
     "lhci": {"phases": {"10a": "LV8"}, "image": "chromium", "tier": "L", "tool": ("npm", "lhci"), "live": True},

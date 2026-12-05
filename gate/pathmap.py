@@ -84,6 +84,8 @@ PHASES = [
     (8, "7", "Tasks and Implementation", [
         "sdlc/07-*.md", "src/**", "public/**", "package.json", "index.html", "mobile/**",
         "docker-compose.yml", "compose/**", "Dockerfile", ".dockerignore", "scripts/**",
+        # 0.9.8 (MF-37): Compose's preferred file names, knip's own config and further tsconfig files
+        "compose.yaml", "compose.yml", "docker-compose.yaml", "knip.json", "tsconfig.*.json",
         "package-lock.json", "tsconfig.json", "next.config.*", "next-env.d.ts", "drizzle.config.*",
         "vitest.config.*", "playwright.config.*", "eslint.config.*", ".prettierrc*", "prettier.config.*",
         ".prettierignore", ".github/workflows/**", "tests/**", "sdlc/7/**", ".dependency-cruiser.json"]),

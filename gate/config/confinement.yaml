@@ -47,6 +47,15 @@ tiers:
     tmp_mb: 1024
     out_mb: 200
     wall_s: 1800
+  # 0.9.8 (MF-61): Schemathesis's fuzzing phase was OOM-killed at L's 2048 MiB before it wrote its report; it
+  # runs at L's limits with 4096 MiB (a product raises it with limits: L-fuzz:, up to 2x)
+  L-fuzz:
+    cpus: 2
+    memory_mb: 4096
+    pids: 512
+    tmp_mb: 1024
+    out_mb: 200
+    wall_s: 1800
   build:
     cpus: 2
     memory_mb: 4096

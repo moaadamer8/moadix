@@ -83,7 +83,7 @@ Open Claude Code in a product's git repo and type these **as the whole message**
 | `FEATURE <feature-id> <code>` | Starts a feature cycle on a released (or onboarded) product. |
 | `ADOPT <code>` | Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing instructions). |
 | `DECIDE <code>, then one line per item: D-<n> <option>` | Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules of the operator's own command, and reopens a closed phase that is not a mandatory gate. |
-| `PARK <code>` | Stops the product's declared stack, records the counts and tags the repo. |
+| `PARK <code>` | Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo. |
 <!-- end of generated table -->
 
 The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is ready. That never changes gate state.
@@ -122,6 +122,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel095/run.py       # 0.9.5: the preflight before the critic and request-review (SI-4, MF-41): contract lints, static traceability from phase 7, proposal lints; SEC-IDs in the coverage map (Amendment 4 proposal 9, MF-73)
 /usr/bin/python3 tests/rel096/run.py       # 0.9.6: tests/run-all.sh (Amendment 4 proposal 13): every suite in the plan, one summary line, stop at the first failing suite, preconditions in one line
 /usr/bin/python3 tests/rel097/run.py       # 0.9.7: scanner accuracy: Trivy and OSV joined (the higher rating), OSV asked by source package, unmatched packages fail, root compose builds and build.target, unfixed Unknown (MF-76, 77, 67, 70, 68)
+/usr/bin/python3 tests/rel098/run.py       # 0.9.8: small gate defects: ASVS on accepted-risk rows, check_lld SEC-ID scope, dotenvx files in 6b, phase 7 paths, request-review's argument, Schemathesis memory, PARK without setup, the OS branch from the pinned image (MF-29, 31, 34, 35, 37, 61, 72; GF-1, GF-2)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

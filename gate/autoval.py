@@ -80,6 +80,34 @@ def preflight_refusal(cwd):
         return None
 
 
+def phase_arg_refusal(cwd, tool, tool_input):
+    """0.9.8 (task-tracker MF-72, MF-35): the deny reason for a /moadix:request-review call whose phase argument is
+    missing or is not the gate's current phase, else None. The command puts its argument into the operator's
+    `APPROVE <phase> <code>` line, so an empty or descriptive argument gave an unusable line. Never raises: when the
+    gate cannot tell, the call goes through."""
+    try:
+        root = state.find_root(cwd)
+        if not root:
+            return None
+        st, problems = state.current_state(root)
+        if problems or not st.get("current_phase"):
+            return None
+        cur = str(st["current_phase"])
+        if tool == "Skill":
+            arg = str((tool_input or {}).get("args") or "").strip()
+        else:
+            arg = REQUEST_REVIEW.sub("", str((tool_input or {}).get("command") or "").strip(), count=1).strip()
+        if arg == cur:
+            return None
+        return ("/moadix:request-review takes the gate's current phase as its only argument, and its message gives the "
+                "operator `APPROVE <phase> <code>` with it. %s. Call /moadix:request-review %s. If you changed the "
+                "phase's documents since the gap critic last ran, launch moadix:gap-critic first: request-review starts "
+                "the gate's validators, not the critic." % (
+                    "It was called with no argument" if not arg else "It was called with %r" % arg[:80], cur))
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def is_request_review(tool, tool_input):
     if tool == "Skill":
         return bool(REQUEST_REVIEW.match(str((tool_input or {}).get("skill") or "")))

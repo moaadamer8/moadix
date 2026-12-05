@@ -273,6 +273,50 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.7 to 0.9.8
+
+0.9.8 builds row 8 of `docs/ROUND-0.9-PLAN.md`, small gate defects (ruled 2026-12-05; report: `docs/release-0.9.8-report.md`).
+
+- **PARK needs no setup (GF-1).** With no `park:` section, PARK stops the root compose file's stack (else `live.compose`), and records the running containers before and after. With no compose file, it records and tags, and says nothing was stopped. A declared `park:` section still wins.
+- **The OS branch from the pinned image (GF-2).** For `FROM postgres:18-alpine@sha256:…` or `node:22-slim@sha256:…`, the stale-pin preflight reads the branch from the image's own os-release. It does not run the image. A `# moadix-os:` line is no longer needed, and one that disagrees with the image stops the preflight.
+- **request-review (MF-72, MF-35).** The hook refuses a call without the current phase as its argument, so your `APPROVE <phase> <code>` line always names the phase. The refusal reminds the agent to relaunch the gap critic after a fix.
+- **Phase 6b (MF-34).** An env file dotenvx has fully encrypted (check-env's `env.files`) is not a "secret file tracked by git", and its keys count as present.
+- **Smaller:**
+  - Phase 7 may write `compose.yaml`, `knip.json` and `tsconfig.*.json` (MF-37).
+  - Schemathesis gets 4096 MiB (MF-61).
+  - An accepted-risk row needs a well-formed ASVS ID or `none` (MF-29).
+  - A CON-n section no longer changes a SEC-ID's owner phase (MF-31).
+
+It changes `gate/opcmd.py` (PARK), `gate/pins.py`, `gate/autoval.py` and `gate/pretool.py` (the hook gains one refusal: request-review with the wrong argument), `gate/pathmap.py` (phase 7's path list), `gate/v1/check_provisioning.py`, `gate/v1/check_sec_csv.py`, `gate/v1/check_lld.py`, `gate/v1/check_exec.py`, `gate/config/confinement.yaml` and `gate/contract.py`. It adds `tests/rel098`, and regenerates `commands/coverage.md`, `commands/request-review.md` and the README's command table. PARK and the preflight now call `docker` in two new ways: `docker compose … stop` and `ps -q` for PARK, and `docker create`, `docker cp` and `docker rm` for a pinned base image, with no network and the gate's cleanup labels. Nothing changes in the checker program, the Keychain, the managed policy or the overlay.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.8"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+/usr/bin/python3 gate/pins.py check ~/task-tracker   # read-only: a stage FROM postgres:18-alpine@sha256:… is checked, not noted as unknown
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code. `release-0.9.8` contains 0.9.6 and 0.9.7.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.8
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.8**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.6 -m "MOADIX 0.9.6" release-0.9.6 && git tag -a v0.9.7 -m "MOADIX 0.9.7" release-0.9.7 && git tag -a v0.9.8 -m "MOADIX 0.9.8" && git push origin v0.9.6 v0.9.7 v0.9.8` (leave out a tag you already pushed).
+
+**In a product.** A product in phase 4 or later whose SEC-CONTROLS.csv has an accepted-risk row with an empty `asvs_id` fails check-sec-csv until the row says `none` or a requirement ID. An agent that called request-review without the phase is now refused once, and tells you the phase.
+
 ## Updating from 0.9.6 to 0.9.7
 
 0.9.7 builds row 6 of `docs/ROUND-0.9-PLAN.md`, scanner accuracy (ruled 2026-12-05; report: `docs/release-0.9.7-report.md`).

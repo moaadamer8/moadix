@@ -262,7 +262,7 @@ def test_workflows():
 TM = ("# Threat model\n\n### TH-1 Note tampering\n\nAgainst US-001.\n\n### TH-2 Flooding\n\nAgainst US-001.\n\n"
       "### SEC-001 - Stored XSS in a note\n\n- **Trust boundary:** TB-1\n- **Threat:** TH-1\n")
 CONTROLS = ("sec_id,th_id,asvs_id,verification\nSEC-001,TH-1,V1.2.1,unit test of the output encoder\n"
-            "accepted-risk,TH-2,,operator acceptance recorded in sdlc/04-threat-model.md Residual risk\n")
+            "accepted-risk,TH-2,none,operator acceptance recorded in sdlc/04-threat-model.md Residual risk\n")
 VERIF = "sec_id,method,evidence,result\nSEC-001,unit test,tests/xss.test.js,verified\n"
 
 

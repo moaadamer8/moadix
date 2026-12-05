@@ -797,9 +797,11 @@ def group_park():
     p = E.repo("parkprod")
     E.init(p, "parkfx")
     n0 = len(E.shim_calls())
-    ctx = E.prompt(p, "PARK %s" % E.fresh())
-    record(G, "PARK with no park: section -> refused, nothing run", "declares no `park:` section" in ctx and
-           len(E.shim_calls()) == n0, short(ctx))
+    q = E.repo("parkbare")  # 0.9.8 (GF-1): no park: section and no compose file: recorded, nothing stopped or run
+    E.init(q, "parkbarefx")
+    ctx = E.prompt(q, "PARK %s" % E.fresh())
+    record(G, "PARK with no park: section and no stack -> recorded and tagged, nothing run (0.9.8, GF-1)",
+           "Nothing was stopped" in ctx and "tagged moadix-parked-" in ctx and len(E.shim_calls()) == n0, short(ctx))
     pyml = os.path.join(p, ".sdlc", "product.yaml")
     base = open(pyml).read().replace("park: null\n", "")
     with open(pyml, "w") as f:

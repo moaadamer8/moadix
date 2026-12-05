@@ -108,7 +108,7 @@ HELP = {
     "FEATURE": "Starts a feature cycle on a released (or onboarded) product.",
     "ADOPT": "Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing "
              "instructions).",
-    "PARK": "Stops the product's declared stack, records the counts and tags the repo.",
+    "PARK": "Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo.",
     "DECIDE": "Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per "
               "item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules "
               "of the operator's own command, and reopens a closed phase that is not a mandatory gate.",
@@ -1147,11 +1147,11 @@ def _park_spec(root):
     except Exception as e:
         return None, ".sdlc/product.yaml could not be parsed (%s)" % e
     park = doc.get("park")
-    if not isinstance(park, dict):
-        return None, (".sdlc/product.yaml declares no `park:` section (stop command and counts), so there is "
-                      "nothing to run. The agent proposes it in .sdlc-proposals/product.yaml and the operator adopts it with "
-                      "ADOPT <code>; agents cannot write .sdlc/")
     dirs = _trusted_dirs()
+    if park is None:  # 0.9.8 (GF-1): PARK needs no setup
+        return _park_default(root, dirs)
+    if not isinstance(park, dict):
+        return None, ".sdlc/product.yaml's `park:` is not a mapping (a stop command and counts)"
 
     def resolve(argv, what):
         if not isinstance(argv, list) or not argv or not all(isinstance(a, (str, int)) for a in argv):
@@ -1194,14 +1194,61 @@ def _run(argv, root, timeout):
         return 127, "", str(e)
 
 
+PARK_COMPOSE = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
+
+
+def _park_default(root, dirs):
+    """0.9.8 (GF-1): the spec when product.yaml has no `park:` section. The stack is the root compose file (the one
+    the operator runs), else product-tools.yaml's live.compose; it is stopped with `docker compose -f <file> stop`,
+    and the count is its running containers before and after (`docker compose -f <file> ps -q`, one line each).
+    With no compose file either, PARK records the line and the tag with empty counts and says nothing was stopped."""
+    from .v1 import hlib
+    files = [f for f in PARK_COMPOSE if os.path.isfile(os.path.join(root, f))]
+    if not files:
+        try:
+            pt = hlib.load_yaml(os.path.join(state.paths(root)["dir"], "config", "product-tools.yaml")) or {}
+        except Exception:
+            pt = {}
+        rel = str(((pt.get("live") or {}) if isinstance(pt, dict) else {}).get("compose") or "")
+        if rel and not rel.startswith("/") and ".." not in rel.split("/") and os.path.isfile(os.path.join(root, rel)):
+            files = [rel]
+    if not files:
+        return {"stop": None, "counts": {}, "default": "no compose file and no `park:` section, so nothing was "
+                                                       "stopped"}, None
+    exe = next((os.path.join(d, "docker") for d in dirs if os.access(os.path.join(d, "docker"), os.X_OK)), None)
+    if not exe:
+        return None, "docker is not installed in any trusted directory (%s)" % (", ".join(dirs) or "none")
+    f = os.path.join(root, files[0])
+    base = [exe, "compose", "-f", f]
+    try:  # the file's own project name, as Compose reads it (else Compose names the project after the directory)
+        name = str((hlib.load_yaml(f) or {}).get("name") or "")
+    except Exception:
+        name = ""
+    if re.match(r"^[a-z0-9][a-z0-9_-]{0,62}$", name):
+        base += ["-p", name]
+    ps = base + ["ps", "-q"]
+    return {"stop": base + ["stop"], "counts": {"running_after": ps}, "before": {"running_before": ps},
+            "lines": True, "default": "the stack of %s (no `park:` section)" % files[0]}, None
+
+
 def _park_execute(root, spec):
-    """Stop the stack, then measure. (counts, error)."""
-    rc, out, err = _run(spec["stop"], root, PARK_STOP_TIMEOUT)
-    if rc != 0:
-        return None, "the stop command failed (exit %d: %s)" % (rc, (err or out).strip()[:200])
+    """Stop the stack, then measure. (counts, error). 0.9.8 (GF-1): a default spec also counts before the stop, counts
+    output lines, and may have no stop at all."""
     counts = {}
+    for name, argv in (spec.get("before") or {}).items():
+        rc, out, err = _run(argv, root, PARK_COUNT_TIMEOUT)
+        if rc != 0:
+            return None, "measuring %s failed (exit %d%s)" % (name, rc, (": " + err.strip()[:120]) if err.strip() else "")
+        counts[name] = len([ln for ln in out.splitlines() if ln.strip()])
+    if spec.get("stop"):
+        rc, out, err = _run(spec["stop"], root, PARK_STOP_TIMEOUT)
+        if rc != 0:
+            return None, "the stop command failed (exit %d: %s)" % (rc, (err or out).strip()[:200])
     for name, argv in spec["counts"].items():
         rc, out, err = _run(argv, root, PARK_COUNT_TIMEOUT)
+        if spec.get("lines") and rc == 0:
+            counts[name] = len([ln for ln in out.splitlines() if ln.strip()])
+            continue
         val = out.strip()
         if rc != 0 or not re.match(r"^-?\d+$", val):
             return None, "measuring %s failed (exit %d, output %r%s)" % (
@@ -1500,11 +1547,14 @@ def handle(hook_input):
             counts, err = _park_execute(root, spec)
             if err:
                 _burn_all(message)
-                stopped = "" if err.startswith("the stop command") else " The stack WAS stopped."
+                stopped = "" if err.startswith(("the stop command", "measuring running_before")) or \
+                    not spec.get("stop") else " The stack WAS stopped."
                 return _ctx("PARK NOT recorded: %s.%s Nothing was recorded or tagged, and the code is spent." % (
                     err, stopped))
-            park = {"counts": counts}
-            payload.update(counts=counts, stop=spec["stop"][1:], tag="moadix-parked-%d" % (st["ledger_seq"] + 1))
+            park = {"counts": counts, "default": spec.get("default"), "stopped": bool(spec.get("stop"))}
+            payload.update(counts=counts, stop=(spec["stop"] or [None])[1:], tag="moadix-parked-%d" % (st["ledger_seq"] + 1))
+            if spec.get("default"):
+                payload["park_default"] = spec["default"]  # 0.9.8 (GF-1)
     if why:
         _burn_all(message)
         tail = proceeded_summary(st) if name == "APPROVE" and g.get("phase") == pathmap.RELEASE else ""
@@ -1642,9 +1692,12 @@ def handle(hook_input):
         tag = payload["tag"]
         rc, _o, err = _git(root, "tag", "-a", tag, "-m", "MOADIX PARK (ledger seq %d) counts %s" % (
             seq, json.dumps(park["counts"], sort_keys=True)))
-        nxt = " Stack stopped; counts %s; tagged %s." % (json.dumps(park["counts"], sort_keys=True), tag) if rc == 0 \
-            else " Stack stopped; counts %s; the tag %s could NOT be created (%s)." % (
-                json.dumps(park["counts"], sort_keys=True), tag, err[:120])
+        what = "Stack stopped" if park["stopped"] else "Nothing was stopped (%s)" % park["default"]
+        if park["stopped"] and park.get("default"):
+            what += " (%s)" % park["default"]
+        nxt = " %s; counts %s; tagged %s." % (what, json.dumps(park["counts"], sort_keys=True), tag) if rc == 0 \
+            else " %s; counts %s; the tag %s could NOT be created (%s)." % (
+                what, json.dumps(park["counts"], sort_keys=True), tag, err[:120])
     if countersigned:
         nxt += " This line countersigns the gate's own actions since the last code: %s." % ", ".join(
             countersigned["actions"])

@@ -1711,7 +1711,9 @@ def coverage_doc():
          "name=version` and `apt-get install name=version` of your Dockerfiles in its branch's package index; a pin "
          "the index no longer has stops the run (`preflight-pins` in REVIEW names the versions the index has). The "
          "branch comes from the stage's FROM tag (alpine:3.20, *-alpine3.20, debian:bookworm-slim); when the tag does "
-         "not say, add `# moadix-os: alpine v3.20` or `# moadix-os: debian bookworm` to the stage. Build with "
+         "not say (postgres:18-alpine, node:22-slim), the gate reads it from the image's own os-release if the FROM "
+         "is pinned by digest (0.9.8). A `# moadix-os: alpine v3.20` or `# moadix-os: debian bookworm` line in the "
+         "stage still overrides, and fails the preflight when it disagrees with the image. Build with "
          "`--no-cache` before you commit evidence, so a cached layer never hides a pin that is gone (MF-82). To find "
          "newer pins, run `python3 -I \"${CLAUDE_PLUGIN_ROOT}/gate/pins.py\" propose .`: it writes "
          "`.sdlc-proposals/pins.yaml` (OS packages, exact npm versions at least 14 days old, image digests) and "
@@ -1735,6 +1737,14 @@ def coverage_doc():
          "(`SEC-001 ...`), and make them carry out its verification method: when the product declares an API "
          "contract in product-surface.yaml, a SEC-ID whose tests call none of its routes is a blocking finding "
          "(task-tracker MF-73).",
+         "",
+         "**Small fixes (0.9.8).** /moadix:request-review takes the gate's current phase as its only argument; any "
+         "other argument is refused (MF-72). It starts the gate's validators, not the verifier agents: after a fix "
+         "commit, launch the gap critic again first (MF-35). In phase 6b, an env file check-env reads (`env.files`) "
+         "that dotenvx has fully encrypted is not a secret file to check-provisioning, and its keys count as present "
+         "(MF-34). Phase 7 may write `compose.yaml`, `compose.yml`, `docker-compose.yaml`, `knip.json` and "
+         "`tsconfig.*.json` (MF-37). An accepted-risk row of SEC-CONTROLS.csv needs a well-formed `asvs_id`, or `none` "
+         "(MF-29).",
          "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "

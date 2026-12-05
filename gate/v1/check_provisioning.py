@@ -25,6 +25,8 @@ WHAT IT CHECKS
      CI secret name -- not "ask Dave"), whether it is required, and an owner.
 
   4. Each required variable EXISTS in the environment.
+     0.9.8 (MF-34): or is a key of an env file check-env reads (env.files) that dotenvx has fully
+     encrypted: `dotenvx run` provides it, so it is never exported in the gate's shell.
 
      WITHOUT READING, PRINTING OR LOGGING ITS VALUE. Presence is tested with
      `name in os.environ`. Emptiness is tested with `len(...) == 0` and nothing
@@ -38,6 +40,8 @@ WHAT IT CHECKS
      keystores and service-account JSON are protected_always so an agent cannot
      create one -- but protection is not persistence: a file a human already
      committed stays committed. This asks git directly.
+     0.9.8 (MF-34): a file check-env reads (env.files) that dotenvx has fully encrypted is
+     not a secret file: it is the design check-env asks for.
 
 Exit 0 = pass, non-zero = fail.
 """
@@ -95,6 +99,30 @@ def parse_declared(text):
         out[cells[0]] = {"purpose": cells[1], "source": cells[2],
                          "required": cells[3].lower() in ("yes", "y", "true", "required"),
                          "owner": cells[4]}
+    return out
+
+
+def encrypted_env_files(root):
+    """0.9.8 (MF-34): {path: [keys]} of the env files check-env reads (product-tools.yaml env.files, default
+    .env.production) that are committed at HEAD and fully encrypted by dotenvx: every assignment `encrypted:`, a
+    DOTENV_PUBLIC_KEY* line, no DOTENV_PRIVATE_KEY*. Such a file is the design check-env asks for, so check-
+    provisioning does not count it as a secret file, and its keys are provided by `dotenvx run`. Key names only:
+    no value is kept."""
+    import check_env
+    import toolrun
+    try:
+        cfg = toolrun.product_tools(root)
+    except Exception:
+        return {}
+    out = {}
+    for rel in [str(f) for f in ((cfg.get("env") or {}).get("files") or [".env.production"])]:
+        text = check_env.show(root, rel)
+        if text is None:
+            continue
+        seen, public = check_env.scan(text)
+        del text
+        if public and seen and all(seen.values()) and not any(k.startswith("DOTENV_PRIVATE_KEY") for k in seen):
+            out[rel] = sorted(seen)
     return out
 
 
@@ -184,12 +212,17 @@ def main():
                     % (name, "secret-shaped" if hit else "non-placeholder", len(val),
                        ", matches %s" % hit if hit else ""))
 
+    sealed = encrypted_env_files(root)  # 0.9.8 (MF-34)
     for name, v in sorted(declared.items()):
         if not v["required"]:
             continue
         if name in wv:
             warns.append("%s is required and absent from the environment, WAIVED by %s."
                          % (name, wv[name].get("approver")))
+            continue
+        enc = next((f for f, ks in sorted(sealed.items()) if name in ks), None)
+        if name not in os.environ and enc:
+            notes.append("%s: present, encrypted in %s (dotenvx run provides it)" % (name, enc))
             continue
         if name not in os.environ:
             errs.append("required variable %s is not set in this environment. The gate checks "
@@ -202,6 +235,11 @@ def main():
             notes.append("%s: present" % name)
 
     tracked = tracked_secret_files(root)
+    if tracked:
+        for p in sorted(set(tracked) & set(sealed)):
+            notes.append("%s is committed fully encrypted by dotenvx (check-env's env.files), so it is not counted "
+                         "as a secret file" % p)
+        tracked = [p for p in tracked if p not in sealed]
     if tracked is None:
         errs.append("git cannot be consulted, so whether a real secret file is committed is "
                     "UNKNOWN. This check exists to answer exactly that; unknown is not a pass.")

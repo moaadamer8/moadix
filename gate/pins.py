@@ -8,7 +8,9 @@ HEAD and looks each one up in its branch's package index. A pin the index no lon
 anything builds: the result names the package, the pinned version and the versions the index has now. The index
 comes only from the hosts the build proxy allows (confined.OS_PACKAGE_HOSTS), over https, cached for a few hours.
 The branch is read from the stage's FROM (alpine:3.20, node:22-alpine3.20, debian:bookworm-slim, ...) or, when
-the tag does not say, from a `# moadix-os: alpine v3.20` / `# moadix-os: debian bookworm` line in the stage. A pin
+the tag does not say, from the image itself when the FROM is pinned by digest (its /etc/os-release, read without
+running it; 0.9.8, GF-2), or from a `# moadix-os: alpine v3.20` / `# moadix-os: debian bookworm` line in the stage,
+which overrides and must agree with the image. A pin
 whose branch cannot be told, or an index that cannot be fetched, is noted and does not stop the run (the build
 itself is the final check). The same run checks the helper's proposal below: a pin it names must be at its current
 or its proposed version at HEAD.
@@ -83,8 +85,99 @@ def _os_of_ref(ref):
     return None
 
 
+def parse_os_release(text):
+    """(dist, branch) from an os-release file (or /etc/alpine-release's bare version), else None."""
+    kv = {}
+    for ln in (text or "").splitlines():
+        m = re.match(r'^\s*([A-Z_]+)\s*=\s*"?([^"\n]*)"?\s*$', ln)
+        if m:
+            kv[m.group(1)] = m.group(2).strip()
+    if not kv:
+        m = re.match(r"^\s*(\d+)\.(\d+)", text or "")  # /etc/alpine-release
+        return ("alpine", "v%s.%s" % (m.group(1), m.group(2))) if m else None
+    ids = {kv.get("ID", "").lower()} | set(kv.get("ID_LIKE", "").lower().split())
+    if kv.get("ID", "").lower() == "alpine":
+        m = re.match(r"^(\d+)\.(\d+)", kv.get("VERSION_ID", ""))
+        return ("alpine", "v%s.%s" % (m.group(1), m.group(2))) if m else None
+    if "debian" in ids and kv.get("VERSION_CODENAME", "") in DEBIAN and kv.get("ID", "").lower() == "debian":
+        return "debian", kv["VERSION_CODENAME"]
+    return None
+
+
+IMAGE_OS: dict = {}  # digest -> (dist, branch) or None, for this process
+
+
+def image_os(ref):
+    """0.9.7+ (GF-2, 0.9.8): (dist, branch) read from a FROM pinned by digest, from the image's own /etc/os-release
+    (else /usr/lib/os-release, else /etc/alpine-release), without running it: `docker create` (the engine pulls it;
+    the build needs it anyway), `docker cp` of the file, `docker rm`. A pinned digest never changes, so the answer is
+    cached on disk by digest with no expiry. None when it cannot be read (no engine, no such file). A fixture gate
+    reads $MOADIX_FIXTURE_OSRELEASE/<digest hex> and never uses the engine."""
+    m = re.search(r"@sha256:([0-9a-f]{64})$", ref or "")
+    if not m:
+        return None
+    dg = m.group(1)
+    if dg in IMAGE_OS:
+        return IMAGE_OS[dg]
+    if _fixture():
+        d = os.environ.get("MOADIX_FIXTURE_OSRELEASE")
+        p = os.path.join(d, dg) if d else None
+        IMAGE_OS[dg] = None
+        if p and os.path.exists(p):
+            with open(p) as f:
+                IMAGE_OS[dg] = parse_os_release(f.read())
+        return IMAGE_OS[dg]
+    cf = os.path.join(_cache_dir(), "os-" + dg + ".json")
+    try:
+        with open(cf) as f:
+            got = json.load(f).get("os")
+        IMAGE_OS[dg] = tuple(got) if got else None
+        return IMAGE_OS[dg]
+    except (OSError, ValueError):
+        pass
+    got = _read_os_release(ref)
+    IMAGE_OS[dg] = got
+    if got:
+        with open(cf + ".tmp", "w") as f:
+            json.dump({"ref": ref, "os": list(got)}, f)
+        os.replace(cf + ".tmp", cf)
+    return got
+
+
+def _read_os_release(ref):
+    d = confined.engine()
+    if not d:
+        return None
+    lab = ["--label", "moadix.owner=gate", "--label", "moadix.pid=%d" % os.getpid(),
+           "--label", "moadix.started=%d" % int(time.time())]
+    try:
+        p = subprocess.run([d, "create", "--network", "none"] + lab + [ref, "true"], capture_output=True, text=True,
+                           timeout=600)
+        cid = p.stdout.strip().splitlines()[-1] if p.returncode == 0 and p.stdout.strip() else None
+        if not cid:
+            return None
+        try:
+            for path in ("/etc/os-release", "/usr/lib/os-release", "/etc/alpine-release"):
+                c = subprocess.run([d, "cp", "-L", "%s:%s" % (cid, path), "-"], capture_output=True, timeout=60)
+                if c.returncode != 0:
+                    continue
+                with tarfile.open(fileobj=io.BytesIO(c.stdout)) as tf:
+                    mem = next((x for x in tf.getmembers() if x.isfile()), None)
+                    text = tf.extractfile(mem).read(65536).decode("utf-8", "replace") if mem else ""
+                got = parse_os_release(text)
+                if got:
+                    return got
+        finally:
+            subprocess.run([d, "rm", "-f", cid], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError, tarfile.TarError):
+        return None
+    return None
+
+
 def stages(text):
-    """[(first line, last line, base ref, (dist, branch) or None)] of a Dockerfile."""
+    """[(first line, last line, base ref, (dist, branch) or None, mismatch or None)] of a Dockerfile. 0.9.8 (GF-2):
+    when the tag does not name the branch and the FROM is pinned by digest, the branch is read from the image's own
+    os-release; a `# moadix-os:` line still overrides it, and one that disagrees with the image is the mismatch."""
     ins = confined.dockerfile_instructions(text)
     froms = [(ln, rest) for ln, kw, rest in ins if kw == "FROM"]
     lines = text.splitlines()
@@ -95,14 +188,21 @@ def stages(text):
         end = froms[i + 1][0] - 1 if i + 1 < len(froms) else len(lines)
         body = "\n".join(lines[ln - 1:end])
         d = OS_DIRECTIVE.search(body)
+        inherited = alias.get(ref.lower())
+        tagged = inherited or _os_of_ref(ref)
+        seen = None if tagged else image_os(ref)
+        mismatch = None
         if d:
             dist, br = d.group(1).lower(), d.group(2)
             osb = (dist, br if dist == "debian" or br.startswith("v") else "v" + br)
+            if seen and tuple(seen) != osb:
+                mismatch = "its `# moadix-os: %s %s` line says %s %s, but the pinned image's os-release says %s %s" % (
+                    d.group(1), d.group(2), osb[0], osb[1], seen[0], seen[1])
         else:
-            osb = alias.get(ref.lower()) or _os_of_ref(ref)
+            osb = tagged or seen
         if name:
             alias[name.lower()] = osb
-        out.append((ln, end, ref, osb))
+        out.append((ln, end, ref, osb, mismatch))
     return out
 
 
@@ -115,10 +215,12 @@ def os_pins(root, rev="HEAD"):
         confined.os_package_problems(text, None, pins)
         st = stages(text)
         for line, fam, name, ver in pins:
-            osb = next((s[3] for s in st if s[0] <= line <= s[1]), None)
+            s = next((s for s in st if s[0] <= line <= s[1]), None)
+            osb, mismatch = (s[3], s[4]) if s else (None, None)
             if osb and osb[0] != ("alpine" if fam == "apk" else "debian"):
                 osb = None  # an apk pin in a Debian stage (or the reverse): the branch is not known
-            out.append({"file": f, "line": line, "family": fam, "name": name, "version": ver, "os": osb})
+            out.append({"file": f, "line": line, "family": fam, "name": name, "version": ver, "os": osb,
+                        "mismatch": mismatch, "from": s[2] if s else None})
     return out
 
 
@@ -245,9 +347,14 @@ def preflight(root):
     for p in os_pins(root):
         where = "%s:%d %s %s=%s" % (p["file"], p["line"], "apk add" if p["family"] == "apk" else "apt-get install",
                                     p["name"], p["version"])
+        if p.get("mismatch"):  # 0.9.8 (GF-2): a hand-kept marker that disagrees with the image is a problem
+            problems.append("%s: the stage's FROM %s: %s; remove the line or correct it" % (where, p["from"],
+                                                                                        p["mismatch"]))
         if not p["os"]:
-            notes.append("%s: the stage's OS branch cannot be told from its FROM; add `# moadix-os: alpine v3.20` "
-                         "or `# moadix-os: debian bookworm` to the stage for the preflight to check it" % where)
+            notes.append("%s: the stage's OS branch cannot be told: its FROM tag does not name it, and %s; pin the "
+                         "FROM by digest, or add `# moadix-os: alpine v3.20` or `# moadix-os: debian bookworm` to the "
+                         "stage" % (where, "the pinned image's os-release could not be read" if "@sha256:" in
+                                    str(p.get("from") or "") else "the FROM is not pinned by digest"))
             continue
         key = tuple(p["os"])
         if key not in cache:
@@ -382,7 +489,7 @@ def propose(root, today=None):
     entries, notes, cache = [], [], {}
     for p in os_pins(root):
         if not p["os"]:
-            notes.append("%s:%d %s: the stage's OS branch cannot be told (add a moadix-os line)" % (
+            notes.append("%s:%d %s: the stage's OS branch cannot be told (pin the FROM by digest, or add a moadix-os line)" % (
                 p["file"], p["line"], p["name"]))
             continue
         key = tuple(p["os"])

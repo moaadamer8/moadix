@@ -292,6 +292,9 @@ def decide(hook_input):
         why = check_bash(ti.get("command") or "", cwd, cache)
         return deny(why) if why else None
     if autoval.is_request_review(tool, ti):
+        why = autoval.phase_arg_refusal(cwd, tool, ti)  # 0.9.8 (task-tracker MF-72, MF-35)
+        if why:
+            return deny(why)
         why = autoval.preflight_refusal(cwd)  # 0.9.5 (task-tracker SI-4, MF-41)
         if why:
             return deny(why)

@@ -106,11 +106,17 @@ def phase5_sec_ids(path):
         return None
     with open(path, "r", encoding="utf-8") as fh:
         text = fh.read()
-    out, cur = [], None
+    out, cur, level = [], None, 0
     for line in text.splitlines():
-        m = re.match(r"^#{2,4}\s+(SEC-\d{3})\b", line.strip())
+        m = re.match(r"^(#{2,4})\s+(SEC-\d{3})\b", line.strip())
         if m:
-            cur = m.group(1)
+            cur, level = m.group(2), len(m.group(1))
+            continue
+        # 0.9.8 (MF-31): any other heading of the same or a higher level ends the SEC-ID's section (a CON-n after
+        # the last SEC-ID used to lend it its owner phase)
+        h = re.match(r"^(#{1,6})\s", line.strip())
+        if h and cur and len(h.group(1)) <= level:
+            cur = None
             continue
         if cur:
             m2 = re.match(r"^\s*[-*]\s*\*\*Owner phase:?\*\*\s*(\S+)", line, re.I)

@@ -8,6 +8,7 @@ Phase 4: <scope>/4/SEC-CONTROLS.csv with columns sec_id, th_id, asvs_id, verific
   - every SEC-ID the scope's threat model defines has a row; every TH- threat has a row (a
     control, or `accepted-risk` in sec_id with the record named in verification);
   - IDs well formed and defined; ASVS IDs shaped as ASVS 5.0.0 requirement IDs, chapters V1-V17
+    on every row (0.9.8, MF-29: an accepted-risk row too, or `none` when it maps to no requirement)
     (shape only: the ASVS text is CC BY-SA and is not vendored, so existence is not checked);
   - a verification method in words; no duplicate row.
 Phase 9: <scope>/9/SEC-VERIFICATION.csv with columns sec_id, method, evidence, result.
@@ -69,6 +70,10 @@ def phase4(root, base, errs, notes):
         if sid.lower() == "accepted-risk":
             if len(re.findall(r"[A-Za-z]{2,}", ver)) < 3:
                 errs.append("%s: an accepted-risk row names its acceptance record in verification" % where)
+            # 0.9.8 (MF-29): a residual risk's ASVS ID is checked too; `none` says it maps to no requirement
+            if aid.lower() != "none" and not ASVS.match(aid):
+                errs.append("%s: asvs_id %r of an accepted-risk row is not an ASVS 5.0.0 requirement ID (V1-V17, "
+                            "e.g. V8.2.1), or `none` when the residual risk maps to no requirement" % (where, aid))
             continue
         if not SEC.match(sid):
             errs.append("%s: sec_id %r is not SEC-n (or accepted-risk)" % (where, sid))
