@@ -183,12 +183,19 @@ def test_pre():
            rc == 0 and "1 suites, 1 passed" in last(out), out)
     rc, out = run(["--skip", "e"], root, plan, dict(ok, MOADIX_RUN_ALL_DOCKER=stub_docker(1, 0)))
     record(G, "--skip engine-like suites removes the Docker precondition", rc == 0, out)
-    rc, out = run(["--terminal", "--only", "corpus"])
+    # 0.9.9 (the operator's run on 0.9.9): this case ran the repository's real corpus suite, which takes longer than
+    # run()'s 120 s on the operator's Mac (TimeoutExpired). The probe is the real one (no PROBE override); the suite
+    # it would start is a stub, so outside the sandbox the run ends in seconds and passes
+    croot = fake_root({"corpus": (1, 0)})
+    rc, out = run(["--terminal", "--only", "corpus"], croot, plan_of("corpus|terminal|tests/corpus/run.py"))
     in_sandbox = subprocess.run(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
                                 capture_output=True).returncode != 0
     if in_sandbox:
         record(G, "the real probe: in this sandbox, --terminal stops at once", rc == 2 and
                "Claude Code's sandbox" in out, out)
+    else:
+        record(G, "the real probe: outside the sandbox, --terminal runs the (stub) Terminal-only suite",
+               rc == 0 and "1 suites, 1 passed" in last(out), out)
 
 
 # ------------------------------------------------------------------ docs
