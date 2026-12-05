@@ -81,6 +81,7 @@ Open Claude Code in a product's git repo and type these **as the whole message**
 | `PROCEED-PAST <phase> <reason> <code>` | Moves past a phase whose validators definitely failed on the current commit; the findings it passes are recorded. |
 | `COLLAPSE <phase> <code>` | Collapses the current phase when the size profile (S: phases 1, 6b, 10c) or the platform ruling declares it not applicable (see /moadix:coverage) allows it, recording the reason and the checks that will not run. |
 | `FEATURE <feature-id> <code>` | Starts a feature cycle on a released (or onboarded) product. |
+| `HOTFIX <hotfix-id> <code>` | Starts a hotfix on a released (or onboarded) product: phase HF (incident brief, failing test, fix, tests, security delta, regression; one APPROVE HF), then its release (11) and follow-up (12). |
 | `ADOPT <code>` | Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing instructions). |
 | `DECIDE <code>, then one line per item: D-<n> <option>` | Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules of the operator's own command, and reopens a closed phase that is not a mandatory gate. |
 | `PARK <code>` | Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo. |
@@ -125,6 +126,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel098/run.py       # 0.9.8: small gate defects: ASVS on accepted-risk rows, check_lld SEC-ID scope, dotenvx files in 6b, phase 7 paths, request-review's argument, Schemathesis memory, PARK without setup, the OS branch from the pinned image (MF-29, 31, 34, 35, 37, 61, 72; GF-1, GF-2)
 /usr/bin/python3 tests/rel099/run.py       # 0.9.9: tests on the shipped images and the gate's test runner: tests.runner and tests.services build:, the images named and WARNed, /moadix:run-tests (MF-69, MF-45, MF-38, MF-39, MF-40)
 /usr/bin/python3 tests/rel0910/run.py      # 0.9.10: fix before escalating and AUTO-REOPEN (row 18): fix attempts on inbox items, the agent's reopen request and its rules, R6's budget, phase 4's threat-model comparison (Amendment 5 3.1, 3.2, 3.2.1; R6, R7)
+/usr/bin/python3 tests/rel0911/run.py      # 0.9.11: the XS size class and the hotfix lane (row 10, release 1 of 4): XS claims checked on the diff and RECLASSIFY, HOTFIX <id> <code> with phases HF, 11 and 12 and check-hotfix (Amendment 4 sections 1, 2)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

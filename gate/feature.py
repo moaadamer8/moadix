@@ -189,8 +189,8 @@ def check_phase(root, fid, label):
                         "new %s IDs must be new" % (", ".join(clash), kind))
     goals = _ids(prod, "BG") | _ids(ftext["0"], "BG")
     if "0" in upto and fdocs["0"] and \
-            not re.search(r"^\s*[-*]\s*\*\*Size:?\*\*:?\s*[SML]\b", ftext["0"], re.M | re.I):
-        errs.append("%s: no '- **Size:** S|M|L' (the feature's size decides what its cycle may collapse)" % fdocs["0"])
+            not re.search(r"^\s*[-*]\s*\*\*Size:?\*\*:?\s*(?:XS|[SML])\b", ftext["0"], re.M | re.I):
+        errs.append("%s: no '- **Size:** XS|S|M|L' (the feature's size decides what its cycle may collapse)" % fdocs["0"])
     fstories = {}
     if "2" in upto and fdocs["2"]:
         fstories.update(hl.blocks(ftext["2"], "US"))

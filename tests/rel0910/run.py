@@ -544,7 +544,8 @@ def test_docs():
     G = "docs"
     rd = lambda rel: open(os.path.join(REPO, rel), encoding="utf-8").read()  # noqa: E731
     pj = json.loads(rd(".claude-plugin/plugin.json"))
-    record(G, "plugin.json is 0.9.10", pj["version"] == "0.9.10", pj["version"])
+    record(G, "plugin.json is 0.9.10 or later", tuple(int(x) for x in pj["version"].split(".")) >= (0, 9, 10),
+           pj["version"])
     rep = rd("docs/release-0.9.10-report.md") if os.path.exists(os.path.join(REPO, "docs/release-0.9.10-report.md")) \
         else ""
     record(G, "the report names row 18, 3.1, 3.2, 3.2.1, R6 and R7", all(

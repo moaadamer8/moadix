@@ -605,10 +605,10 @@ def phases_of(doc):
     return sorted(ph, key=lambda p: int(p.get("id", 0)))
 
 
-SIZE_RE = re.compile(r"^\s*[-*]\s*\*\*Size:?\*\*:?\s*([SML])\b", re.M | re.I)
+SIZE_RE = re.compile(r"^\s*[-*]\s*\*\*Size:?\*\*:?\s*(XS|[SML])\b", re.M | re.I)  # 0.9.11: XS (feature cycles)
 
 
-def collapsed_phases(root_dir, brd_path=None):
+def collapsed_phases(root_dir, brd_path=None, size_override=None):
     """(state, value) -- which phases the declared size profile collapses.
 
     state 'ok'      -> value is {label: {"size", "reason", "checks_not_run"}}
@@ -643,6 +643,11 @@ def collapsed_phases(root_dir, brd_path=None):
     if not m:
         return "unknown", "the BRD declares no `- **Size:** S|M|L` field"
     size = m.group(1).upper()
+    if size == "XS" and brd_path is None:
+        return "unknown", ("the product's BRD declares size XS, which is a feature-cycle size only (Amendment 4 "
+                           "section 2); a product is S, M or L")
+    if size_override:  # 0.9.11: a feature the gate reclassified (a broken XS claim) uses the size it was given
+        size = str(size_override).upper()
     sizes = (profiles or {}).get("sizes") or {}
     if size not in sizes:
         return "unknown", ("profiles.yaml describes no `sizes:` entry for size %s, "

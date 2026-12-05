@@ -69,13 +69,21 @@ def trusted(name):
     return None
 
 
+def scope_of(st):
+    """product, feature or hotfix (0.9.11): the validator scope of the active cycle."""
+    from gate import pathmap
+    f = st.get("feature")
+    return "hotfix" if pathmap.is_hotfix(f) else "feature" if f else "product"
+
+
 def validators_for(label, scope="product"):
     """Validators registered for the phase label in this scope (increment 6). A component's
     `scope` is product (the default: it reads the product's own sdlc/ documents), feature
     (it checks a feature's additions) or both (it judges code, tools or verifier evidence,
     which a feature cycle needs exactly as the product did)."""
     reg = hlib.load_yaml(os.path.join(GATE_DIR, "config", "registry.yaml")) or {}
-    want = ("feature", "both") if scope == "feature" else ("product", "both")
+    # 0.9.11: a hotfix runs only the validators registered for it (scope hotfix)
+    want = ("hotfix",) if scope == "hotfix" else ("feature", "both") if scope == "feature" else ("product", "both")
     return [c for c in (reg.get("components") or [])
             if str(c.get("kind")) == "validator" and str(c.get("phase")) == str(label)
             and str(c.get("scope") or "product") in want]
@@ -222,7 +230,7 @@ def main():
         sys.stderr.write("usage: validate.py <product-root> <phase-label>\n")
         return 2
     root, label = os.path.realpath(sys.argv[1]), sys.argv[2]
-    if not re.match(r"^(?:\d{1,2}[a-z]?|B)$", label):
+    if not re.match(r"^(?:\d{1,2}[a-z]?|B|HF)$", label):  # 0.9.11: HF, a hotfix's first phase
         return 2
     os.makedirs(validation.cache_dir(root), exist_ok=True)
     lf = validation.lock_file(root, label)
@@ -255,7 +263,7 @@ def main():
             allowed = []  # 0.8.0 (task-tracker MF-59): allowlisted test-fixture findings, shown in REVIEW
             unfixed, unfixed_only = [], []  # 0.8.2
             rows = {}  # 0.8.1: validator id -> (component, full output), for the end-of-run verifier re-check
-            comps = validators_for(label, "feature" if st.get("feature") else "product")
+            comps = validators_for(label, scope_of(st))
             pre = pin_preflight(root, comps)  # 0.9.4 (MF-81): a stale pin stops the run before anything builds
             if pre:
                 results.append(pre)

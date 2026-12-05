@@ -273,6 +273,69 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.10 to 0.9.11
+
+0.9.11 is the first of row 10's four releases in `docs/ROUND-0.9-PLAN.md`: Amendment 4 sections 1 and 2 (the split was ruled on 2026-12-05; report: `docs/release-0.9.11-report.md`).
+
+- **XS (feature cycles only).** A feature's BRD additions may declare `- **Size:** XS`. Phases 1, 3, 4, 5, 6, 6b, 10c and 11b then collapse with the reason "XS: no change in this area (verified by diff)".
+  - The gate checks the claim on the feature's real diff: at most 5 files, and no schema, API, auth, payment or tenancy module, new dependency or new screen.
+  - A broken claim is a gate action, `RECLASSIFY <phase>`, countersigned by your next code. The feature becomes S, and the first phase XS skipped that S runs is reopened.
+- **The hotfix lane.** You start one with `HOTFIX <hotfix-id> <code>` on a released (or onboarded) product, while no feature or other hotfix is active.
+  - It runs phase HF (HF1 to HF6), then 11 (HF7) and 12 (HF8). Its documents are in `sdlc/hotfixes/<id>/`.
+  - check-hotfix checks the brief, the failing test (fails on the start commit, passes at HEAD) and the limits (10 files, 300 lines, no new dependency, no schema or API change). An auth, payment or tenancy file needs `WAIVE HOTFIX-<id>`.
+  - The tests, gitleaks, semgrep and osv-scanner run on the whole tree, and phase 7's reviewers review the files.
+  - You approve once with `APPROVE HF <code>`. The follow-up is due within 7 days of the release, and STATUS shows it overdue after that.
+
+It adds:
+
+- `gate/xs.py`, `gate/hotfix.py` and `gate/v1/check_hotfix.py`;
+- `commands/hotfix.md` and `templates/hotfix/`;
+- `tests/rel0911`.
+
+It changes:
+
+- `gate/pathmap.py`, `gate/state.py` (the replay knows HOTFIX and RECLASSIFY), `gate/opcmd.py`, `gate/auto.py`, `gate/contract.py`, `gate/validate.py`, `gate/verify.py` and `gate/feature.py`;
+- `gate/v1/hlib.py`, `check_size_profile.py`, `check_exec.py`, `check_scanners.py` and `readonly.py`;
+- `gate/config/profiles.yaml` and `registry.yaml`;
+- `templates/feature/00-brd.md` and `commands/feature.md`, and it regenerates `commands/coverage.md`;
+- `tests/gate2` (its registry count) and `tests/rel0910` (its version check).
+
+Nothing changes in the checker program, the Keychain, the managed policy or the overlay.
+
+**Installing 0.9.10 and 0.9.11 together.** `release-0.9.11` is built on `release-0.9.10`, so merging it brings both. Read the 0.9.10 section below for what 0.9.10 changes, then run the steps here once, with `release-0.9.11` and the two tags in step 6.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.11 && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.11"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.11
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.11**.
+
+**6. Tag.** When 0.9.10 is installed in the same step, tag it first, on its own commit:
+
+```
+cd ~/moadix && git tag -a v0.9.10 -m "MOADIX 0.9.10" release-0.9.10 && git push origin v0.9.10
+git tag -a v0.9.11 -m "MOADIX 0.9.11" && git push origin v0.9.11
+```
+
+**In a product.** Nothing changes until a feature declares XS or you type HOTFIX. A feature already running at S, M or L is unaffected.
+
 ## Updating from 0.9.9 to 0.9.10
 
 0.9.10 builds row 18 of `docs/ROUND-0.9-PLAN.md`: Amendment 5 sections 3.1, 3.2 and 3.2.1, rulings R6 and R7 (decided 2026-11-28; build order ruled 2026-12-05; report: `docs/release-0.9.10-report.md`).

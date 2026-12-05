@@ -285,6 +285,17 @@ def scheduled(root, st, label=None):
     base = base_commit(st, label)
     changed = changed_files(root, base, hd)
     out = {}
+    if pathmap.is_hotfix(st.get("feature")):
+        # 0.9.11 (Amendment 4 section 1): a hotfix has no coverage contract and no gap critic; phase 7's reviewers
+        # (the code reviewer, and the TypeScript reviewer when TS/JS changed) review its files in phase HF
+        if str(label) != pathmap.HOTFIX:
+            return {}
+        for name, r in roles().items():
+            if r.get("lane"):
+                req = in_scope(r, changed)
+                if req or str(r.get("when") or "always") == "always":
+                    out[name] = (dict(r, phase=pathmap.HOTFIX), base, hd, req)
+        return out
     for name, r in roles().items():
         if r.get("critic"):
             from . import contract
@@ -357,6 +368,8 @@ def triage_of(root, st):
 
 def phase_has_verifiers(label):
     from . import contract
+    if str(label) == pathmap.HOTFIX:  # 0.9.11
+        return True
     return any(str(r.get("phase")) == str(label) or (str(r.get("phase")) == "*" and contract.gated(label))
                for r in roles().values())
 

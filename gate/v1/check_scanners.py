@@ -482,7 +482,8 @@ def check_unfixed(root, unfixed, notes):
         return []
     accepted, seq = approved_unfixed(root)
     from gate import validation  # noqa: E402 (on the path: approved_unfixed put it there)
-    base = "sdlc/features/%s" % os.environ["MOADIX_FEATURE"] if os.environ.get("MOADIX_FEATURE") else "sdlc"
+    import readonly  # noqa: E402 (0.9.11: the scope's folder, a hotfix's included)
+    base = readonly.doc_dir()
     rel = "%s/%s" % (base, REPORT_NAME)
     try:
         with open(os.path.join(root, rel), encoding="utf-8", errors="replace") as f:
@@ -772,10 +773,13 @@ def main():
     ap = argparse.ArgumentParser(prog="check-scanners", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--tool", required=True, choices=sorted(RUNNERS))
+    # 0.9.11: a hotfix's phase HF runs the same scanners on the whole tree (its security delta, HF5); the evidence is
+    # recorded under that phase. The vulnerability-database limits and the unfixed-finding rules stay phase 9's.
+    ap.add_argument("--phase", default=PHASE, choices=(PHASE, "HF"))
     args = ap.parse_args()
     root = hlib.project_root()
     notes, errs, unknown, findings = [], [], [], []
-    title = "check-scanners --tool %s (phase 9, gate-run)" % args.tool
+    title = "check-scanners --tool %s (phase %s, gate-run)" % (args.tool, args.phase)
     out = toolrun.mkdtemp("moadix-scan-")
     try:
         try:
@@ -786,7 +790,7 @@ def main():
                 extra = {"confined": info["confined"]}
                 if DB_DATES.get(args.tool):  # 0.9.4: the database the findings come from
                     extra["vulnerability_db"] = DB_DATES[args.tool]
-                rel, digest = toolrun.record(root, PHASE, args.tool, info["version"], name, data,
+                rel, digest = toolrun.record(root, args.phase, args.tool, info["version"], name, data,
                                              "check-scanners --tool %s" % args.tool, extra)
                 notes.append("evidence %s (sha256 %s, %s %s%s)" % (rel, digest[:12], args.tool, info["version"],
                                                                   "" if info["confined"] else ", unconfined fixture run"))

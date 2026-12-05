@@ -38,6 +38,8 @@ def export(root, dest):
 def doc_dir():
     """The scope's document folder: sdlc/, or sdlc/features/<id>/ in a feature cycle (MOADIX_FEATURE)."""
     f = os.environ.get("MOADIX_FEATURE") or ""
+    if f.startswith("HF-"):  # 0.9.11: a hotfix's scope (gate/pathmap.py HOTFIX_PREFIX)
+        return "sdlc/hotfixes/%s" % f[3:]
     return "sdlc/features/%s" % f if f else "sdlc"
 
 

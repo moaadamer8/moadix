@@ -179,6 +179,38 @@ sizes:
           CON-NNN set is empty and 10c would verify the absence of a thing the
           threat model never claimed.
         checks_not_run: [check-concurrency]
+  XS:
+    # 0.9.11 (Amendment 4 section 2): feature cycles only (a product's BRD is S, M or L). The claims are checked
+    # against the feature's real diff (gate/xs.py); a broken claim reclassifies the feature to S, and the gate
+    # reopens the first phase XS collapsed that S does not (RECLASSIFY, countersigned by the next code).
+    description: >-
+      A feature of at most 5 files, with no schema change, no API change, no auth, payment or tenancy module,
+      no new dependency and no new screen. Phases 0, 2, 7, 8, 9, 10b, 11 and 12 always run.
+    collapse:
+      - phase: "1"
+        reason: "XS: no change in this area (verified by diff)"
+        checks_not_run: [check-feature-1, check-contract-1, check-verifiers-1, check-merged-1]
+      - phase: "3"
+        reason: "XS: no change in this area (verified by diff)"
+        checks_not_run: [check-feature-3, check-contract-3, check-verifiers-3, check-merged-3, check-exec-likec4-3, check-exec-dependency-cruiser-3]
+      - phase: "4"
+        reason: "XS: no change in this area (verified by diff)"
+        checks_not_run: [check-feature-4, check-contract-4, check-verifiers-4, check-sec-controls-4, check-merged-4, check-exec-pytm-4]
+      - phase: "5"
+        reason: "XS: no change in this area (verified by diff)"
+        checks_not_run: [check-feature-5, check-contract-5, check-verifiers-5, check-api-tools-5, check-merged-5, check-contracts]
+      - phase: "6"
+        reason: "XS: no change in this area (verified by diff)"
+        checks_not_run: [check-feature-6, check-contract-6, check-verifiers-6, check-ux-files-6, check-exec-axe-6]
+      - phase: "6b"
+        reason: "XS: no change in this area (verified by diff)"
+        checks_not_run: [check-env, check-feature-6b, check-contract-6b, check-verifiers-6b, check-merged-6b]
+      - phase: "10c"
+        reason: "XS: no change in this area (verified by diff)"
+        checks_not_run: [check-load, check-feature-10c, check-contract-10c, check-verifiers-10c, check-lane-10c]
+      - phase: "11b"
+        reason: "XS: no change in this area (verified by diff)"
+        checks_not_run: [check-feature-11b, check-contract-11b, check-verifiers-11b]
   M:
     description: >-
       The default. No collapse: 6.1 says M and L may not collapse phases, and an

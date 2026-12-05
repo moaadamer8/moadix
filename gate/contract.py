@@ -109,6 +109,9 @@ def all_topic_ids():
 
 def doc_dir(st):
     """The repo-relative folder of the scope's documents."""
+    from gate import pathmap
+    if st and st.get("feature") and pathmap.is_hotfix(st["feature"]):  # 0.9.11: a hotfix's documents
+        return "%s/%s" % (pathmap.HOTFIXES_DIR, pathmap.hotfix_id(st["feature"]))
     if st and st.get("feature"):
         return "sdlc/features/%s" % st["feature"]
     return "sdlc"
@@ -138,7 +141,7 @@ def _strip_comments(text):
     return re.sub(r"<!--.*?-->", "", text or "", flags=re.S)
 
 
-SIZE_RE = re.compile(r"^\s*[-*]\s*\*\*Size:?\*\*:?\s*([SML])\b", re.M | re.I)
+SIZE_RE = re.compile(r"^\s*[-*]\s*\*\*Size:?\*\*:?\s*(XS|[SML])\b", re.M | re.I)  # 0.9.11: XS (feature cycles)
 RULING_RE = re.compile(r"^\s*[-*]\s*\*\*Target Platform Ruling:?\*\*:?\s*(.+?)\s*$", re.M | re.I)
 
 
@@ -164,10 +167,19 @@ def size_and_ruling(root, st):
         if size is None:
             m = SIZE_RE.search(t)
             size = m.group(1).upper() if m else None
+            if size == "XS" and not (st and st.get("feature")):
+                size = None  # 0.9.11: XS is a feature-cycle size only (Amendment 4 section 2)
         if ruling is None:
             m = RULING_RE.search(t)
             ruling = _canon_ruling(m.group(1).strip()) if m else None
+    if st and st.get("feature") and (st.get("_size_override") or {}).get(st["feature"]):
+        size = st["_size_override"][st["feature"]]  # 0.9.11: reclassified by the gate (a broken XS claim)
     return size, ruling
+
+
+def bar_size(size):
+    """0.9.11: the coverage bars of XS are S's (Amendment 4 section 2 adds XS only as a collapse class)."""
+    return "S" if size == "XS" else size
 
 
 def overrides(root):
@@ -211,7 +223,7 @@ def defaults(label, size, ruling, ov=None, feature=False):
     if not size:
         return out
     ids = {t for t, _ in topics(label, feature)}
-    for e in ((catalogue().get("sizes") or {}).get(size) or {}).get("na") or []:
+    for e in ((catalogue().get("sizes") or {}).get(bar_size(size)) or {}).get("na") or []:
         if not _condition_holds(e.get("when"), ruling):
             continue
         targets = [str(e["topic"])] if e.get("topic") else (
@@ -227,13 +239,13 @@ def bars(size, ov=None):
     ov = ov or {"turn_on": set(), "na": {}}
     if not size:
         return {}
-    return {str(e["topic"]): str(e["bar"]) for e in ((catalogue().get("sizes") or {}).get(size) or {}).get("bars") or []
+    return {str(e["topic"]): str(e["bar"]) for e in ((catalogue().get("sizes") or {}).get(bar_size(size)) or {}).get("bars") or []
             if e.get("topic") and e.get("bar") and str(e["topic"]) not in ov["turn_on"]}
 
 
 def turned_on(size, ov=None):
     ov = ov or {"turn_on": set(), "na": {}}
-    return list(((catalogue().get("turned_on") or {}).get(size) or [])) if size else []
+    return list(((catalogue().get("turned_on") or {}).get(bar_size(size)) or [])) if size else []
 
 
 # ------------------------------------------------------------------ markdown
@@ -548,6 +560,9 @@ def write_skeleton(root, st):
     to sdlc/<label>/COVERAGE.md; .sdlc/ stays gate-written."""
     label = (st or {}).get("current_phase")
     if not label or label == "done" or not gated(label) or not topics(label):
+        return None
+    from gate import pathmap
+    if pathmap.is_hotfix((st or {}).get("feature")):  # 0.9.11: a hotfix has no coverage contract
         return None
     p = skeleton_path(root, st, label)
     text = skeleton(root, st, label)
@@ -1616,6 +1631,15 @@ def coverage_doc():
          "out (%s) collapses the same way at any size." % (
              ", ".join(size_collapses("S")) or "none", opcmd_usage("COLLAPSE"),
              "; ".join("%s under %s" % (lab, " and ".join(rs)) for lab, rs in ruling_retired().items()) or "none"),
+         "",
+         "**XS (feature cycles only).** A feature may declare `- **Size:** XS` in its BRD additions: phases %s "
+         "collapse the same way, and its coverage bars are size S's. XS is a claim the gate checks on the feature's "
+         "real diff whenever your turn ends and in REVIEW: at most 5 files outside the documents; no migration, SQL "
+         "or schema file; no API contract; no auth, payment or tenancy module; no new dependency; no new page or "
+         "screen. A broken claim makes the feature S for good: the gate records `RECLASSIFY` (countersigned by the "
+         "next operator code) and reopens the first phase XS skipped that S runs, so it is done. A small fix to a "
+         "released product's promised behaviour is a hotfix instead (`/moadix:hotfix`)." % (
+             ", ".join(size_collapses("XS")) or "none"),
          "",
          "**Docker runs outside the sandbox only as the whole command.** The policy lets a command that starts with "
          "`docker` reach the Docker engine only when it is the entire command: no `cd`, `&&`, `;`, pipe, environment "

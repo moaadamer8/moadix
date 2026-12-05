@@ -157,8 +157,9 @@ DONE = ("APPROVED", "PROCEED-PAST", "COLLAPSED", "AUTO-CLOSED")
 DECIDED = ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED")
 AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE", "POLICY-ACCEPT",  # 0.9.1: POLICY-ACCEPT (Amendment 5 12.1)
               "FIX-LANE",  # 0.9.2: a proven fix-lane commit (gate/lane.py)
-              "AUTO-REOPEN")  # 0.9.10: the agent's code-free reopen of an earlier phase (gate/reopen.py, A5 3.2)
-AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B"})
+              "AUTO-REOPEN",  # 0.9.10: the agent's code-free reopen of an earlier phase (gate/reopen.py, A5 3.2)
+              "RECLASSIFY")  # 0.9.11: a broken XS claim reclassifies the feature to S (gate/xs.py, A4 section 2)
+AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B", "HF"})  # 0.9.11: HF, the hotfix's one approval
 PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE")
 
 
@@ -279,6 +280,7 @@ def replay(product_id, entries, pending=(), signed=None):
     # 0.9.10 (A5 3.2, 3.2.1): each reopen's history per issue, the open AUTO-REOPEN per scope, and the commit each
     # phase was closed on before its last reopen (phase 4's threat model is compared with it when it closes again)
     history, open_ro, prior = {}, {}, {}
+    sizes = {}  # 0.9.11: features the gate reclassified (a broken XS claim): {feature: size}
 
     def _reopen(sc_name, sc, e, rpl):
         at = next((p["id"] for p in sc if p["label"] == rpl.get("phase")), None)
@@ -308,6 +310,15 @@ def replay(product_id, entries, pending=(), signed=None):
                                     "mandatory gate" % (e["action"], "pending" if e.get("_auto") == "pending" else
                                                         "ledger seq %s" % e["seq"], pl.get("phase")))
                     continue
+            elif verb == "RECLASSIFY":
+                tgt = next((p for p in sc if p["label"] == pl.get("phase")), None) if pl.get("phase") else None
+                bad = not fid0 or fid0 not in features or features[fid0]["status"] != "active" or cur is None or \
+                    cur["label"] != pl.get("from_phase") or fid0 in sizes or \
+                    (pl.get("phase") and (tgt is None or tgt["id"] >= cur["id"] or tgt["status"] != "COLLAPSED"))
+                if bad:
+                    rejected.append("%s (%s): not an XS feature's reclassification at its current phase" % (
+                        e["action"], "pending" if e.get("_auto") == "pending" else "ledger seq %s" % e["seq"]))
+                    continue
             elif (fid0 and (fid0 not in features or features[fid0]["status"] != "active")) or cur is None or \
                     cur["label"] != pl.get("phase") or (verb == "AUTO-CLOSE" and pl.get("phase") in AUTO_MANDATORY):
                 rejected.append("%s (%s): phase %s is not the current phase%s" % (
@@ -318,6 +329,16 @@ def replay(product_id, entries, pending=(), signed=None):
             if pl.get("mode") == "onboarding":
                 mode = "onboarding"
                 product = _fresh_phases(pathmap.BASELINE)
+            continue
+        if verb == "HOTFIX":
+            # 0.9.11 (Amendment 4 section 1): a hotfix runs as a scope of its own (HF, 11, 12), like a feature
+            fid = str(pl.get("feature") or "")
+            if fid and pathmap.is_hotfix(fid) and fid not in features:
+                features[fid] = {"id": fid, "status": "active", "seq": e["seq"], "at": e["ts"], "kind": "hotfix",
+                                 "commit": pl.get("source_commit"), "phases": _fresh_phases(pathmap.hotfix_phases(fid)),
+                                 "merged": None}
+                order.append(fid)
+                active = fid
             continue
         if verb == "FEATURE":
             fid = str(pl.get("feature") or "")
@@ -380,6 +401,12 @@ def replay(product_id, entries, pending=(), signed=None):
                 open_ro.pop(sc_name, None)
             elif ro0 and next((p["status"] for p in sc if p["label"] == ro0["phase"]), None) in DONE:
                 open_ro.pop(sc_name, None)  # the reopened phase closed again
+        elif verb == "RECLASSIFY":
+            # 0.9.11 (A4 section 2): the feature is S from here; the first phase XS skipped and S does not reopens
+            sizes[fid] = str(pl.get("size_to") or "S")
+            if pl.get("phase"):
+                _reopen(fid, features[fid]["phases"], e, {
+                    "phase": pl["phase"], "reason": "RECLASSIFY XS to S: %s" % "; ".join(pl.get("claims") or [])})
         elif verb == "AUTO-REOPEN":
             # 0.9.10 (A5 3.2): the agent's request, checked by the gate (gate/reopen.py); counted toward R6
             sc_name = fid if fid in features else "product"
@@ -461,6 +488,7 @@ def replay(product_id, entries, pending=(), signed=None):
         "product_phases": _clean(product),
         "features": [{k: v for k, v in {
             "id": f["id"], "status": f["status"], "seq": f["seq"], "at": f["at"], "commit": f["commit"],
+            "kind": f.get("kind"),
             "current_phase": (_current(f["phases"]) or {}).get("label", "done"),
             "merged_seq": (f["merged"] or {}).get("seq")}.items() if v is not None}
             for f in (features[x] for x in order)],
@@ -480,6 +508,7 @@ def replay(product_id, entries, pending=(), signed=None):
         "_decisions": decisions,
         "_reopen_cycles": cycles,
         "_reopen_history": history,
+        "_size_override": sizes,
         "_auto_reopen": open_ro.get(active or "product"),
         "_prior_commits": prior.get(active or "product") or {},
         "_policy_accepts": accepts,

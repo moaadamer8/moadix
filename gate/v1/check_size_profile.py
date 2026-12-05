@@ -47,7 +47,7 @@ ROOT = os.environ.get("HARNESS_ROOT") or (hlib.project_root() if os.environ.get(
                                          os.path.realpath(os.path.join(HERE, "..", "..")))
 
 SIZES = ("S", "M", "L")
-SIZE_RE = re.compile(r"^\s*[-*]\s*\*\*Size:?\*\*:?\s*([SML])\b", re.M | re.I)
+SIZE_RE = re.compile(r"^\s*[-*]\s*\*\*Size:?\*\*:?\s*(XS|[SML])\b", re.M | re.I)  # 0.9.11: XS (feature cycles)
 
 
 def declared_size(brd_path):

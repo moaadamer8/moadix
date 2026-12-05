@@ -350,7 +350,7 @@ GATES = {
     "tsc": {"phases": {"7": "I4"}, "image": "node", "tier": "E-lint", "product": True, "needs": ["tsconfig.json"]},
     "stryker": {"phases": {"8": "TS10", "B": "BL8"}, "image": "node-full", "tier": "E-mutation", "product": True,
                 "needs": ["stryker.config.json"], "refuse": r"(^|/)stryker\.(conf|config)\.(js|mjs|cjs|ts)$"},
-    "tests": {"phases": {"8": "TS11", "B": "BL8"}, "image": "node", "tier": "E-test", "product": True,
+    "tests": {"phases": {"8": "TS11", "B": "BL8", "HF": "HF4"}, "image": "node", "tier": "E-test", "product": True,
               "needs": ["package.json"]},
     "schemathesis": {"phases": {"8": "TS8", "10b": "RG3"}, "image": "python", "tier": "L-fuzz", "tool": ("py", "schemathesis"),
                      "live": True},
@@ -371,6 +371,8 @@ def applies(root, st, gate, label):
     topic = GATES[gate]["phases"].get(str(label))
     if not topic:
         return False, "gate %s has no phase %s" % (gate, label)
+    if str(label) == "HF":  # 0.9.11: a hotfix has no coverage contract; its tests always run (HF4 and HF6)
+        return True, "a hotfix's tests (HF4) and regression (HF6): the product's whole suite runs"
     ents = contract.coverage_entries(root, st, label) or {}
     if gate == "pytm" and str(label) == "4":
         # 0.9.0 (task-tracker MF-30): the size rule turns pytm on at size M (and L, which builds on M). At S and XS

@@ -11,4 +11,6 @@ A feature cycle adds a feature to a product whose baseline is approved (released
 
 **Merge.** When the operator approves the feature's phase 11, the gate merges its additions of phases 0 to 6b into the product's documents, records the merge (every file's sha256) in the ledger line, and commits it. Tasks, tests and verification stay in the feature folder as its record. A feature's phase 11 can only be approved, never proceeded past.
 
+**XS.** A feature whose `- **Size:**` is `XS` skips phases 1, 3, 4, 5, 6, 6b, 10c and 11b (COLLAPSE, or the gate's AUTO-COLLAPSE under `collapse_by_size`). XS is a claim the gate checks on the feature's real diff, whenever your turn ends and in REVIEW: at most 5 files outside the documents, no migration, SQL or schema file, no API contract, no auth, payment or tenancy module, no new dependency and no new page or screen. A broken claim makes the feature S for good: the gate records `RECLASSIFY` and reopens the first phase XS skipped that S runs (3, 4, 5, 6 or 11b), so it is done.
+
 Use `/moadix:request-review` when a phase is ready, as usual.

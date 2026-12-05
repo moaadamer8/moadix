@@ -580,6 +580,10 @@ def advance(root):
                 j = reopen.process(root)
                 if j:
                     written.append(j)
+                from . import xs  # 0.9.11: a broken XS claim reclassifies the feature to S (A4 section 2)
+                j = xs.reclassify(root)
+                if j:
+                    written.append(j)
         if settings(root) is None:
             return written
         with _locked(root):

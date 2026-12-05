@@ -131,6 +131,28 @@ LANE_GLOBS = [g for _i, lab, _n, pats in PHASES if lab == IMPL for g in pats if 
     ["ui-tests/**", "pytest.ini", "stryker.config.json"]
 FEATURES_DIR = "sdlc/features"
 FEATURE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+# 0.9.11 (Amendment 4 section 1, the hotfix lane): `HOTFIX <id> <code>` runs a cycle of three phases, scoped like a
+# feature (its scope id is HF-<id>, so a FEATURE id never starts with HF-): HF (steps HF1 to HF6, one APPROVE HF),
+# the release (HF7, as phase 11) and the follow-up (HF8, in the retro's place). Its documents are in
+# sdlc/hotfixes/<id>/; in phase HF it writes phase 7's code paths and the tests (the fix lane's paths).
+HOTFIXES_DIR = "sdlc/hotfixes"
+HOTFIX = "HF"
+HOTFIX_PREFIX = HOTFIX + "-"
+
+
+def is_hotfix(scope_id):
+    return bool(scope_id) and str(scope_id).startswith(HOTFIX_PREFIX)
+
+
+def hotfix_id(scope_id):
+    return str(scope_id)[len(HOTFIX_PREFIX):]
+
+
+def hotfix_phases(scope_id):
+    pre = "%s/%s/" % (HOTFIXES_DIR, hotfix_id(scope_id))
+    return [(0, HOTFIX, "Hotfix", [pre + "HF-*.md", pre + HOTFIX + "/**"] + list(LANE_GLOBS)),
+            (1, RELEASE, "Release", [pre + "11-*.md", pre + RELEASE + "/**", "release/**"]),
+            (2, RETRO, "Follow-up", [pre + "12-*.md", pre + RETRO + "/**"])]
 
 
 def feature_phases(fid):
@@ -144,6 +166,8 @@ def feature_phases(fid):
 
 def scope_phases(mode, feature=None):
     """The phase table in force: the active feature's, the onboarding baseline, or the product's."""
+    if feature and is_hotfix(feature):
+        return hotfix_phases(feature)
     if feature:
         return feature_phases(feature)
     return BASELINE if mode == "onboarding" else PHASES
@@ -292,6 +316,17 @@ def classify(abspath, root, current_phase_id, foreign=False, phases=None, featur
         if not feature:
             return Decision(False, "%s is a feature document, and no feature cycle is active (the operator starts "
                                    "one with FEATURE <id> <code>)" % rel, "feature-none")
+    if not owners and rel.startswith(HOTFIXES_DIR + "/"):  # 0.9.11
+        other = rel[len(HOTFIXES_DIR) + 1:].split("/", 1)[0]
+        if is_hotfix(feature) and other != hotfix_id(feature):
+            return Decision(False, "%s belongs to hotfix %s, not the active hotfix %s; a finished hotfix's documents "
+                                   "are frozen" % (rel, other, hotfix_id(feature)), "hotfix-other")
+        return Decision(False, "%s is a hotfix document, and no hotfix is active (the operator starts one with "
+                               "HOTFIX <id> <code>)" % rel, "hotfix-none")
+    if not owners and is_hotfix(feature) and phase_owners(rel, PHASES) and rel.startswith("sdlc/"):
+        return Decision(False, "%s is an approved product document and stays frozen during hotfix %s; the follow-up "
+                               "(HF8, %s/%s/12-*.md) lists the product documents to update in a later cycle" % (
+                                   rel, hotfix_id(feature), HOTFIXES_DIR, hotfix_id(feature)), "product-frozen")
     if not owners and feature and phase_owners(rel, PHASES) and rel.startswith("sdlc/"):
         return Decision(False, "%s is an approved product document and stays frozen during feature %s; write the "
                                "feature's additions under %s/%s/ (the gate merges them into the product documents "

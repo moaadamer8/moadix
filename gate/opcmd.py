@@ -36,7 +36,7 @@ import subprocess
 
 from . import adopt, pathmap, state, validation
 
-PH = r"(?P<phase>\d{1,2}[a-z]?|B)"
+PH = r"(?P<phase>\d{1,2}[a-z]?|B|HF)"  # 0.9.11: HF, a hotfix's first phase (gate/pathmap.py HOTFIX)
 TEXT = r"[ !#-\[\]-~]{1,300}?"  # printable ASCII without " and \ (the checker's alphabet)
 CODE = r" (?P<code>\d{6})"
 PID = r"(?P<id>[A-Za-z0-9_.-]{1,64})"
@@ -58,6 +58,7 @@ COMMANDS = [
     ("PARK", re.compile(r"^PARK" + CODE + r"$")),
     ("INIT", re.compile(r"^INIT " + PID + CODE + r"$")),
     ("FEATURE", re.compile(r"^FEATURE " + PID + CODE + r"$")),
+    ("HOTFIX", re.compile(r"^HOTFIX " + PID + CODE + r"$")),  # 0.9.11 (Amendment 4 section 1)
     ("COLLAPSE", re.compile(r"^COLLAPSE " + PH + CODE + r"$")),
     ("ADOPT", re.compile(r"^ADOPT" + CODE + r"$")),
     ("REVIEW", re.compile(r"^REVIEW " + PH + r"$")),
@@ -78,6 +79,7 @@ USAGE = {
     "PARK": "PARK <code>",
     "INIT": "INIT <product-id> <code>",
     "FEATURE": "FEATURE <feature-id> <code>",
+    "HOTFIX": "HOTFIX <hotfix-id> <code>",
     "COLLAPSE": "COLLAPSE <phase> <code>",
     "ADOPT": "ADOPT <code>",
     "REVIEW": "REVIEW <phase>",
@@ -106,6 +108,8 @@ HELP = {
                 "declares it not applicable (see /moadix:coverage) allows it, recording the reason and the checks that will "
                 "not run.",
     "FEATURE": "Starts a feature cycle on a released (or onboarded) product.",
+    "HOTFIX": "Starts a hotfix on a released (or onboarded) product: phase HF (incident brief, failing test, fix, "
+              "tests, security delta, regression; one APPROVE HF), then its release (11) and follow-up (12).",
     "ADOPT": "Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing "
              "instructions).",
     "PARK": "Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo.",
@@ -114,7 +118,7 @@ HELP = {
               "of the operator's own command, and reopens a closed phase that is not a mandatory gate.",
 }
 TABLE_ORDER = ("INIT", "STATUS", "REVIEW", "APPROVE", "REOPEN", "WAIVE", "UNWAIVE", "UNCARRY", "PROCEED-PAST",
-               "COLLAPSE", "FEATURE", "ADOPT", "DECIDE", "PARK")
+               "COLLAPSE", "FEATURE", "HOTFIX", "ADOPT", "DECIDE", "PARK")
 
 
 def command_table():
@@ -326,6 +330,8 @@ def _precheck(name, g, st):
             g["phase"], st["current_phase"], ", in feature %s" % st["feature"] if st.get("feature") else "")
     if name == "FEATURE":
         return _feature_precheck(g["id"], st)
+    if name == "HOTFIX":
+        return _hotfix_precheck(g["id"], st)
     if name == "REOPEN" and ph["status"] not in state.DECIDED:  # 0.9.0: an AUTO-CLOSED phase reopens too
         return "phase %s is not approved, so there is nothing to reopen" % g["phase"]
     if name == "WAIVE":
@@ -627,13 +633,40 @@ def retro_pending(st):
     return None
 
 
+def _hotfix_precheck(hid, st):
+    """0.9.11 (Amendment 4 section 1): a hotfix starts on a released (or onboarded) product, when no feature or
+    other hotfix is active (one scope at a time), with an id never used."""
+    if not pathmap.FEATURE_ID.match(hid) or ".." in hid or len(hid) > 61:
+        return "%r is not a usable hotfix id (letters, digits, '.', '_' and '-', at most 61)" % hid
+    ok, want = baseline_approved(st)
+    if not ok:
+        return ("the product has no approved baseline yet: a hotfix fixes a released product (phase %s approved%s)" % (
+            want, ", onboarding: APPROVE B" if want == "B" else ""))
+    if st.get("feature"):
+        kind = "hotfix" if pathmap.is_hotfix(st["feature"]) else "feature"
+        sid = pathmap.hotfix_id(st["feature"]) if kind == "hotfix" else st["feature"]
+        return ("%s %s is active (its current phase is %s). One scope at a time: finish it before HOTFIX %s" % (
+                kind, sid, st["current_phase"], hid))
+    sid = pathmap.HOTFIX_PREFIX + hid
+    if any(f["id"] == sid for f in st.get("features") or []):
+        return "hotfix id %s was already used (ledger seq %s); every hotfix needs its own id" % (
+            hid, next(f["seq"] for f in st["features"] if f["id"] == sid))
+    return None
+
+
 def _feature_precheck(fid, st):
     if not pathmap.FEATURE_ID.match(fid) or ".." in fid:
         return "%r is not a usable feature id (letters, digits, '.', '_' and '-', starting with a letter or digit)" % fid
+    if pathmap.is_hotfix(fid):  # 0.9.11: HF-<id> is a hotfix's scope
+        return "a feature id may not start with %s, which names a hotfix's scope" % pathmap.HOTFIX_PREFIX
     ok, want = baseline_approved(st)
     if not ok:
         return ("the product has no approved baseline yet: a feature cycle starts once the product's phase %s is "
                 "approved (%s)" % (want, "onboarding: APPROVE B" if want == "B" else "released at phase 11"))
+    if st.get("feature") and pathmap.is_hotfix(st["feature"]):  # 0.9.11
+        return ("hotfix %s is active (its current phase is %s; its follow-up, phase %s, ends it). One scope at a time: "
+                "finish it before starting %s" % (pathmap.hotfix_id(st["feature"]), st["current_phase"], pathmap.RETRO,
+                                                    fid))
     if st.get("feature"):
         if st["current_phase"] == pathmap.RETRO:
             return ("phase %s (Retro) of feature %s is pending: its release is done, but a new FEATURE waits until the "
@@ -666,14 +699,18 @@ def _collapse_gate(root, st, label):
     ruled = _ruling_collapse(root, st, label)
     if ruled:
         return ruled, None
-    stt, val = hlib.collapsed_phases(root, brd)
+    stt, val = hlib.collapsed_phases(root, brd, (st.get("_size_override") or {}).get(st.get("feature") or ""))
     if stt != "ok":
         return None, "whether phase %s may collapse is unknown: %s" % (label, val)
     if label not in val:
         return None, ("the size profile does not collapse phase %s (it collapses %s); do the phase, or PROCEED-PAST it "
                       "with a reason" % (label, ", ".join(sorted(val)) or "nothing at this size"))
     size = str(state.load_product(root).get("size") or "")
-    if size and size not in ("null", "None") and size.upper() != val[label]["size"]:
+    # 0.9.11: XS exists only in a feature cycle (and a reclassified feature is S), so product.yaml's size, the
+    # product's, is compared only for a size a product can have
+    xs_feature = bool(st.get("feature")) and (val[label]["size"] == "XS" or (st.get("_size_override") or {}).get(
+        st["feature"]))
+    if not xs_feature and size and size not in ("null", "None") and size.upper() != val[label]["size"]:
         return None, ("the BRD declares size %s but .sdlc/product.yaml says %s; they must agree before anything is "
                       "collapsed" % (val[label]["size"], size))
     return {"size": val[label]["size"], "reason": val[label]["reason"],
@@ -1384,6 +1421,8 @@ def handle(hook_input):
             if pol["adopted"]:
                 val += " Policies: %s." % policy.describe(pol)
             val += inbox.status_text(root, st)
+            from . import hotfix  # 0.9.11: HF8 is due within 7 days of the hotfix's release
+            val += hotfix.status_text(st)
             stopped, stext = inbox.stop(root, st)
             if stopped:
                 val += " " + stext
@@ -1409,6 +1448,9 @@ def handle(hook_input):
                 from . import inbox
                 text += "." + inbox.review_text(root, st, ph["label"]) if inbox.review_text(root, st, ph["label"]) \
                     else ""
+            with contextlib.suppress(Exception):  # 0.9.11: an XS feature's claims, checked on its diff
+                from . import xs
+                text += xs.review_text(root, st)
         else:
             ev = ph.get("evidence") or []
             relied = _approval_digest(st, ph["label"])
@@ -1430,6 +1472,9 @@ def handle(hook_input):
     payload = dict(g, source_commit=_git_head(root))
     if name == "FEATURE":
         payload["feature"] = g["id"]
+    elif name == "HOTFIX":  # 0.9.11: the hotfix's scope id; its later lines carry it like a feature's
+        payload["feature"] = pathmap.HOTFIX_PREFIX + g["id"]
+        payload["hotfix"] = g["id"]
     elif st.get("feature") and name in ("APPROVE", "REOPEN", "PROCEED-PAST", "COLLAPSE", "WAIVE", "UNWAIVE",
                                          "UNCARRY", "DECIDE"):
         payload["feature"] = st["feature"]  # Amendment 2 §6: ledger lines carry the feature id
@@ -1477,7 +1522,8 @@ def handle(hook_input):
     if not why and name == "DECIDE":
         why = _decide_gate(root, st, g["answers"], payload, message)
     merge = None
-    if not why and name == "APPROVE" and st.get("feature") and g["phase"] == pathmap.RELEASE:
+    if not why and name == "APPROVE" and st.get("feature") and g["phase"] == pathmap.RELEASE and \
+            not pathmap.is_hotfix(st["feature"]):  # 0.9.11: a hotfix merges no documents (its HF8 lists them)
         from . import feature
         try:
             merge = feature.merge_plan(root, st["feature"], st["ledger_seq"] + 1)
@@ -1663,6 +1709,11 @@ def handle(hook_input):
         nxt = (" Feature %s started at phase %s; its documents go in sdlc/features/%s/ (see /moadix:feature); the "
                "product's approved documents are frozen until the feature's phase 11 merges the additions." % (
                    g["id"], st2["current_phase"], g["id"]))
+    if name == "HOTFIX":
+        nxt = (" Hotfix %s started at phase %s; its documents go in %s/%s/ (the incident brief, HF-*.md). Commit the "
+               "failing test first, then the fix; the gate checks both, the limits, the tests, the security delta and "
+               "the regression, then the operator approves once: APPROVE %s <code>." % (
+                   g["id"], st2["current_phase"], pathmap.HOTFIXES_DIR, g["id"], pathmap.HOTFIX))
     if name == "REOPEN":
         nxt = " Phase %s is open again; continue from there." % g["phase"]
     if name == "APPROVE" and payload.get("policies"):
