@@ -193,6 +193,12 @@ def check_limits(root, st, errs, notes):
         errs.append("HF3: the hotfix has no start commit")
         return
     head = _git(root, "rev-parse", "HEAD").strip()
+    pz = st.get("_paused") or {}
+    if pz.get("head") and pz["head"] != base and subprocess.run(
+            [state.GIT, "-C", root, "merge-base", "--is-ancestor", pz["head"], head], capture_output=True).returncode == 0:
+        # 0.9.12: the hotfix starts from the last release; the paused feature's work is not part of it
+        errs.append("HF3: the hotfix's history holds the paused feature %s's work (commit %s): a hotfix ships only "
+                    "its fix, from the last release" % (pz.get("feature"), pz["head"][:12]))
     n, lines, changed = 0, 0, []
     for ln in _git(root, "diff", "--numstat", "--no-renames", base, head).splitlines():
         a, d, p = (ln.split("\t", 2) + ["", ""])[:3]
@@ -293,6 +299,9 @@ def main(argv):
         if problems:
             print("UNKNOWN gate state failed its integrity check: %s" % "; ".join(problems))
             return 2
+        scope = os.environ.get("MOADIX_FEATURE") or ""
+        if scope and scope != st.get("feature") and scope in (st.get("_follow_ups") or []):
+            st = state.view(st, scope)  # 0.9.12: the follow-up of a hotfix whose feature runs again
         if not pathmap.is_hotfix(st.get("feature")):
             print("UNKNOWN no hotfix is active")
             return 2

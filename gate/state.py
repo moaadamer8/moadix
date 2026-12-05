@@ -281,6 +281,9 @@ def replay(product_id, entries, pending=(), signed=None):
     # phase was closed on before its last reopen (phase 4's threat model is compared with it when it closes again)
     history, open_ro, prior = {}, {}, {}
     sizes = {}  # 0.9.11: features the gate reclassified (a broken XS claim): {feature: size}
+    # 0.9.12 (ruling of 2026-12-05): the commit of the last release (the last APPROVE 11 in any scope, else an
+    # onboarded product's APPROVE B), where a hotfix that pauses a feature starts
+    last_release = None
 
     def _reopen(sc_name, sc, e, rpl):
         at = next((p["id"] for p in sc if p["label"] == rpl.get("phase")), None)
@@ -334,9 +337,18 @@ def replay(product_id, entries, pending=(), signed=None):
             # 0.9.11 (Amendment 4 section 1): a hotfix runs as a scope of its own (HF, 11, 12), like a feature
             fid = str(pl.get("feature") or "")
             if fid and pathmap.is_hotfix(fid) and fid not in features:
+                # 0.9.12: a hotfix during a feature pauses it (payload `paused`); the feature resumes at the hotfix's
+                # release (its APPROVE 11) and owes the hotfix's merge from then on
+                pz = pl.get("paused") if isinstance(pl.get("paused"), dict) else None
+                pf = str((pz or {}).get("feature") or "")
+                if pz and not (active and active == pf and features[pf]["status"] == "active" and
+                               features[pf].get("kind") != "hotfix"):
+                    pz = None
+                if pz:
+                    features[pf]["status"] = "paused"
                 features[fid] = {"id": fid, "status": "active", "seq": e["seq"], "at": e["ts"], "kind": "hotfix",
                                  "commit": pl.get("source_commit"), "phases": _fresh_phases(pathmap.hotfix_phases(fid)),
-                                 "merged": None}
+                                 "merged": None, "paused": pz}
                 order.append(fid)
                 active = fid
             continue
@@ -379,15 +391,30 @@ def replay(product_id, entries, pending=(), signed=None):
                 for p in sc0 or []:
                     if at is not None and p["id"] >= at and p.get("commit"):
                         prior.setdefault(fid or "product", {})[p["label"]] = p["commit"]
+            if verb == "APPROVE" and pl.get("phase") == pathmap.RELEASE or (
+                    verb == "APPROVE" and pl.get("phase") == "B" and not fid and last_release is None):
+                last_release = pl.get("source_commit") or last_release
             if fid:
-                if fid not in features or features[fid]["status"] != "active":
+                fs = features[fid]["status"] if fid in features else None
+                # 0.9.12: a hotfix awaiting its follow-up takes only its own phase 12 (APPROVE 12 HF-<id>)
+                if fs != "active" and not (fs == "follow-up" and verb == "APPROVE" and
+                                           pl.get("phase") == pathmap.RETRO):
                     continue  # a line for a feature that is not running applies to nothing
                 _carry_lines(fid, features[fid]["phases"], verb, pl, e)
                 _apply(features[fid]["phases"], verb, e, pl)
                 if verb == "APPROVE" and pl.get("merge"):
                     features[fid]["merged"] = {"seq": e["seq"], "at": e["ts"],
                                                "files": [f.get("target") for f in (pl["merge"].get("files") or [])]}
-                if _current(features[fid]["phases"]) is None:
+                pz = features[fid].get("paused")
+                if pz and verb == "APPROVE" and pl.get("phase") == pathmap.RELEASE and fs == "active":
+                    pf = pz["feature"]
+                    features[fid]["status"] = "follow-up"
+                    features[pf]["status"] = "active"
+                    features[pf].setdefault("owed", []).append({
+                        "hotfix": fid, "commit": pl.get("source_commit"), "base": features[fid]["commit"],
+                        "seq": e["seq"]})
+                    active = pf
+                elif _current(features[fid]["phases"]) is None:
                     features[fid]["status"] = "done"
                     if active == fid:
                         active = None
@@ -513,7 +540,28 @@ def replay(product_id, entries, pending=(), signed=None):
         "_prior_commits": prior.get(active or "product") or {},
         "_policy_accepts": accepts,
         "_fix_lane": lanes,
+        # 0.9.12: the hotfix pause (ruling of 2026-12-05)
+        "_last_release": last_release,
+        "_follow_ups": [x for x in order if features[x]["status"] == "follow-up"],
+        "_feature_commit": {x: features[x]["commit"] for x in order},
+        "_paused": (features[active].get("paused") or None) if active else None,
+        "_owed": list(features[active].get("owed") or []) if active else [],
     }
+
+
+def view(st, sid):
+    """0.9.12: the state as seen from scope `sid` (a hotfix awaiting its follow-up while the feature it paused runs
+    again): the same ledger, with that scope's phases in force. Commands on it are typed with the scope
+    (APPROVE 12 HF-<id>, REVIEW 12 HF-<id>); its validator results are kept apart (validation.slot)."""
+    phases = (st.get("_feature_phases") or {}).get(sid)
+    if phases is None:
+        raise GateError("no scope %s" % sid)
+    cur = next((p for p in phases if p["status"] not in DONE), None)
+    v = dict(st)
+    v.update(feature=sid, phases=phases, current_phase=cur["label"] if cur else "done",
+             current_phase_id=cur["id"] if cur else None, scope_base=(st.get("_feature_commit") or {}).get(sid),
+             _view=sid, _active=st.get("feature"), _auto_reopen=None, _prior_commits={}, _paused=None, _owed=[])
+    return v
 
 
 def scope_table(st):

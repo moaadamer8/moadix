@@ -598,6 +598,9 @@ def advance(root):
                     break
                 label = st["current_phase"]
                 ph = _scope_phase(st, label)
+                from . import hotfix  # 0.9.12: a resumed feature closes nothing until it holds the hotfix's change
+                if hotfix.owed_reason(root, st):
+                    break
                 head = _head(root)
                 base = {"phase": label, "source_commit": head}
                 if st.get("feature"):

@@ -273,6 +273,74 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.11 to 0.9.12
+
+0.9.12 is the second of row 10's four releases in `docs/ROUND-0.9-PLAN.md`. It holds your ruling of 2026-12-05 on 0.9.11 (a hotfix pauses the feature) and Amendment 4 section 3, phase 13 Operate. The report is `docs/release-0.9.12-report.md`.
+
+- **A hotfix during a feature pauses it.** Type `HOTFIX <id> <code>` while a feature runs; the agent must have committed the feature's work.
+  - The gate moves the work tree to a new branch `hotfix/<id>` at the last release, keeping its own state.
+  - The hotfix runs HF, 11 and 12 as in 0.9.11, and its history may not hold the feature's commits.
+- **Your hotfix's `APPROVE 11` resumes the feature.** The gate puts the tree back on the feature's branch and merges `hotfix/<id>` into it.
+  - When that merge conflicts, the gate aborts it. The feature then closes no phase until the agent has ported the hotfix's change by hand. STATUS and REVIEW say what is missing.
+  - The hotfix's follow-up is then approved beside the feature, with `APPROVE 12 HF-<id> <code>` (`REVIEW 12 HF-<id>` shows it).
+- **Phase 13, Operate.** It opens with the product's first release and stays open; nothing approves it.
+  - The agent keeps `sdlc/operate/13-operate.md` (SLOs, synthetic checks, error tracking, restore drill, cost review, feedback, tool-pin review) and `sdlc/operate/incidents/INC-n.md`.
+  - STATUS and each new session show every missing or overdue item.
+  - STATUS also starts the gate's own OSV and Trivy scan of the released commit when the last one is missing, older than 30 days, or of an older release.
+  - Only an open SEV1 incident blocks anything: it refuses FEATURE. HOTFIX stays allowed.
+
+It adds:
+
+- `gate/operate.py`;
+- `commands/operate.md` and `templates/operate/`;
+- `tests/rel0912`.
+
+It changes:
+
+- `gate/state.py` (the pause, the resume, `view`), `gate/hotfix.py`, `gate/opcmd.py`, `gate/auto.py`, `gate/validation.py`, `gate/validate.py`, `gate/pathmap.py`, `gate/pretool.py`, `gate/session.py` and `gate/contract.py`;
+- `gate/v1/check_hotfix.py` and `check_scanners.py`;
+- `commands/hotfix.md`, and it regenerates `commands/coverage.md`;
+- `tests/rel0911` (one check: HOTFIX during a feature now pauses it) and `tests/rel073` (the APPROVE usage line).
+
+Nothing changes in the checker program, the Keychain, the managed policy or the overlay.
+
+**Installing 0.9.10, 0.9.11 and 0.9.12 together.** `release-0.9.12` is built on `release-0.9.11`, which is built on `release-0.9.10`, so merging it brings all three. Read the 0.9.11 and 0.9.10 sections below for what they change. Then run the steps here once, with `release-0.9.12` and the three tags in step 6.
+
+Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.12 && git log --oneline -4`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.12"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.12
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.12**.
+
+**6. Tag.** Tag each release on its own commit, oldest first:
+
+```
+cd ~/moadix && git tag -a v0.9.10 -m "MOADIX 0.9.10" release-0.9.10 && git push origin v0.9.10
+git tag -a v0.9.11 -m "MOADIX 0.9.11" release-0.9.11 && git push origin v0.9.11
+git tag -a v0.9.12 -m "MOADIX 0.9.12" && git push origin v0.9.12
+```
+
+`release-0.9.11` now has one commit after the one 0.9.11 was built on: `docs: 0.9.11 rulings ...`, which holds the plan's rulings and small fixes. Its tag goes on that branch's tip, as above.
+
+**7. Try it once (in a product).** In task-tracker, send `STATUS`. The reply has an `Operate (phase 13)` part listing what the operate record lacks. It also says the gate started the OP7 scan of the released commit, and the next STATUS shows that scan's result. Nothing else changes until you type HOTFIX during a feature.
+
 ## Updating from 0.9.10 to 0.9.11
 
 0.9.11 is the first of row 10's four releases in `docs/ROUND-0.9-PLAN.md`: Amendment 4 sections 1 and 2 (the split was ruled on 2026-12-05; report: `docs/release-0.9.11-report.md`).

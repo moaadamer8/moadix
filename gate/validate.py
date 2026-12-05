@@ -226,15 +226,19 @@ def row_of(vid, cmd, c, rc, out):
 
 
 def main():
-    if len(sys.argv) != 3:
-        sys.stderr.write("usage: validate.py <product-root> <phase-label>\n")
+    if len(sys.argv) not in (3, 4):
+        sys.stderr.write("usage: validate.py <product-root> <phase-label> [<hotfix scope HF-id>]\n")
         return 2
     root, label = os.path.realpath(sys.argv[1]), sys.argv[2]
+    scope = sys.argv[3] if len(sys.argv) == 4 else None  # 0.9.12: a hotfix's follow-up while its feature runs
     if not re.match(r"^(?:\d{1,2}[a-z]?|B|HF)$", label):  # 0.9.11: HF, a hotfix's first phase
         return 2
+    if scope is not None and not re.match(r"^HF-[A-Za-z0-9_.-]{1,61}$", scope):
+        return 2
+    sl = "%s.%s" % (label, scope) if scope else label
     os.makedirs(validation.cache_dir(root), exist_ok=True)
-    lf = validation.lock_file(root, label)
-    if validation.running(root, label) is not None:
+    lf = validation.lock_file(root, sl)
+    if validation.running(root, sl) is not None:
         return 0
     with open(lf, "w") as f:
         f.write("%d %f" % (os.getpid(), time.time()))
@@ -244,6 +248,11 @@ def main():
         if problems:
             sys.stderr.write("gate state failed its integrity check; not validating: %s\n" % "; ".join(problems))
             return 1
+        if scope:
+            if scope not in (st.get("_follow_ups") or []):
+                sys.stderr.write("%s is not a hotfix awaiting its follow-up\n" % scope)
+                return 1
+            st = state.view(st, scope)
         k = validation.key(root, st, label)
         started = now()
         with tempfile.TemporaryDirectory(prefix="moadix-validate-") as tmp:
@@ -327,10 +336,10 @@ def main():
                 "unfixed": unfixed, "unfixed_sha256": validation.unfixed_digest(unfixed) if unfixed else None,
                 "unfixed_only": unfixed_only,  # 0.8.2: listed in REVIEW; APPROVE records the set
                 "verdict": verdict, "results": results}
-        tmpf = validation.cache_file(root, label) + ".tmp"
+        tmpf = validation.cache_file(root, sl) + ".tmp"
         with open(tmpf, "w") as f:
             json.dump(data, f, indent=1, sort_keys=True)
-        os.replace(tmpf, validation.cache_file(root, label))
+        os.replace(tmpf, validation.cache_file(root, sl))
         with contextlib.suppress(Exception):  # 0.9.2: the fix lane's check history (gate/lane.py)
             from gate import lane
             if isinstance(k, dict) and k.get("commit") and k.get("clean"):

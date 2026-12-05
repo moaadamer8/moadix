@@ -70,10 +70,14 @@ TLS_ENV = {"SSL_CERT_FILE": "/etc/ssl/cert.pem"}
 
 
 def export_head(root, dest):
-    """Extract `git archive HEAD` into dest, minus the product's scanner ignore files."""
-    p = subprocess.run([toolrun.GIT, "-C", root, "archive", "--format=tar", "HEAD"], capture_output=True)
+    """Extract `git archive HEAD` into dest, minus the product's scanner ignore files. 0.9.12: phase 13's OP7 scans
+    the released commit instead (MOADIX_SCAN_REF, set only by gate/operate.py's worker)."""
+    ref = os.environ.get("MOADIX_SCAN_REF") or "HEAD"
+    if not re.match(r"^(?:HEAD|[0-9a-f]{40})$", ref):
+        raise toolrun.ToolUnavailable("MOADIX_SCAN_REF is not a commit id")
+    p = subprocess.run([toolrun.GIT, "-C", root, "archive", "--format=tar", ref], capture_output=True)
     if p.returncode != 0:
-        raise toolrun.ToolUnavailable("git archive HEAD failed: %s" % p.stderr.decode(errors="replace")[:200])
+        raise toolrun.ToolUnavailable("git archive %s failed: %s" % (ref, p.stderr.decode(errors="replace")[:200]))
     removed = []
     with tarfile.open(fileobj=io.BytesIO(p.stdout)) as tf:
         members = []
@@ -775,7 +779,8 @@ def main():
     ap.add_argument("--tool", required=True, choices=sorted(RUNNERS))
     # 0.9.11: a hotfix's phase HF runs the same scanners on the whole tree (its security delta, HF5); the evidence is
     # recorded under that phase. The vulnerability-database limits and the unfixed-finding rules stay phase 9's.
-    ap.add_argument("--phase", default=PHASE, choices=(PHASE, "HF"))
+    # 0.9.12: phase 13's OP7 (gate/operate.py) re-runs OSV and Trivy on the released commit (MOADIX_SCAN_REF)
+    ap.add_argument("--phase", default=PHASE, choices=(PHASE, "HF", "13"))
     args = ap.parse_args()
     root = hlib.project_root()
     notes, errs, unknown, findings = [], [], [], []

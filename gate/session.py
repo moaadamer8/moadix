@@ -93,6 +93,12 @@ def handle(hook_input):
             if note:
                 notes.append(note)
             notes += standing_notes(root)
+            from . import operate  # 0.9.12: phase 13 is read when the operator opens a session
+            st, problems = state.current_state(root)
+            if not problems:
+                op = operate.status_text(root, st).strip()
+                if op:
+                    notes.append(op)
     except Exception as e:  # never block a session from starting
         notes.append("BMad core could not be checked (%s)" % type(e).__name__)
     due = pins_due()

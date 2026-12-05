@@ -63,7 +63,8 @@ def _phase_for(root, cache):
     """(current phase id, problems, phase table in force, active feature) for a product."""
     if root not in cache:
         st, problems = state.current_state(root)
-        cache[root] = (st["current_phase_id"], problems, state.scope_table(st), st.get("feature"))
+        cache[root] = (st["current_phase_id"], problems, state.scope_table(st), st.get("feature"),
+                       tuple(st.get("_follow_ups") or ()), bool(st.get("_last_release")))
     return cache[root]
 
 
@@ -94,13 +95,14 @@ def check_path(path, cwd, cache):
         root = state.find_root(probe)
     session = cache.get("_session")
     foreign = bool(root and session and os.path.realpath(root) != os.path.realpath(session))
-    phase_id, table, feature = None, None, None
+    phase_id, table, feature, follow, operate = None, None, None, (), False
     if root and not foreign:
-        phase_id, problems, table, feature = _phase_for(root, cache)
+        phase_id, problems, table, feature, follow, operate = _phase_for(root, cache)
         if problems:
             return "gate state failed its integrity check, so writes in %s are refused until STATUS is clean (%s)" % (
                 root, "; ".join(problems))
-    d = pathmap.classify(ab, root, phase_id, foreign=foreign, phases=table, feature=feature)
+    d = pathmap.classify(ab, root, phase_id, foreign=foreign, phases=table, feature=feature, follow_ups=follow,
+                         operate=operate)
     return None if d.allow else d.reason
 
 

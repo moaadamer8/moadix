@@ -306,7 +306,7 @@ def test_docs():
            ".sdlc-proposals/waivers.yaml" in doc and "APPROVE <phase> WITH-WAIVERS <code>" in doc)
     readme = open(os.path.join(REPO, "README.md")).read()
     record(G, "the README table is generated and shows WITH-WAIVERS", opcmd.command_table() in readme and
-           "APPROVE <phase> [WITH-WAIVERS] <code>" in readme)
+           "APPROVE <phase> [HF-<id>] [WITH-WAIVERS] <code>" in readme)  # 0.9.12: the follow-up scope
     record(G, "ADOPT ignores the waiver proposals", "waivers.yaml" not in __import__("gate.adopt", fromlist=["x"]).pending(
         os.path.join(E.base, "nowhere")) and True)
 

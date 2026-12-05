@@ -39,13 +39,15 @@ from . import adopt, pathmap, state, validation
 PH = r"(?P<phase>\d{1,2}[a-z]?|B|HF)"  # 0.9.11: HF, a hotfix's first phase (gate/pathmap.py HOTFIX)
 TEXT = r"[ !#-\[\]-~]{1,300}?"  # printable ASCII without " and \ (the checker's alphabet)
 CODE = r" (?P<code>\d{6})"
+# 0.9.12: a hotfix's follow-up while the feature it paused runs again is named by its scope (APPROVE 12 HF-<id>)
+SCOPE = r"(?: (?P<scope>HF-[A-Za-z0-9_.-]{1,61}))?"
 PID = r"(?P<id>[A-Za-z0-9_.-]{1,64})"
 # 0.6.4 (F-5): one WAIVE may name up to WAIVE_MAX findings, comma-separated, under one code;
 # each becomes its own waiver (state.replay), each checked as if waived alone.
 WAIVE_MAX = 20
 PIDS = r"(?P<id>[A-Za-z0-9_.-]{1,64}(?:,[A-Za-z0-9_.-]{1,64}){0,%d})" % (WAIVE_MAX - 1)
 COMMANDS = [
-    ("APPROVE", re.compile(r"^APPROVE " + PH + r"(?P<ww> WITH-WAIVERS)?" + CODE + r"$")),
+    ("APPROVE", re.compile(r"^APPROVE " + PH + SCOPE + r"(?P<ww> WITH-WAIVERS)?" + CODE + r"$")),
     ("REOPEN", re.compile(r"^REOPEN " + PH + r" (?P<reason>" + TEXT + r")" + CODE + r"$")),
     # 0.7.3 (item 5): owner, scope and expiry are optional; they default to `operator`, the finding's document and
     # 30 days (waiver_defaults). The order stays fixed.
@@ -61,7 +63,7 @@ COMMANDS = [
     ("HOTFIX", re.compile(r"^HOTFIX " + PID + CODE + r"$")),  # 0.9.11 (Amendment 4 section 1)
     ("COLLAPSE", re.compile(r"^COLLAPSE " + PH + CODE + r"$")),
     ("ADOPT", re.compile(r"^ADOPT" + CODE + r"$")),
-    ("REVIEW", re.compile(r"^REVIEW " + PH + r"$")),
+    ("REVIEW", re.compile(r"^REVIEW " + PH + SCOPE + r"$")),
     ("STATUS", re.compile(r"^STATUS$")),
 ]
 # 0.9.1 (Amendment 5 12.4): DECIDE <code>, then one line per inbox item, `D-n <option key>`, in the same message
@@ -70,7 +72,7 @@ DECIDE_LINE = re.compile(r"^[ \t]*(D-\d{1,4})[ \t]+([a-z0-9][a-z0-9-]{0,39})[ \t
 DECIDE_MAX = 30
 VERBS = {name for name, _ in COMMANDS} | {"DECIDE"}
 USAGE = {
-    "APPROVE": "APPROVE <phase> [WITH-WAIVERS] <code>",
+    "APPROVE": "APPROVE <phase> [HF-<id>] [WITH-WAIVERS] <code>",
     "REOPEN": "REOPEN <phase> <reason> <code>",
     "WAIVE": "WAIVE <id>[,<id>...] [owner=<name>] [scope=<what it covers>] [expiry=YYYY-MM-DD] reason=<text> <code>",
     "UNWAIVE": "UNWAIVE <id> <code>",
@@ -82,7 +84,7 @@ USAGE = {
     "HOTFIX": "HOTFIX <hotfix-id> <code>",
     "COLLAPSE": "COLLAPSE <phase> <code>",
     "ADOPT": "ADOPT <code>",
-    "REVIEW": "REVIEW <phase>",
+    "REVIEW": "REVIEW <phase> [HF-<id>]",
     "STATUS": "STATUS",
     "DECIDE": "DECIDE <code>, then one line per item: D-<n> <option>",
 }
@@ -94,7 +96,8 @@ HELP = {
     "REVIEW": "Read-only. Shows the latest validator result for a phase and its digest.",
     "APPROVE": "Approves a phase. Refused, with the findings, unless the phase's validators passed on the current "
                "commit. With WITH-WAIVERS it also records, under the same code, exactly the waivers the agent proposed "
-               "in `.sdlc-proposals/waivers.yaml` (REVIEW shows them); refused if one names a BLOCKER or an unknown id.",
+               "in `.sdlc-proposals/waivers.yaml` (REVIEW shows them); refused if one names a BLOCKER or an unknown id. "
+               "`APPROVE 12 HF-<id>` approves the follow-up of a hotfix that paused a feature, while the feature runs.",
     "REOPEN": "Reopens an approved (frozen) phase.",
     "WAIVE": "Waives findings for at most 180 days; owner defaults to operator, scope to the finding's document "
              "and expiry to 30 days. A gap-critic finding is named `gap-critic.<GC id>`, a carry `CARRY-<phase>-<n>`. BLOCKERs, high or critical security findings, and security, privacy or "
@@ -109,7 +112,9 @@ HELP = {
                 "not run.",
     "FEATURE": "Starts a feature cycle on a released (or onboarded) product.",
     "HOTFIX": "Starts a hotfix on a released (or onboarded) product: phase HF (incident brief, failing test, fix, "
-              "tests, security delta, regression; one APPROVE HF), then its release (11) and follow-up (12).",
+              "tests, security delta, regression; one APPROVE HF), then its release (11) and follow-up (12). During a "
+              "feature it pauses the feature: the hotfix starts from the last release on branch hotfix/<id>, and its "
+              "APPROVE 11 resumes the feature and merges the hotfix into it.",
     "ADOPT": "Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing "
              "instructions).",
     "PARK": "Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo.",
@@ -408,7 +413,8 @@ def auto_text(root, st, label):
     from . import auto
     try:
         if label in auto.MANDATORY:
-            return ". Phase %s is a mandatory gate: APPROVE %s <code>" % (label, label)
+            return ". Phase %s is a mandatory gate: APPROVE %s%s <code>" % (
+                label, label, " " + st["_view"] if st.get("_view") else "")
         if auto.settings(root) is None:
             return ""
         reasons, _x = auto.clean(root, st, label)
@@ -642,11 +648,12 @@ def _hotfix_precheck(hid, st):
     if not ok:
         return ("the product has no approved baseline yet: a hotfix fixes a released product (phase %s approved%s)" % (
             want, ", onboarding: APPROVE B" if want == "B" else ""))
-    if st.get("feature"):
-        kind = "hotfix" if pathmap.is_hotfix(st["feature"]) else "feature"
-        sid = pathmap.hotfix_id(st["feature"]) if kind == "hotfix" else st["feature"]
-        return ("%s %s is active (its current phase is %s). One scope at a time: finish it before HOTFIX %s" % (
-                kind, sid, st["current_phase"], hid))
+    if st.get("feature") and pathmap.is_hotfix(st["feature"]):
+        # 0.9.12: a feature is paused by a hotfix (ruling of 2026-12-05); another hotfix is not
+        return ("hotfix %s is active (its current phase is %s). One hotfix at a time: finish it before HOTFIX %s" % (
+                pathmap.hotfix_id(st["feature"]), st["current_phase"], hid))
+    if st.get("feature") and not st.get("_last_release"):
+        return "no release is recorded to start the hotfix from (an APPROVE 11, or an onboarded product's APPROVE B)"
     sid = pathmap.HOTFIX_PREFIX + hid
     if any(f["id"] == sid for f in st.get("features") or []):
         return "hotfix id %s was already used (ledger seq %s); every hotfix needs its own id" % (
@@ -667,6 +674,9 @@ def _feature_precheck(fid, st):
         return ("hotfix %s is active (its current phase is %s; its follow-up, phase %s, ends it). One scope at a time: "
                 "finish it before starting %s" % (pathmap.hotfix_id(st["feature"]), st["current_phase"], pathmap.RETRO,
                                                     fid))
+    if not st.get("feature") and st.get("_follow_ups"):  # 0.9.12
+        return ("hotfix %s awaits its follow-up (HF8): a new FEATURE waits until it is approved (APPROVE %s %s <code>)"
+                % (", ".join(pathmap.hotfix_id(x) for x in st["_follow_ups"]), pathmap.RETRO, st["_follow_ups"][0]))
     if st.get("feature"):
         if st["current_phase"] == pathmap.RETRO:
             return ("phase %s (Retro) of feature %s is pending: its release is done, but a new FEATURE waits until the "
@@ -1390,6 +1400,17 @@ def handle(hook_input):
                     "creates it). Nothing recorded." % name)
 
     st, problems = state.current_state(root)
+    # (WAIVE has a `scope` group of its own: the waiver's scope)
+    scope = g.pop("scope", None) if name in ("APPROVE", "REVIEW") and isinstance(g, dict) else None
+    if scope:  # 0.9.12: APPROVE 12 HF-<id> / REVIEW 12 HF-<id>: a hotfix's follow-up while its feature runs
+        if problems or scope not in (st.get("_follow_ups") or []) or g.get("phase") != pathmap.RETRO:
+            why = ("%s is not awaiting its follow-up (hotfixes awaiting one: %s); the scoped form names only phase %s "
+                   "of such a hotfix" % (scope, ", ".join(st.get("_follow_ups") or []) or "none", pathmap.RETRO))
+            if name == "REVIEW":
+                return _ctx("REVIEW: %s. Relay this to the operator verbatim." % why)
+            _burn_all(message)
+            return _ctx("%s NOT recorded: %s. Nothing changed; the code is spent." % (name, why))
+        st = state.view(st, scope)
     if name == "STATUS":
         integrity = "INTEGRITY OK (ledger chain, signatures, Keychain anchor, phase.yaml)" if not problems else \
             "INTEGRITY FAILURE: " + "; ".join(problems)
@@ -1423,6 +1444,10 @@ def handle(hook_input):
             val += inbox.status_text(root, st)
             from . import hotfix  # 0.9.11: HF8 is due within 7 days of the hotfix's release
             val += hotfix.status_text(st)
+            with contextlib.suppress(Exception):  # STATUS always answers
+                val += hotfix.pause_text(root, st)  # 0.9.12: the paused feature, a merge owed, follow-ups due
+            from . import operate  # 0.9.12: phase 13 (Amendment 4 section 3), read when STATUS is sent
+            val += operate.status_text(root, st)
             stopped, stext = inbox.stop(root, st)
             if stopped:
                 val += " " + stext
@@ -1432,7 +1457,8 @@ def handle(hook_input):
         if ph is None:
             return _ctx("REVIEW: there is no phase %s." % g["phase"])
         head = "REVIEW %s (%s): status %s; source commit %s; open waivers %d" % (
-            ph["label"], ph["name"], ph["status"], _git_head(root) or "none", len(st["waivers"]))
+            ph["label"] + (" " + st["_view"] if st.get("_view") else ""), ph["name"], ph["status"],
+            _git_head(root) or "none", len(st["waivers"]))
         if problems:
             return _ctx("%s; gate state failed its integrity check (%s), so validators were not run. Relay this to "
                         "the operator verbatim." % (head, "; ".join(problems)))
@@ -1451,6 +1477,14 @@ def handle(hook_input):
             with contextlib.suppress(Exception):  # 0.9.11: an XS feature's claims, checked on its diff
                 from . import xs
                 text += xs.review_text(root, st)
+            with contextlib.suppress(Exception):  # 0.9.12: a hotfix's merge the resumed feature owes
+                from . import hotfix
+                owed = hotfix.owed_reason(root, st)
+                if owed:
+                    text += ". Merge owed (no phase of the feature closes): " + owed
+            if st.get("_view"):
+                text += ". Scope: hotfix %s's follow-up (the active scope is feature %s)" % (
+                    pathmap.hotfix_id(st["_view"]), st.get("_active") or "-")
         else:
             ev = ph.get("evidence") or []
             relied = _approval_digest(st, ph["label"])
@@ -1475,9 +1509,25 @@ def handle(hook_input):
     elif name == "HOTFIX":  # 0.9.11: the hotfix's scope id; its later lines carry it like a feature's
         payload["feature"] = pathmap.HOTFIX_PREFIX + g["id"]
         payload["hotfix"] = g["id"]
+        if not why and st.get("feature"):  # 0.9.12: it pauses the active feature and starts from the last release
+            from . import hotfix
+            left = hotfix.dirty(root)
+            if left:
+                why = ("feature %s has uncommitted changes (%s): commit them first, so the feature can resume where "
+                       "it stopped" % (st["feature"], ", ".join(left[:5])))
+            else:
+                payload["paused"] = {"feature": st["feature"], "branch": hotfix.current_branch(root),
+                                     "head": payload["source_commit"], "phase": st["current_phase"]}
+                payload["source_commit"] = st["_last_release"]
     elif st.get("feature") and name in ("APPROVE", "REOPEN", "PROCEED-PAST", "COLLAPSE", "WAIVE", "UNWAIVE",
                                          "UNCARRY", "DECIDE"):
         payload["feature"] = st["feature"]  # Amendment 2 §6: ledger lines carry the feature id
+    if not why and name == "FEATURE":
+        from . import operate  # 0.9.12: an open SEV1 incident blocks FEATURE (Amendment 4 section 3)
+        why = operate.feature_block(root, st)
+    if not why and name in ("APPROVE", "PROCEED-PAST", "COLLAPSE") and st.get("_owed"):
+        from . import hotfix  # 0.9.12: the resumed feature closes no phase until it holds the hotfix's change
+        why = hotfix.owed_reason(root, st)
     if not why and name == "COLLAPSE":
         extra, why = _collapse_gate(root, st, g["phase"])
         if extra:
@@ -1617,6 +1667,16 @@ def handle(hook_input):
                     "changed; the code is spent. Tell the operator to run STATUS." % (name, e))
     if countersigned:
         payload["countersigned"] = countersigned
+    if name == "HOTFIX" and payload.get("paused"):  # 0.9.12: the work tree goes to the last release first
+        from . import hotfix
+        err = hotfix.start(root, g["id"], payload["source_commit"])
+        if err:
+            if countersigned:
+                auto.countersign_abort(root, st["ledger_seq"] + 1)
+            _burn_all(message)
+            return _ctx("HOTFIX NOT recorded: the gate could not start branch %s at the last release %s (%s). "
+                        "Nothing changed; the code is spent." % (hotfix.branch_of(g["id"]),
+                                                                 payload["source_commit"][:12], err))
     from . import inbox  # 0.9.1: every operator line records the inbox's length and head (append-only check)
     payload["inbox"] = inbox.head(inbox.read(root))
     if name == "DECIDE":
@@ -1629,6 +1689,9 @@ def handle(hook_input):
     if rc != 0:
         if countersigned:
             auto.countersign_abort(root, st["ledger_seq"] + 1)
+        if name == "HOTFIX" and payload.get("paused"):  # 0.9.12: back where the feature was
+            from . import hotfix
+            hotfix.switch(root, payload["paused"]["branch"] or payload["paused"]["head"])
         _burn_all(message)  # including this code: a refused valid code (e.g. during a pause) must not stay live
         tail = " The stack WAS stopped and measured (%s), but nothing was recorded or tagged." % json.dumps(
             park["counts"]) if park else ""
@@ -1651,6 +1714,15 @@ def handle(hook_input):
                 st["feature"], ", ".join(f["target"] for f in files), commit[:12])
         except Exception as e:  # recorded: the ledger holds the plan; say plainly that the write failed
             merged = " The merge was RECORDED (ledger) but writing it failed: %s. Tell the operator." % e
+    resumed = ""
+    if name == "APPROVE" and g["phase"] == pathmap.RELEASE and st.get("_paused") and not st.get("_view"):
+        from . import hotfix  # 0.9.12: the hotfix is released: its feature resumes and takes the hotfix's change
+        try:
+            _ok, resumed = hotfix.resume(root, pathmap.hotfix_id(st["feature"]), st["_paused"])
+        except Exception as e:  # recorded: say plainly what is left to do
+            resumed = " The feature's resume (switch and merge) failed: %r. Tell the operator." % (e,)
+        resumed += " The hotfix's follow-up (HF8) is due within 7 days: APPROVE %s %s <code>." % (
+            pathmap.RETRO, st["feature"])
     st2, problems2 = state.current_state(root)
     if not problems2 or all("phase.yaml differs" in p for p in problems2):
         state.write_phase(root, st2)
@@ -1670,8 +1742,15 @@ def handle(hook_input):
         if fz:
             nxt += " %s." % fz
     if name in ("APPROVE", "PROCEED-PAST", "COLLAPSE"):
-        nxt += merged
-        if st.get("feature") and st2.get("feature") != st["feature"]:
+        nxt += merged + resumed
+        if resumed:
+            nxt += " Proceed with feature %s at phase %s." % (st2.get("feature"), st2["current_phase"])
+        elif st.get("_view"):
+            nxt += " Hotfix %s is complete; feature %s continues at phase %s." % (
+                pathmap.hotfix_id(st["feature"]), st2.get("feature"), st2["current_phase"])
+        elif pathmap.is_hotfix(st.get("feature")) and st2.get("feature") != st["feature"]:
+            nxt += " Hotfix %s is complete." % pathmap.hotfix_id(st["feature"])
+        elif st.get("feature") and st2.get("feature") != st["feature"]:
             nxt += " Feature %s is complete; the product's documents now include it. FEATURE <id> <code> starts " \
                    "the next one." % st["feature"]
         elif st2["current_phase"] != "done":
@@ -1714,6 +1793,13 @@ def handle(hook_input):
                "failing test first, then the fix; the gate checks both, the limits, the tests, the security delta and "
                "the regression, then the operator approves once: APPROVE %s <code>." % (
                    g["id"], st2["current_phase"], pathmap.HOTFIXES_DIR, g["id"], pathmap.HOTFIX))
+        if payload.get("paused"):
+            from . import hotfix
+            nxt += (" Feature %s is paused at phase %s. The hotfix starts from the last release (%s): the gate "
+                    "switched the work tree to branch %s there, keeping the gate's state. APPROVE %s of the hotfix "
+                    "resumes the feature on %s and merges the hotfix into it." % (
+                        payload["paused"]["feature"], payload["paused"]["phase"], payload["source_commit"][:12],
+                        hotfix.branch_of(g["id"]), pathmap.RELEASE, payload["paused"]["branch"] or "its commit"))
     if name == "REOPEN":
         nxt = " Phase %s is open again; continue from there." % g["phase"]
     if name == "APPROVE" and payload.get("policies"):

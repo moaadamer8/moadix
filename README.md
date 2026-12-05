@@ -72,8 +72,8 @@ Open Claude Code in a product's git repo and type these **as the whole message**
 |---|---|
 | `INIT <product-id> <code>` | Starts a product: creates `.sdlc/` at the repo root and the first ledger line. |
 | `STATUS` | Shows the gate's state. It starts with `INTEGRITY OK` when the ledger and state verify. |
-| `REVIEW <phase>` | Read-only. Shows the latest validator result for a phase and its digest. |
-| `APPROVE <phase> [WITH-WAIVERS] <code>` | Approves a phase. Refused, with the findings, unless the phase's validators passed on the current commit. With WITH-WAIVERS it also records, under the same code, exactly the waivers the agent proposed in `.sdlc-proposals/waivers.yaml` (REVIEW shows them); refused if one names a BLOCKER or an unknown id. |
+| `REVIEW <phase> [HF-<id>]` | Read-only. Shows the latest validator result for a phase and its digest. |
+| `APPROVE <phase> [HF-<id>] [WITH-WAIVERS] <code>` | Approves a phase. Refused, with the findings, unless the phase's validators passed on the current commit. With WITH-WAIVERS it also records, under the same code, exactly the waivers the agent proposed in `.sdlc-proposals/waivers.yaml` (REVIEW shows them); refused if one names a BLOCKER or an unknown id. `APPROVE 12 HF-<id>` approves the follow-up of a hotfix that paused a feature, while the feature runs. |
 | `REOPEN <phase> <reason> <code>` | Reopens an approved (frozen) phase. |
 | `WAIVE <id>[,<id>...] [owner=<name>] [scope=<what it covers>] [expiry=YYYY-MM-DD] reason=<text> <code>` | Waives findings for at most 180 days; owner defaults to operator, scope to the finding's document and expiry to 30 days. A gap-critic finding is named `gap-critic.<GC id>`, a carry `CARRY-<phase>-<n>`. BLOCKERs, high or critical security findings, and security, privacy or tenant-isolation carries can't be waived. |
 | `UNWAIVE <id> <code>` | Withdraws a waiver. |
@@ -81,7 +81,7 @@ Open Claude Code in a product's git repo and type these **as the whole message**
 | `PROCEED-PAST <phase> <reason> <code>` | Moves past a phase whose validators definitely failed on the current commit; the findings it passes are recorded. |
 | `COLLAPSE <phase> <code>` | Collapses the current phase when the size profile (S: phases 1, 6b, 10c) or the platform ruling declares it not applicable (see /moadix:coverage) allows it, recording the reason and the checks that will not run. |
 | `FEATURE <feature-id> <code>` | Starts a feature cycle on a released (or onboarded) product. |
-| `HOTFIX <hotfix-id> <code>` | Starts a hotfix on a released (or onboarded) product: phase HF (incident brief, failing test, fix, tests, security delta, regression; one APPROVE HF), then its release (11) and follow-up (12). |
+| `HOTFIX <hotfix-id> <code>` | Starts a hotfix on a released (or onboarded) product: phase HF (incident brief, failing test, fix, tests, security delta, regression; one APPROVE HF), then its release (11) and follow-up (12). During a feature it pauses the feature: the hotfix starts from the last release on branch hotfix/<id>, and its APPROVE 11 resumes the feature and merges the hotfix into it. |
 | `ADOPT <code>` | Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing instructions). |
 | `DECIDE <code>, then one line per item: D-<n> <option>` | Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules of the operator's own command, and reopens a closed phase that is not a mandatory gate. |
 | `PARK <code>` | Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo. |
@@ -127,6 +127,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel099/run.py       # 0.9.9: tests on the shipped images and the gate's test runner: tests.runner and tests.services build:, the images named and WARNed, /moadix:run-tests (MF-69, MF-45, MF-38, MF-39, MF-40)
 /usr/bin/python3 tests/rel0910/run.py      # 0.9.10: fix before escalating and AUTO-REOPEN (row 18): fix attempts on inbox items, the agent's reopen request and its rules, R6's budget, phase 4's threat-model comparison (Amendment 5 3.1, 3.2, 3.2.1; R6, R7)
 /usr/bin/python3 tests/rel0911/run.py      # 0.9.11: the XS size class and the hotfix lane (row 10, release 1 of 4): XS claims checked on the diff and RECLASSIFY, HOTFIX <id> <code> with phases HF, 11 and 12 and check-hotfix (Amendment 4 sections 1, 2)
+/usr/bin/python3 tests/rel0912/run.py      # 0.9.12: a hotfix pauses the active feature (ruling of 2026-12-05; branch hotfix/<id> from the last release, resume and merge, APPROVE 12 HF-<id>) and phase 13, Operate (row 10, release 2 of 4; Amendment 4 section 3)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

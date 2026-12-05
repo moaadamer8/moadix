@@ -136,6 +136,7 @@ FEATURE_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
 # the release (HF7, as phase 11) and the follow-up (HF8, in the retro's place). Its documents are in
 # sdlc/hotfixes/<id>/; in phase HF it writes phase 7's code paths and the tests (the fix lane's paths).
 HOTFIXES_DIR = "sdlc/hotfixes"
+OPERATE_DIR = "sdlc/operate"  # 0.9.12: phase 13, Operate (gate/operate.py)
 HOTFIX = "HF"
 HOTFIX_PREFIX = HOTFIX + "-"
 
@@ -267,12 +268,15 @@ class Decision(object):
         return "Decision(%s, %s)" % ("ALLOW" if self.allow else "DENY", self.klass)
 
 
-def classify(abspath, root, current_phase_id, foreign=False, phases=None, feature=None):
+def classify(abspath, root, current_phase_id, foreign=False, phases=None, feature=None, follow_ups=(),
+             operate=False):
     """Decision for writing `abspath`. root is the product repo (or None).
     current_phase_id is None when every phase is approved. foreign: root is not
     the session's product, so only tiers 1-2 (protected) apply. phases: the phase
     table in force (scope_phases; default the product's 16); feature: the active
-    feature id, when a feature cycle is running."""
+    feature id, when a feature cycle is running. follow_ups (0.9.12): the hotfixes awaiting their follow-up while
+    the feature they paused runs again; each one's phase 12 documents stay writable. operate (0.9.12): phase 13 is
+    open (the product has been released); its record, sdlc/operate/, is writable in every scope from then on."""
     phases = phases or PHASES
     labels = [p[1] for p in phases]
     for pat, klass, why in PROTECTED_EXTERNAL:
@@ -308,6 +312,11 @@ def classify(abspath, root, current_phase_id, foreign=False, phases=None, featur
         return Decision(True, "%s is in another product (%s); its phase map is enforced in its own session" % (
             rel, root), "foreign-product")
     owners = phase_owners(rel, phases)
+    if rel == OPERATE_DIR or rel.startswith(OPERATE_DIR + "/"):  # 0.9.12 (Amendment 4 section 3)
+        if operate:
+            return Decision(True, "%s is phase 13's operate record, open since the release" % rel, "operate")
+        return Decision(False, "%s is phase 13's operate record, which opens after the release (the first APPROVE "
+                               "%s)" % (rel, RELEASE), "operate-closed")
     if not owners and rel.startswith(FEATURES_DIR + "/"):
         other = rel[len(FEATURES_DIR) + 1:].split("/", 1)[0]
         if feature and other != feature:
@@ -318,6 +327,10 @@ def classify(abspath, root, current_phase_id, foreign=False, phases=None, featur
                                    "one with FEATURE <id> <code>)" % rel, "feature-none")
     if not owners and rel.startswith(HOTFIXES_DIR + "/"):  # 0.9.11
         other = rel[len(HOTFIXES_DIR) + 1:].split("/", 1)[0]
+        if HOTFIX_PREFIX + other in (follow_ups or ()) and any(glob_match(g, rel) for g in (
+                "%s/%s/%s-*.md" % (HOTFIXES_DIR, other, RETRO), "%s/%s/%s/**" % (HOTFIXES_DIR, other, RETRO))):
+            return Decision(True, "%s is hotfix %s's follow-up (HF8), due while the feature it paused runs" % (
+                rel, other), "hotfix-follow-up")
         if is_hotfix(feature) and other != hotfix_id(feature):
             return Decision(False, "%s belongs to hotfix %s, not the active hotfix %s; a finished hotfix's documents "
                                    "are frozen" % (rel, other, hotfix_id(feature)), "hotfix-other")

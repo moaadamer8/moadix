@@ -1641,6 +1641,25 @@ def coverage_doc():
          "released product's promised behaviour is a hotfix instead (`/moadix:hotfix`)." % (
              ", ".join(size_collapses("XS")) or "none"),
          "",
+         "**A hotfix pauses the feature (0.9.12).** When the operator types HOTFIX during a feature, the feature is "
+         "paused where it stands (commit its work first: HOTFIX is refused on an uncommitted tree). The gate moves "
+         "the work tree to branch `hotfix/<id>` at the last release, keeping its own state; the hotfix holds only its "
+         "fix, never the feature's commits. The hotfix's APPROVE 11 puts the work tree back on the feature's branch "
+         "and the gate merges `hotfix/<id>` into it. If that merge conflicts, the gate aborts it and the feature owes "
+         "the hotfix: no phase of the feature closes (APPROVE, COLLAPSE, PROCEED-PAST, the gate's own AUTO-CLOSE) "
+         "until HEAD holds the hotfix's release commit or its change, so port the change and its test by hand. Never "
+         "check out, merge or rebase yourself. The hotfix's follow-up, `sdlc/hotfixes/<id>/12-*.md`, stays writable "
+         "while the feature runs; the operator approves it with `APPROVE 12 HF-<id> <code>`.",
+         "",
+         "**Phase 13, Operate (0.9.12).** From the product's first release, `sdlc/operate/` is writable in every "
+         "scope: `13-operate.md` (OP1 SLOs with alert thresholds, OP2 synthetic checks of the top three journeys, OP3 "
+         "error tracking and a dated deliberate-error test, OP6 the restore drill, OP8 the cost review, OP9 feedback "
+         "items, OP10 the tool-pin and Claude Code review, each review on a stated cadence) and "
+         "`incidents/INC-n.md` (OP4; OP5 a postmortem for a resolved SEV1 or SEV2). The gate reads them as committed "
+         "when the operator sends STATUS or opens a session, and runs OP7 itself (OSV and Trivy on the released "
+         "commit, at least every 30 days). Items appear in STATUS; only an open SEV1 incident blocks FEATURE. See "
+         "`/moadix:operate`.",
+         "",
          "**Docker runs outside the sandbox only as the whole command.** The policy lets a command that starts with "
          "`docker` reach the Docker engine only when it is the entire command: no `cd`, `&&`, `;`, pipe, environment "
          "prefix or script around it (in any other form the socket is refused: `connect: operation not permitted`). "

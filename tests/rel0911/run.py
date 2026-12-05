@@ -11,7 +11,7 @@ and 2).
   reclass  a broken claim: the gate's RECLASSIFY in the journal, the feature S from then on, the first collapsed
            phase S runs reopened, countersigned by the next code; REVIEW says so; COLLAPSE of 3 is then refused;
            a forged RECLASSIFY is an integrity failure; a claim that holds writes nothing.
-  hotfix   HOTFIX <id> <code>: refused before a release, while a feature is active and for a used id; recorded
+  hotfix   HOTFIX <id> <code>: refused before a release and for a used id (a feature it pauses: 0.9.12); recorded
            with its own scope (HF, 11, 12); FEATURE and a second HOTFIX refused while it runs, a feature id HF-x
            refused; the path map; the validators and reviewers it runs; HF is a mandatory gate.
   checks   check-hotfix: HF1 the brief, HF2 the fails-then-passes proof, HF3 the limits (and the waiver), HF7 the
@@ -284,8 +284,9 @@ def test_hotfix():
     record(G, "HOTFIX before a release is refused", "NOT recorded" in ctx and "no approved baseline" in ctx, short(ctx))
     p, pid = xs_feature("hfa")
     ctx = E.prompt(p, "HOTFIX h1 %s" % E.fresh())
-    record(G, "HOTFIX while a feature is active is refused (one scope at a time)",
-           "NOT recorded" in ctx and "feature F1 is active" in ctx, short(ctx))
+    # 0.9.12 (ruling of 2026-12-05): a hotfix during a feature pauses it (tests/rel0912 covers the pause)
+    record(G, "HOTFIX while a feature is active pauses it (0.9.12; was refused in 0.9.11)",
+           "recorded" in ctx and "NOT recorded" not in ctx and "Feature F1 is paused" in ctx, short(ctx))
     p = released("hfb")
     pid = "hfbfx"
     ctx = E.prompt(p, "HOTFIX h1 %s" % E.fresh())

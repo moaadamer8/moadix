@@ -61,6 +61,7 @@ rel098|fixture|tests/rel098/run.py
 rel099|fixture|tests/rel099/run.py
 rel0910|fixture|tests/rel0910/run.py
 rel0911|fixture|tests/rel0911/run.py
+rel0912|fixture|tests/rel0912/run.py
 rel083|both|tests/rel083/run.py
 rel081|both|tests/rel081/run.py
 corpus|terminal|tests/corpus/run.py

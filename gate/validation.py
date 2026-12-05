@@ -30,6 +30,7 @@ or a failure. The verdict is "pass" only when no result is fail or unknown.
 
 The cache lives in .sdlc/cache/, which the agent cannot write (hook + sandbox).
 """
+import contextlib
 import hashlib
 import json
 import os
@@ -46,6 +47,12 @@ STALE_LOCK_SECONDS = 3 * 3600  # increment 5: phase 9's scanners and 10c's load 
 
 def cache_dir(root):
     return os.path.join(root, state.SDLC, "cache")
+
+
+def slot(label, st=None):
+    """0.9.12: the cache slot of a phase's result: the label, or `<label>.<scope>` for a scope seen through
+    state.view (a hotfix's follow-up while the feature it paused runs again)."""
+    return "%s.%s" % (label, st["_view"]) if st and st.get("_view") else label
 
 
 def cache_file(root, label):
@@ -234,8 +241,9 @@ def running(root, label):
 def read(root, label, st):
     """(status, data, detail). status: fresh | missing | running | stale | dirty | unreadable."""
     now_key = key(root, st, label)
+    sl = slot(label, st)
     try:
-        with open(cache_file(root, label), "rb") as f:
+        with open(cache_file(root, sl), "rb") as f:
             raw = f.read()
         data = json.loads(raw.decode("utf-8"))
         if not isinstance(data, dict):
@@ -245,7 +253,7 @@ def read(root, label, st):
         data = None
     except (OSError, ValueError) as e:
         return "unreadable", None, "the cached result could not be read (%s)" % type(e).__name__
-    run_for = running(root, label)
+    run_for = running(root, sl)
     if not now_key["commit"]:
         return "stale", data, "the repository has no commit yet; validators run against a commit"
     if not now_key["clean"]:
@@ -283,19 +291,26 @@ def ensure(root, st):
         status, _data, detail = read(root, label, st)
     except Exception as e:  # best effort: APPROVE fails closed on a missing result anyway
         return False, "error", repr(e)
+    for sid in st.get("_follow_ups") or []:  # 0.9.12: a hotfix's follow-up while the feature it paused runs
+        with contextlib.suppress(Exception):  # best effort, as above
+            v = state.view(st, sid)
+            if v["current_phase"] != "done" and read(root, v["current_phase"], v)[0] in ("missing", "stale"):
+                start(root, v["current_phase"], sid)
     if status in ("missing", "stale"):
         return start(root, label), status, detail
     return False, status, detail
 
 
-def start(root, label):
-    """Start the worker unless one is running. Never raises."""
-    if running(root, label) is not None:
+def start(root, label, scope=None):
+    """Start the worker unless one is running. Never raises. scope (0.9.12): a hotfix awaiting its follow-up."""
+    sl = "%s.%s" % (label, scope) if scope else label
+    if running(root, sl) is not None:
         return False
     try:
         os.makedirs(cache_dir(root), exist_ok=True)
-        with open(os.path.join(cache_dir(root), "validation-%s.log" % label), "w") as log:
-            subprocess.Popen([sys.executable, "-I", WORKER, root, label], cwd=root, stdin=subprocess.DEVNULL,
+        with open(os.path.join(cache_dir(root), "validation-%s.log" % sl), "w") as log:
+            subprocess.Popen([sys.executable, "-I", WORKER, root, label] + ([scope] if scope else []), cwd=root,
+                             stdin=subprocess.DEVNULL,
                              stdout=log, stderr=log, start_new_session=True, close_fds=True)
         return True
     except OSError:
