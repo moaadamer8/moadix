@@ -7,6 +7,8 @@ Off until the operator adopts `.sdlc-proposals/config/autonomy.yaml` (ADOPT <cod
   collapse_by_size: [10c]   # size-profile collapses the operator chose in advance (each must be one the
                             # size profile allows at the product's size)
   orchestration: off        # Amendment 5 section 6 is not built; `on` is refused
+  auto_reopen: on           # 0.9.10 (Amendment 5 3.2, R6, R7): the agent's code-free AUTO-REOPEN request
+                            # (gate/reopen.py); off when absent
 
 ADOPT refuses a file that names a mandatory gate (0, 2, 6, 11, 11b, 12, B) under auto_close or
 collapse_by_size, an unknown key, or orchestration on.
@@ -51,7 +53,7 @@ JOURNAL = "auto.jsonl"
 CONFIG = "autonomy.yaml"
 MANDATORY = state.AUTO_MANDATORY  # one definition (gate/state.py), declared in hardcoded-state-exemptions.yaml
 AUTO_VERBS = state.AUTO_VERBS  # 0.9.1: and POLICY-ACCEPT
-KEYS = ("auto_close", "auto_collapse", "collapse_by_size", "orchestration")
+KEYS = ("auto_close", "auto_collapse", "collapse_by_size", "orchestration", "auto_reopen")
 MAX_STEPS = 20
 
 
@@ -93,6 +95,8 @@ def validate_settings(doc):
         raise SettingsError("autonomy.yaml: auto_close is on, off or a list of phase labels")
     if "auto_collapse" in doc and _onoff(doc.get("auto_collapse")) is None:
         raise SettingsError("autonomy.yaml: auto_collapse is on or off")
+    if "auto_reopen" in doc and _onoff(doc.get("auto_reopen")) is None:
+        raise SettingsError("autonomy.yaml: auto_reopen is on or off")
     cs = doc.get("collapse_by_size")
     if cs is not None:
         if not isinstance(cs, list):
@@ -121,7 +125,8 @@ def settings(root):
     close = {str(x) for x in ac} if isinstance(ac, list) else (
         (_labels() - MANDATORY) if _onoff(ac) else set())
     return {"close": close - MANDATORY, "collapse": bool(_onoff(doc.get("auto_collapse"))),
-            "by_size": {str(x) for x in (doc.get("collapse_by_size") or [])} - MANDATORY}
+            "by_size": {str(x) for x in (doc.get("collapse_by_size") or [])} - MANDATORY,
+            "reopen": bool(_onoff(doc.get("auto_reopen")))}
 
 
 # ---------------------------------------------------------------- the journal
@@ -333,8 +338,11 @@ def clean(root, st, label):
     if status != "fresh":
         return reasons + ["the validators have no fresh result for this commit (%s)" % detail], extras
     # 0.9.1: a failing check the operator's DECIDE ruled broken (effect proceed-past) does not hold the phase open
+    ro = st.get("_auto_reopen") or {}
     ruled = {a.get("check"): a["id"] for a in (st.get("_decisions") or {}).values()
              if a.get("effect") == "proceed-past" and a.get("phase") == label and label != pathmap.SECURITY}
+    if label == pathmap.THREAT_MODEL and ro.get("phase") == label:
+        ruled = {}  # 0.9.10 (R7): a phase 4 the agent reopened never passes a security check by the gate's own action
     bad = [r["validator"] for r in data.get("results") or [] if r.get("result") not in ("pass", "n/a-by-profile")]
     passed_by = {v: ruled[v] for v in bad if v in ruled and
                  next(r for r in data["results"] if r["validator"] == v).get("result") == "fail"}
@@ -410,6 +418,26 @@ def clean(root, st, label):
     extras["weakening"] = {"flags": len(fl), "accepted": [{"commit": f["commit"][:12], "kind": f["kind"],
                                                            "path": f["path"], "adr": f["adr"]} for f in fl if
                                                           f.get("adr")][:20]}
+    # 0.9.10 (A5 3.2): a phase the agent reopened closes only on the paths its request declared
+    from . import reopen
+    extra_paths = reopen.undeclared(root, st, label)
+    if extra_paths:
+        reasons.append("the AUTO-REOPEN of phase %s declared %s, but the commits since changed %s too: the path map "
+                       "confirmed only the declared paths (the operator's APPROVE %s, or a new request)" % (
+                           label, ", ".join(ro.get("paths") or []) or "nothing", ", ".join(extra_paths[:6]), label))
+    if extra_paths is not None:
+        extras["auto_reopen"] = {"seq": ro.get("seq"), "finding": ro.get("finding"), "paths": ro.get("paths")}
+    # 0.9.10 (A5 3.2.1, R7): phase 4 closing again is compared with the threat model it was last closed on
+    base = (st.get("_prior_commits") or {}).get(label) if label == pathmap.THREAT_MODEL else None
+    if base:
+        tmc = reopen.threat_model_changes(root, st, base, data["key"]["commit"])
+        if tmc["weakened"]:
+            reasons.append("the threat model was weakened since phase %s last closed (escalated to the operator, "
+                           "never closed by the gate): %s" % (label, "; ".join(tmc["weakened"][:6])))
+        if tmc["unresolved"]:
+            reasons.append("an unresolved critical or high risk is escalated to the operator: %s" % "; ".join(
+                tmc["unresolved"][:6]))
+        extras["threat_model_changes"] = {k: tmc[k] for k in ("base", "added", "strengthened")}
     # budget: the gate has no critic-run limit or cost budget yet (Amendment 4 section 6 is not built)
     return reasons, extras
 
@@ -548,6 +576,10 @@ def advance(root):
                 if j:
                     written.append(j)
                 written += fix_lane(root)  # 0.9.2: each proven fix-lane commit
+                from . import reopen  # 0.9.10: the agent's AUTO-REOPEN request (Amendment 5 3.2)
+                j = reopen.process(root)
+                if j:
+                    written.append(j)
         if settings(root) is None:
             return written
         with _locked(root):

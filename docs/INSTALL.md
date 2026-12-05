@@ -273,6 +273,43 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.9 to 0.9.10
+
+0.9.10 builds row 18 of `docs/ROUND-0.9-PLAN.md`: Amendment 5 sections 3.1, 3.2 and 3.2.1, rulings R6 and R7 (decided 2026-11-28; build order ruled 2026-12-05; report: `docs/release-0.9.10-report.md`).
+
+- **Fix before escalating (3.1).** An inbox item that offers a waiver or a PROCEED-PAST must list the agent's fix attempts (`attempts: [{fix, rerun, failed}]`). The gate refuses one without them. Under fix-all, an item that offers a MAJOR for waiver is refused when the gate takes it in, not only at DECIDE.
+- **The agent's AUTO-REOPEN (3.2, R6).** Off until you adopt `auto_reopen: on` in `.sdlc-proposals/config/autonomy.yaml` (ADOPT). The agent then writes `.sdlc-proposals/reopen/<name>.yaml`, and the gate checks it against 3.2. It refuses a mandatory gate, a path the path map does not give the target phase, a path that is also a mandatory gate's, a collapsed phase, an item you answered, and a fourth correction cycle for the same issue. A refusal becomes an inbox item written by the gate. A passed request is a gate action, `AUTO-REOPEN <phase>`, countersigned by your next code like AUTO-CLOSE. The reopened phase closes by itself only on the paths the request declared.
+- **Phase 4 (3.2.1, R7).** When phase 4 closes again, the gate compares its threat model with the one it last closed on. A SEC-ID removed, a severity lowered, or a mitigation, threat, trust boundary or STRIDE category dropped or rewritten keeps phase 4 open for you. So does a new critical or high risk that is not mitigated. A check a DECIDE ruled broken does not pass a phase 4 the agent reopened.
+
+It changes `gate/inbox.py`, `gate/auto.py`, `gate/state.py` (the replay knows AUTO-REOPEN), `gate/adopt.py` (the proposal lint asks every autonomy proposal for `auto_reopen`; reopen requests are not proposals) and `gate/contract.py`, adds `gate/reopen.py` and `tests/rel0910`, and regenerates `commands/coverage.md`. `tests/rel091` gives its fixture items fix attempts. Nothing changes in the checker program, the Keychain, the managed policy or the overlay.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.10"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.10
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.10**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.10 -m "MOADIX 0.9.10" && git push origin v0.9.10`.
+
+**In a product.** Nothing changes until you adopt `auto_reopen: on`. One thing changes at once: an inbox item that offers a waiver or a PROCEED-PAST without fix attempts stays in `.sdlc-proposals/inbox/`, and REVIEW says what to add.
+
 ## Updating from 0.9.8 to 0.9.9
 
 0.9.9 builds rows 7 and 9 of `docs/ROUND-0.9-PLAN.md` as one increment (ruled 2026-12-05; report: `docs/release-0.9.9-report.md`).

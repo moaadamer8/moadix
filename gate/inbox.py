@@ -20,6 +20,10 @@ proposes the item and goes on with the work that does not depend on it:
         finding: gap-critic.GC-7-3       (finding: the finding id WAIVE would name)
         severity: MAJOR                  (finding: BLOCKER | MAJOR | MINOR | critical | high | medium | low)
         risk: unfixed-image              (risk: unfixed-image | other)
+        attempts:                        0.9.10 (Amendment 5 section 3.1): required when an option waives or
+          - fix: "..."                   proceeds past: each fix tried, the checks re-run, and why it failed
+            rerun: "..."                 (optional `commit`: the attempt's commit, which must exist)
+            failed: "..."
 
 The gate takes it in (ingest, run by the Stop hook, the validator worker and every recorded command): it checks
 the fields, gives it the next ID `D-n` (never reused), appends it to the hash-chained `.sdlc/inbox.jsonl` and
@@ -33,6 +37,11 @@ them; a file the gate writes in the product's tree is the MF-46 trap (the agent 
 so they live beside the rest of the gate's state.
 
 Answers are `DECIDE <code>` (opcmd), one `D-n <option key>` line per item.
+
+0.9.10 (Amendment 5 section 3.1, fix before escalating): an item that offers a waiver or a PROCEED-PAST lists the
+fix attempts and why each failed; under the fix-all policy an item never offers a MAJOR for waiver (12.1). The gate
+writes items of its own (`source: gate`, kind auto-refused) when it refuses an agent's AUTO-REOPEN request
+(gate/reopen.py): a refused AUTO action becomes an escalation (section 3).
 """
 import contextlib
 import datetime
@@ -54,6 +63,10 @@ BLOCKS = re.compile(r"^(?:nothing|all|phase (?:\d{1,2}[a-z]?|B))$")
 PROPOSALS = os.path.join(".sdlc-proposals", "inbox")
 MAX_TEXT = 1200
 MAX_ITEMS = 200
+MAX_ATTEMPTS = 10
+ATTEMPT_KEYS = ("fix", "rerun", "failed")
+COMMIT = re.compile(r"^[0-9a-f]{7,40}$")
+RELAXING = ("waive", "proceed-past")  # 3.1: an item offering one of these lists its fix attempts
 LOG = "inbox.jsonl"
 PENDING_MD = "DECISIONS-PENDING.md"
 REGISTRY_MD = "decisions.md"
@@ -149,12 +162,33 @@ def _text(v, name, required=True):
     return s
 
 
-def validate(doc, phases):
-    """The normalized item (no id, hash or chain), or InboxError."""
+def attempts_of(v, name="attempts"):
+    """0.9.10 (3.1): [{fix, rerun, failed[, commit]}], or InboxError."""
+    if v is None:
+        return []
+    if not isinstance(v, list) or len(v) > MAX_ATTEMPTS:
+        raise InboxError("%s must be a list of at most %d fix attempts" % (name, MAX_ATTEMPTS))
+    out = []
+    for i, a in enumerate(v):
+        if not isinstance(a, dict) or not set(ATTEMPT_KEYS) <= set(a) or set(a) - set(ATTEMPT_KEYS) - {"commit"}:
+            raise InboxError("%s %d must have fix (what you changed), rerun (the checks you ran again) and failed "
+                             "(why the fix did not clear the finding), and optionally commit" % (name, i + 1))
+        x = {k: _text(a[k], "%s %d %s" % (name, i + 1, k)) for k in ATTEMPT_KEYS}
+        if a.get("commit") not in (None, ""):
+            c = str(a["commit"]).strip().lower()
+            if not COMMIT.match(c):
+                raise InboxError("%s %d commit %r is not 7 to 40 hex digits" % (name, i + 1, a["commit"]))
+            x["commit"] = c
+        out.append(x)
+    return out
+
+
+def validate(doc, phases, fix_all=False):
+    """The normalized item (no id, hash or chain), or InboxError. `fix_all`: the adopted fix-all policy (12.1)."""
     if not isinstance(doc, dict):
         raise InboxError("an inbox item must be a YAML mapping")
     allowed = {"phase", "kind", "what", "evidence", "choice", "options", "recommendation", "why", "blocks", "check",
-               "finding", "severity", "risk", "security"}
+               "finding", "severity", "risk", "security", "attempts"}
     bad = sorted(str(k) for k in doc if k not in allowed)
     if bad:
         raise InboxError("unknown field(s) %s" % ", ".join(bad))
@@ -200,12 +234,23 @@ def validate(doc, phases):
     sev = doc.get("severity")
     if sev is not None and str(sev).lower() not in ("blocker", "major", "minor", "critical", "high", "medium", "low"):
         raise InboxError("severity %r is not BLOCKER, MAJOR, MINOR, critical, high, medium or low" % sev)
+    attempts = attempts_of(doc.get("attempts"))
+    relaxing = sorted(effects & set(RELAXING))
+    if relaxing and not attempts:
+        raise InboxError("an item that offers to %s lists the fix attempts and why each failed (Amendment 5 section "
+                         "3.1): attempts: [{fix, rerun, failed}]. Try a fix and re-run the checks first" %
+                         " or ".join(relaxing))
+    if fix_all and "waive" in effects and str(sev or "").lower() == "major":
+        raise InboxError("the fix-all policy is on: a MAJOR is never offered for waiver (Amendment 5 sections 3.1 and "
+                         "12.1). Fix it; if you cannot, offer only the strict option (the phase stays open) and other "
+                         "non-waiver options")
     return {"phase": phase, "kind": kind, "what": _text(doc.get("what"), "what"),
             "evidence": [_text(x, "evidence") for x in ev], "choice": _text(doc.get("choice"), "choice"),
             "options": norm, "recommendation": rec, "why": _text(doc.get("why"), "why"), "blocks": blocks,
             "check": _text(doc.get("check"), "check", False), "finding": _text(doc.get("finding"), "finding", False),
             "severity": str(sev).lower() if sev is not None else None,
-            "risk": _text(doc.get("risk"), "risk", False), "security": bool(doc.get("security"))}
+            "risk": _text(doc.get("risk"), "risk", False), "security": bool(doc.get("security")),
+            "attempts": attempts}
 
 
 def proposals(root):
@@ -227,9 +272,11 @@ def ingest(root, st=None):
         with contextlib.suppress(OSError):
             os.unlink(errors_path(root))
         return []
+    from . import policy
     from .v1 import hlib
     st = st or state.unverified_state(root)
     phases = [p["label"] for p in st["phases"]]
+    fix_all = policy.current(root)["fix_all"]
     added = []
     with _locked(root):
         items = read(root)
@@ -246,7 +293,11 @@ def ingest(root, st=None):
                     raise InboxError("the inbox holds %d items, the most it takes" % MAX_ITEMS)
                 with open(p, encoding="utf-8") as f:
                     doc = hlib.parse_yaml(f.read())
-                item = validate(doc, phases)
+                item = validate(doc, phases, fix_all)
+                for i, a in enumerate(item["attempts"]):
+                    if a.get("commit") and not _is_commit(root, a["commit"]):
+                        raise InboxError("attempts %d commit %s is not a commit of this repository" % (i + 1,
+                                                                                                    a["commit"]))
             except Exception as e:  # noqa: BLE001 (any reason is the agent's to fix; the gate keeps going)
                 errs[rel] = str(e)
                 continue
@@ -270,6 +321,33 @@ def ingest(root, st=None):
             os.unlink(errors_path(root))
     render(root, st)
     return added
+
+
+def _is_commit(root, c):
+    import subprocess
+    return subprocess.run([state.GIT, "-C", root, "cat-file", "-e", c + "^{commit}"],
+                          capture_output=True).returncode == 0
+
+
+def add_gate_item(root, doc, st=None):
+    """0.9.10: an item the gate itself writes (a refused AUTO action becomes an escalation, section 3). The same
+    checks as an agent's proposal, then `source: gate`. Returns its id. Raises InboxError on a broken log."""
+    st = st or state.unverified_state(root)
+    item = validate(doc, [p["label"] for p in st["phases"]])
+    with _locked(root):
+        items = read(root)
+        if check(root, items):
+            raise InboxError("the inbox log fails its integrity check; nothing is added to it")
+        if len(items) >= MAX_ITEMS:
+            raise InboxError("the inbox holds %d items, the most it takes" % MAX_ITEMS)
+        item.update(id="D-%d" % (len(items) + 1), n=len(items) + 1, source="gate",
+                    ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), proposal=None,
+                    after_seq=st.get("ledger_seq"), prev=items[-1]["hash"] if items else "GENESIS")
+        item["hash"] = _hash(item)
+        with open(log_path(root), "a", encoding="utf-8") as f:
+            f.write(json.dumps(item, sort_keys=True) + "\n")
+    render(root, st)
+    return item["id"]
 
 
 def proposal_errors(root):
@@ -347,6 +425,11 @@ def review_text(root, st, label):
     if errs:
         out += " Inbox proposals the gate refused (fix them): %s." % "; ".join(
             "%s: %s" % (k, v) for k, v in sorted(errs.items())[:6])
+    from . import reopen  # 0.9.10: a reopen request the gate could not take, and why (the agent's to fix)
+    rerrs = reopen.request_errors(root)
+    if rerrs:
+        out += " AUTO-REOPEN request(s) the gate did not take (fix them): %s." % "; ".join(
+            "%s: %s" % (k, v) for k, v in sorted(rerrs.items())[:3])
     ok, text = stop(root, st)
     if ok:
         out += " " + text
@@ -370,11 +453,29 @@ def render(root, st=None):
                                                  for o in it["options"]),
                  "- **Recommendation:** `%s`: %s" % (it["recommendation"], it["why"]),
                  "- **Blocks:** %s" % it["blocks"]]
+        if it.get("attempts"):
+            block.append("- **Fix attempts:** %s" % "; ".join(
+                "%d. %s; re-ran %s; failed: %s%s" % (i + 1, x["fix"], x["rerun"], x["failed"],
+                                                     " (commit %s)" % x["commit"][:12] if x.get("commit") else "")
+                for i, x in enumerate(it["attempts"])))
+        if it.get("source") == "gate":
+            block.append("- **Written by:** the gate")
         if a is None:
             pend += block + [""]
         else:
             reg += block + ["- **Answer:** `%s` (%s), DECIDE at ledger seq %s" % (a["key"], a["effect"], a["seq"]),
                             ""]
+    hist = st.get("_reopen_history") or {}
+    if hist:  # 0.9.10 (3.2.1): every AUTO-REOPEN keeps its registry entry beside the ledger line and the commit
+        reg += ["## Gate actions: AUTO-REOPEN", ""]
+        for issue in sorted(hist):
+            for h in hist[issue]:
+                reg.append("- **%s, phase %s** (%s): %s; from phase %s; cycle %s of %s; paths %s; commit %s; %s" % (
+                    issue, h.get("phase"), "ledger seq %s" % h["seq"] if h.get("seq") else "awaiting countersignature",
+                    h.get("why") or h.get("by"), h.get("from_phase") or "?", h.get("cycle"), h.get("budget"),
+                    ", ".join(h.get("paths") or []) or "none named", (h.get("source_commit") or "?")[:12],
+                    h.get("by")))
+        reg.append("")
     d = os.path.join(root, state.SDLC)
     for name, lines in ((PENDING_MD, pend), (REGISTRY_MD, reg)):
         tmp = os.path.join(d, name + ".tmp")

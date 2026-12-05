@@ -131,6 +131,9 @@ def item(p, name, **kw):
                        {"key": "wide", "effect": "wider-reading", "text": "count them"}],
            "recommendation": "narrow", "why": "nothing in the BRD asks for it", "blocks": "nothing"}
     doc.update(kw)
+    if "attempts" not in kw and any(o.get("effect") in ("waive", "proceed-past") for o in doc["options"]):
+        # 0.9.10 (Amendment 5 section 3.1): an item offering a waiver or PROCEED-PAST lists its fix attempts
+        doc["attempts"] = [{"fix": "tried a fix", "rerun": "the phase's checks", "failed": "the finding stayed"}]
     E.write(p, ".sdlc-proposals/inbox/%s.yaml" % name, to_yaml(doc))
 
 
@@ -392,7 +395,6 @@ def test_decide():
         record(G, "parse %r -> %s" % (msg, want), opcmd.parse(msg)[0] == want, opcmd.parse(msg))
     p = product("dc")
     approve_until(p, "dcfx", "1")
-    adopt_policies(p, "fix_all: on\n")
     item(p, "a")
     item(p, "b")
     item(p, "c", kind="finding", finding="SF-3", severity="high", security=True, what="SF-3 (src/x.ts:1)",
@@ -402,6 +404,7 @@ def test_decide():
          options=[{"key": "fix", "effect": "strict", "text": "keep open"},
                   {"key": "waive", "effect": "waive", "text": "waive it"}], recommendation="fix", why="w")
     ingest(p)
+    adopt_policies(p, "fix_all: on\n")  # 0.9.10: after the items, since fix-all now refuses a MAJOR offered for waiver
     n0 = len(E.ledger(p))
     for lines, want, name in ((["D-9 narrow"], "D-9 is not an item", "an unknown item"),
                               (["D-1 maybe"], "has no option 'maybe'", "an unknown option"),

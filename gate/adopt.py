@@ -56,9 +56,10 @@ def pending(root):
         dns.sort()
         for f in sorted(fns):
             rel = os.path.relpath(os.path.join(dp, f), d)
-            if rel not in (WAIVERS, PINS) and not rel.startswith("inbox" + os.sep):
+            if rel not in (WAIVERS, PINS) and not rel.startswith(("inbox" + os.sep, "reopen" + os.sep)):
                 # 0.7.3: proposed waivers are recorded by APPROVE <phase> WITH-WAIVERS, never adopted;
-                # 0.9.1: inbox items are taken in by the gate (gate/inbox.py), never adopted
+                # 0.9.1: inbox items are taken in by the gate (gate/inbox.py), never adopted;
+                # 0.9.10: AUTO-REOPEN requests are taken by the gate (gate/reopen.py), never adopted
                 out.append(rel)
     return out
 
@@ -195,6 +196,11 @@ def _plan_one(root, d, rel, hlib, lint=False):
                 auto.validate_settings(doc)
             except auto.SettingsError as e:
                 raise ProposalError(str(e)) from None
+            if lint and isinstance(doc, dict) and "auto_reopen" not in doc:
+                # 0.9.10 (operator, 2026-12-05): every autonomy proposal states auto_reopen, so it is one ADOPT
+                raise ProposalError("%s/%s: state `auto_reopen: on` (Amendment 5 3.2, the agent's AUTO-REOPEN) in "
+                                    "the same proposal, so the operator adopts autonomy in one ADOPT; write "
+                                    "`auto_reopen: off` only if the operator said so" % (DIR, rel))
         target = os.path.join(root, state.SDLC, "config", parts[1])
         return (rel, target, raw, {"kind": "config"})
     if rel == "product.yaml":

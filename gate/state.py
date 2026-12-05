@@ -156,7 +156,8 @@ DONE = ("APPROVED", "PROCEED-PAST", "COLLAPSED", "AUTO-CLOSED")
 # autonomy settings. AUTO-CLOSED is never APPROVED: it is shown, listed and reopened as itself.
 DECIDED = ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED")
 AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE", "POLICY-ACCEPT",  # 0.9.1: POLICY-ACCEPT (Amendment 5 12.1)
-              "FIX-LANE")  # 0.9.2: a proven fix-lane commit (gate/lane.py)
+              "FIX-LANE",  # 0.9.2: a proven fix-lane commit (gate/lane.py)
+              "AUTO-REOPEN")  # 0.9.10: the agent's code-free reopen of an earlier phase (gate/reopen.py, A5 3.2)
 AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B"})
 PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE")
 
@@ -275,6 +276,20 @@ def replay(product_id, entries, pending=(), signed=None):
 
     rejected = []
     decisions, cycles, accepts, lanes = {}, {}, [], []  # 0.9.1: DECIDE answers, AUTO-REOPEN cycles per issue (R6), POLICY-ACCEPT
+    # 0.9.10 (A5 3.2, 3.2.1): each reopen's history per issue, the open AUTO-REOPEN per scope, and the commit each
+    # phase was closed on before its last reopen (phase 4's threat model is compared with it when it closes again)
+    history, open_ro, prior = {}, {}, {}
+
+    def _reopen(sc_name, sc, e, rpl):
+        at = next((p["id"] for p in sc if p["label"] == rpl.get("phase")), None)
+        if at is not None:
+            for p in sc:
+                if p["id"] >= at and p.get("commit"):
+                    prior.setdefault(sc_name, {})[p["label"]] = p["commit"]
+        _carry_lines(sc_name, sc, "REOPEN", rpl, e)
+        _apply(sc, "REOPEN", e, rpl)
+        open_ro.pop(sc_name, None)
+
     for e in _expand(entries, pending, signed):
         verb = e["action"].split(" ", 1)[0]
         pl = decode_payload(e)
@@ -282,7 +297,18 @@ def replay(product_id, entries, pending=(), signed=None):
             fid0 = pl.get("feature")
             sc = features[fid0]["phases"] if fid0 and fid0 in features else product
             cur = _current(sc)
-            if (fid0 and (fid0 not in features or features[fid0]["status"] != "active")) or cur is None or \
+            if verb == "AUTO-REOPEN":
+                # the target: a closed (not collapsed) phase before the current one, never a mandatory gate
+                tgt = next((p for p in sc if p["label"] == pl.get("phase")), None)
+                bad = (fid0 and (fid0 not in features or features[fid0]["status"] != "active")) or cur is None or \
+                    tgt is None or tgt["id"] >= cur["id"] or tgt["status"] not in DECIDED or \
+                    pl.get("phase") in AUTO_MANDATORY or cur["label"] != pl.get("from_phase")
+                if bad:
+                    rejected.append("%s (%s): phase %s is not a closed phase before the current one, or is a "
+                                    "mandatory gate" % (e["action"], "pending" if e.get("_auto") == "pending" else
+                                                        "ledger seq %s" % e["seq"], pl.get("phase")))
+                    continue
+            elif (fid0 and (fid0 not in features or features[fid0]["status"] != "active")) or cur is None or \
                     cur["label"] != pl.get("phase") or (verb == "AUTO-CLOSE" and pl.get("phase") in AUTO_MANDATORY):
                 rejected.append("%s (%s): phase %s is not the current phase%s" % (
                     e["action"], "pending" if e.get("_auto") == "pending" else "ledger seq %s" % e["seq"],
@@ -326,6 +352,12 @@ def replay(product_id, entries, pending=(), signed=None):
                                  "fingerprints": {k: v for k, v in (pl.get("fingerprints") or {}).items() if k == wid},
                                  "carry": (pl.get("carries_waived") or {}).get(wid)}
         if verb in PHASE_VERBS:
+            if verb == "REOPEN":  # 0.9.10: remember what each reset phase was closed on
+                sc0 = features[fid]["phases"] if fid and fid in features else (None if fid else product)
+                at = next((p["id"] for p in sc0 or [] if p["label"] == pl.get("phase")), None)
+                for p in sc0 or []:
+                    if at is not None and p["id"] >= at and p.get("commit"):
+                        prior.setdefault(fid or "product", {})[p["label"]] = p["commit"]
             if fid:
                 if fid not in features or features[fid]["status"] != "active":
                     continue  # a line for a feature that is not running applies to nothing
@@ -341,6 +373,29 @@ def replay(product_id, entries, pending=(), signed=None):
             else:
                 _carry_lines("product", product, verb, pl, e)
                 _apply(product, verb, e, pl)
+            sc_name = fid or "product"
+            sc = features[fid]["phases"] if fid and fid in features else product
+            ro0 = open_ro.get(sc_name)
+            if verb == "REOPEN":  # the operator's REOPEN: the reopen is the operator's now
+                open_ro.pop(sc_name, None)
+            elif ro0 and next((p["status"] for p in sc if p["label"] == ro0["phase"]), None) in DONE:
+                open_ro.pop(sc_name, None)  # the reopened phase closed again
+        elif verb == "AUTO-REOPEN":
+            # 0.9.10 (A5 3.2): the agent's request, checked by the gate (gate/reopen.py); counted toward R6
+            sc_name = fid if fid in features else "product"
+            sc = features[fid]["phases"] if fid in features else product
+            rpl = {"phase": pl.get("phase"), "reason": "AUTO-REOPEN for %s (%s)" % (pl.get("finding"),
+                                                                                     pl.get("why") or "")}
+            _reopen(sc_name, sc, e, rpl)
+            iss = str(pl.get("issue") or pl.get("finding") or "")
+            cycles[iss] = cycles.get(iss, 0) + 1 + len(pl.get("attempts") or [])
+            history.setdefault(iss, []).append({
+                "seq": e["seq"], "phase": pl.get("phase"), "from_phase": pl.get("from_phase"), "why": pl.get("why"),
+                "cycle": cycles[iss], "budget": pl.get("budget"), "paths": pl.get("paths"),
+                "source_commit": pl.get("source_commit"), "by": "AUTO-REOPEN (agent request)"})
+            open_ro[sc_name] = {"phase": pl.get("phase"), "finding": pl.get("finding"), "paths": pl.get("paths") or [],
+                                "source_commit": pl.get("source_commit"), "seq": e["seq"],
+                                "closed_commit": pl.get("closed_commit")}
         elif verb == "WAIVE":
             # 0.6.4 (F-5): one WAIVE line may carry several ids (payload `ids`); each is its own waiver.
             ids = pl.get("ids") if isinstance(pl.get("ids"), list) and pl.get("ids") else [pl.get("id")]
@@ -382,10 +437,12 @@ def replay(product_id, entries, pending=(), signed=None):
                 rpl = {"phase": ro["phase"], "reason": "AUTO-REOPEN for %s" % ", ".join(ro.get("items") or [])}
                 sc_name = fid if fid in features else "product"
                 sc = features[fid]["phases"] if fid in features else product
-                _carry_lines(sc_name, sc, "REOPEN", rpl, e)
-                _apply(sc, "REOPEN", e, rpl)
+                _reopen(sc_name, sc, e, rpl)
                 for iss in ro.get("issues") or []:
                     cycles[str(iss)] = cycles.get(str(iss), 0) + 1
+                    history.setdefault(str(iss), []).append({
+                        "seq": e["seq"], "phase": ro["phase"], "cycle": cycles[str(iss)], "budget": 3,
+                        "by": "DECIDE %s" % ", ".join(ro.get("items") or [])})
         elif verb == "PARK":
             parked = {"seq": e["seq"], "at": e["ts"], "commit": pl.get("source_commit"),
                       "counts": pl.get("counts") or {}}
@@ -422,6 +479,9 @@ def replay(product_id, entries, pending=(), signed=None):
         "_auto_rejected": rejected,
         "_decisions": decisions,
         "_reopen_cycles": cycles,
+        "_reopen_history": history,
+        "_auto_reopen": open_ro.get(active or "product"),
+        "_prior_commits": prior.get(active or "product") or {},
         "_policy_accepts": accepts,
         "_fix_lane": lanes,
     }
