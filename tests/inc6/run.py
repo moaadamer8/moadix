@@ -711,7 +711,7 @@ def test_triage():
             {"id": "v3:u2", "severity": "MEDIUM", "confidence": "LOW", "path": "src/b.js", "line": 2, "title": "maybe"},
             {"id": "v3:c3", "severity": "HIGH", "confidence": "HIGH", "panel": {"true": 3, "voters": 3},
              "path": "src/b.js", "line": 2, "title": "real injection"}]}, f)
-    pretool(p, "Skill", {"skill": "moadix:request-review"})
+    pretool(p, "Skill", {"skill": "moadix:request-review", "args": "9"})  # 0.9.8 (MF-72): the current phase
     res = wait_scan(p)
     fs = {f["plugin_id"]: f for f in (res or {}).get("findings") or []}
     record(G, "an unconfirmed finding keeps the plugin's severity and is marked unconfirmed (no longer rewritten)",

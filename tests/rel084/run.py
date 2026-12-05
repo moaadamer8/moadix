@@ -231,7 +231,8 @@ def calls():
 
 def request_review(p):
     payload = {"hook_event_name": "PreToolUse", "session_id": "r84", "cwd": p, "tool_name": "Skill",
-               "tool_input": {"skill": "moadix:request-review"}}
+               "tool_input": {"skill": "moadix:request-review",  # 0.9.8 (MF-72): the current phase
+                              "args": state.current_state(p)[0]["current_phase"]}}
     E.hook("pretool", payload)
 
 

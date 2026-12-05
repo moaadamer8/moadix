@@ -538,7 +538,8 @@ def wait_scan(p, budget=60):
 
 
 def request_review(p):
-    return pretool(p, "Skill", {"skill": "moadix:request-review"})
+    # 0.9.8 (MF-72): the argument is the current phase
+    return pretool(p, "Skill", {"skill": "moadix:request-review", "args": state.current_state(p)[0]["current_phase"]})
 
 
 def test_claude_security():
