@@ -356,6 +356,11 @@ def unfixed_key(u):
       image config, so Docker's ID and trivy's change on every run. A new installed version is a new finding.
     The ID stays in the evidence (`digest`) for tracing."""
     if u.get("dockerfile"):
+        # 0.9.7 (MF-67): an image built at a compose build.target is bound to (Dockerfile, target): the same file at
+        # another stage is another image. With no target the key is the 0.8.2 one, so earlier acceptances still hold.
+        if u.get("stage"):
+            return ("built", str(u.get("cve")), str(u.get("package")), str(u.get("installed")), str(u.get("dockerfile")),
+                    str(u.get("stage")))
         return ("built", str(u.get("cve")), str(u.get("package")), str(u.get("installed")), str(u.get("dockerfile")))
     return ("image", str(u.get("cve")), str(u.get("package")), str(u.get("digest")))
 
@@ -392,9 +397,10 @@ def unfixed_text(data):
     if not un:
         return ""
     rows = ["%s [%s] %s@%s in %s (%s)%s" % (u.get("cve"), u.get("severity"), u.get("package"), u.get("installed"),
-                                          u.get("image"), "Dockerfile %s, this build %s" % (
-                                              u.get("dockerfile"), u.get("digest")) if u.get("dockerfile")
-                                          else u.get("digest"),
+                                          u.get("image"), "Dockerfile %s%s, this build %s%s" % (
+                                              u.get("dockerfile"), " target %s" % u["stage"] if u.get("stage") else "",
+                                              u.get("digest"), "; %s" % u["rating"] if u.get("rating") else "")
+                                          if u.get("dockerfile") else u.get("digest"),
                                           " accepted at ledger seq %s" % u["accepted_seq"] if u.get("accepted_seq")
                                           else " NOT YET ACCEPTED") for u in un]
     return "%s (%d, set sha256 %s): %s. APPROVE %s records this set as the operator's acceptance" % (

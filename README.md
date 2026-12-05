@@ -121,6 +121,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel094/run.py       # 0.9.4: pins: the vulnerability database age limit, the stale-pin preflight (MF-81), the pin helper and its proposal check
 /usr/bin/python3 tests/rel095/run.py       # 0.9.5: the preflight before the critic and request-review (SI-4, MF-41): contract lints, static traceability from phase 7, proposal lints; SEC-IDs in the coverage map (Amendment 4 proposal 9, MF-73)
 /usr/bin/python3 tests/rel096/run.py       # 0.9.6: tests/run-all.sh (Amendment 4 proposal 13): every suite in the plan, one summary line, stop at the first failing suite, preconditions in one line
+/usr/bin/python3 tests/rel097/run.py       # 0.9.7: scanner accuracy: Trivy and OSV joined (the higher rating), OSV asked by source package, unmatched packages fail, root compose builds and build.target, unfixed Unknown (MF-76, 77, 67, 70, 68)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

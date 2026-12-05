@@ -612,8 +612,8 @@ def start_live(r, root, pt, export_tar, tmp, net):
     for name, svc in proj["services"].items():
         src = doc["services"][name]
         if "build" in src:
-            ctx, dockerfile = compose_build(src["build"])
-            build_image(r, pt, export_tar, tmp, name, ctx, dockerfile, svc["image"])
+            ctx, dockerfile, stage = compose_build(src["build"])
+            build_image(r, pt, export_tar, tmp, name, ctx, dockerfile, svc["image"], target=stage)
         argv = svc.get("command") or []
         argv = argv if isinstance(argv, list) else str(argv).split()
         r.execute(svc["image"], [str(x) for x in argv], "L", [], network=net, env=svc.get("environment") or {},
@@ -624,17 +624,22 @@ def start_live(r, root, pt, export_tar, tmp, net):
 
 
 def compose_build(build):
-    """(context, dockerfile) of a compose service's `build:`."""
+    """(context, dockerfile, target or None) of a compose service's `build:`. 0.9.7 (MF-67, MF-70): the target is
+    kept, and every gate build passes it as --target."""
     b = build if isinstance(build, dict) else {"context": build}
-    return str(b.get("context") or "."), str(b.get("dockerfile") or "Dockerfile")
+    return str(b.get("context") or "."), str(b.get("dockerfile") or "Dockerfile"), \
+        (str(b["target"]) if b.get("target") else None)
 
 
-def build_image(r, pt, export_tar, tmp, name, ctx, dockerfile, tag):
+def build_image(r, pt, export_tar, tmp, name, ctx, dockerfile, tag, target=None):
     """Build one of the product's Dockerfiles from the HEAD export, tagged `tag`, in run `r` (section 3.9). 0.8.2:
     shared by the live gates and check-trivy's scan of the images the gate builds. Raises Refused (with .log on a
     failed build)."""
     text = _member(export_tar, os.path.normpath(os.path.join(ctx, dockerfile)))
     probs = confined.dockerfile_problems(text, pt)
+    if target and str(target).lower() not in confined.stage_names(text):  # 0.9.7: as the engine would refuse it
+        probs.append("build target %s is not a stage of %s (its stages: %s)" % (
+            target, os.path.normpath(os.path.join(ctx, dockerfile)), ", ".join(confined.stage_names(text)) or "none named"))
     if probs:
         raise confined.Refused("%s's Dockerfile: %s" % (name, "; ".join(probs)))
     # 0.7.9: the engine builds the Dockerfile with the run's labels set first in every stage, so every image the
@@ -658,7 +663,8 @@ def build_image(r, pt, export_tar, tmp, name, ctx, dockerfile, tag):
             r.end_step(*step)
             raise
     try:
-        args, envb = confined.build_argv(r.id, tag, dockerfile, confined.limits("build", pt), pt, network=bnet)
+        args, envb = confined.build_argv(r.id, tag, dockerfile, confined.limits("build", pt), pt, network=bnet,
+                                         target=target)
         with open(ctx_tar, "rb") as f:
             p = subprocess.run([r.d] + args, stdin=f, capture_output=True,
                                timeout=confined.limits("build", pt)["wall_s"], env=dict(os.environ, **envb))

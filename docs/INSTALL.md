@@ -273,6 +273,44 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.6 to 0.9.7
+
+0.9.7 builds row 6 of `docs/ROUND-0.9-PLAN.md`, scanner accuracy (ruled 2026-12-05; report: `docs/release-0.9.7-report.md`).
+
+- **Trivy and OSV joined.** check-trivy asks osv.dev about every package it lists, by source package for OS packages (`libssl3` is asked about as `openssl`) and by purl for npm packages. Each finding takes the higher of the two ratings, and the line names both, for example `Trivy Medium, OSV Critical (… CVSS 9.4); taken as Critical`. What only OSV knows is a finding too, and a fix OSV knows makes a finding fixable (MF-76, MF-77).
+- **No silent gaps.** An OS package that cannot be asked about (no source package, or an OS osv.dev does not cover) fails as `osv:unmatched`. osv.dev unreachable is UNKNOWN. check-osv also asks about the OS packages of committed CycloneDX SBOMs by source package.
+- **Unknown with no fix** is now residual risk like an unfixed High. REVIEW 9 lists it, and APPROVE 9 accepts it (MF-68).
+- **The root compose file** (`compose.yaml` or `docker-compose.yml`) is built and scanned too (MF-67). A compose `build.target` is passed as `--target` in every gate build, and the live checks accept it (MF-70). An acceptance of an image built at a target names the target, and earlier acceptances still hold.
+
+It changes `gate/v1/check_scanners.py`, `gate/v1/check_exec.py`, `gate/confined.py`, `gate/validation.py` and `gate/opcmd.py`. It adds `gate/v1/osvq.py` and `tests/rel097`, and updates the test engine double. The gate's own process now queries `api.osv.dev`, a host the policy and the osv-scanner pin already allow. Nothing changes in the hook's rules, the checker program, the Keychain, the managed policy or the overlay.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.7"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code. `release-0.9.7` contains 0.9.6: if 0.9.6 is not on master yet, this merge brings both.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.7
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.7**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.6 -m "MOADIX 0.9.6" release-0.9.6 && git tag -a v0.9.7 -m "MOADIX 0.9.7" && git push origin v0.9.6 v0.9.7`.
+
+**In a product.** Phase 9's next check-trivy can find more than before: OS packages rated higher by OSV, CVEs filed under source packages, and the images the root compose file builds. Those are real findings. Fix them in the fix lane, or accept unfixed ones with APPROVE 9. A product whose image uses an OS osv.dev does not cover sees `osv:unmatched` until the gate's table has a row for it.
+
 ## Updating from 0.9.5 to 0.9.6
 
 0.9.6 builds row 13 of `docs/ROUND-0.9-PLAN.md` (Amendment 4 proposal 13, ruled 2026-12-05; report: `docs/release-0.9.6-report.md`). It adds `tests/run-all.sh`, which runs every suite and prints one summary line. From this release on, step 2 of each update is that one command.

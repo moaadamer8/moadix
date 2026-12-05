@@ -379,6 +379,13 @@ def main():
         built, base = built
         tag = (opt(a, "-t") or [None])[0]
         text = dockerfile_text(data, (opt(a, "-f") or ["Dockerfile"])[0])
+        target = (opt(a, "--target") or [None])[0]
+        if target:  # 0.9.7: as the engine, a target must name a stage; the image is that stage (its text up to the next FROM)
+            names = [m.group(1).lower() for m in re.finditer(r"(?im)^\s*FROM\s+\S+(?:\s+\S+)*?\s+AS\s+(\S+)\s*$", text)]
+            if target.lower() not in names:
+                return refuse("ERROR: failed to build: target stage \"%s\" could not be found" % target)
+            m = re.search(r"(?ims)^\s*FROM\s+.*?\s+AS\s+%s\s*$.*?(?=^\s*FROM\s|\Z)" % re.escape(target), text)
+            text = text[:m.end()]
         for i, labels in enumerate(built):
             last = i == len(built) - 1
             s.setdefault("images", []).append({"id": "sha256:%064x" % (len(s.get("images") or []) + 1),

@@ -448,9 +448,9 @@ def unfixed_payload(data):
     un = (data or {}).get("unfixed") or []
     if not un:
         return None
-    keep = ("cve", "severity", "package", "installed", "image", "digest", "dockerfile", "scan_date")
-    return {"sha256": validation.unfixed_digest(un),
-            "findings": [{k: u.get(k) for k in keep if k != "dockerfile" or u.get(k)} for u in un]}
+    keep = ("cve", "severity", "package", "installed", "image", "digest", "dockerfile", "stage", "scan_date")
+    return {"sha256": validation.unfixed_digest(un),  # 0.9.7: a built image's stage (target) is part of its key
+            "findings": [{k: u.get(k) for k in keep if k not in ("dockerfile", "stage") or u.get(k)} for u in un]}
 
 
 def _proceed_gate(root, st, label):

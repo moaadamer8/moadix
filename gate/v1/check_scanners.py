@@ -267,6 +267,29 @@ def run_osv(root, out, notes):
                 findings.append((sev, ids[0] if ids else "?", "%s@%s in %s (cvss %s)" % (
                     pk.get("name"), pk.get("version"), src, g.get("max_severity") or "none")))
     notes.append("osv-scanner checked every lockfile in the HEAD tree against osv.dev")
+    # 0.9.7 (MF-77): osv-scanner matches an SBOM's distribution packages by their binary name (libssl3), while OSV
+    # files the advisories under the source package (openssl). The gate asks osv.dev itself, by source package, for
+    # every distribution package of each committed CycloneDX SBOM; a package it cannot ask about fails.
+    import osvq
+    have = {(f[1], f[2].split("@", 1)[0]) for f in findings}
+    for dp, _dn, fn in os.walk(tree):
+        for n in sorted(fn):
+            if not re.search(r"(?i)(\.cdx\.json|\.cyclonedx\.json|(^|[._-])bom\.json|sbom[^/]*\.json)$", n):
+                continue
+            path = os.path.join(dp, n)
+            try:
+                doc = read_json(path)
+            except (OSError, ValueError):
+                continue
+            if not isinstance(doc, dict) or doc.get("bomFormat") != "CycloneDX":
+                continue
+            try:
+                found, snotes = osvq.sbom_findings(doc, os.path.relpath(path, tree))
+            except osvq.Unavailable as e:
+                raise toolrun.ToolUnavailable("osv.dev could not be read for %s's distribution packages: %s" % (
+                    os.path.relpath(path, tree), e)) from None
+            notes.extend(snotes)
+            findings += [f for f in found if (f[1], f[2].split("@", 1)[0]) not in have]
     # 0.9.4: osv-scanner queries osv.dev live, so its database is as of the query
     DB_DATES["osv-scanner"] = "osv.dev queried live at %s (0.0 days old, limit %d)" % (
         time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), toolrun.db_age_limit(PHASE))
@@ -280,8 +303,13 @@ def trivy_findings(doc, label):
         tgt = res.get("Target") or "?"
         for v in res.get("Vulnerabilities") or []:
             out.append((str(v.get("Severity") or "UNKNOWN").lower(), v.get("VulnerabilityID") or "?",
-                        "%s %s@%s in %s%s" % (label, v.get("PkgName"), v.get("InstalledVersion"), tgt,
-                                              " (fixed in %s)" % v["FixedVersion"] if v.get("FixedVersion") else "")))
+                        "%s %s@%s in %s%s%s%s" % (label, v.get("PkgName"), v.get("InstalledVersion"), tgt,
+                                              " (fixed in %s)" % v["FixedVersion"] if v.get("FixedVersion") else "",
+                                              # 0.9.7 (MF-76): the two ratings when they differ, and where a
+                                              # finding or its fix came from OSV alone
+                                              "; %s" % v["MoadixSeverity"] if v.get("MoadixSeverity") else "",
+                                              "; %s" % (v.get("MoadixOSV") or v.get("MoadixFixed"))
+                                              if v.get("MoadixOSV") or v.get("MoadixFixed") else "")))
         for m in res.get("Misconfigurations") or []:
             if str(m.get("Status") or "FAIL") != "FAIL":
                 continue
@@ -298,7 +326,9 @@ def trivy_findings(doc, label):
 # recorded in the ledger. The security report's Residual risk lines are documentation, never acceptance. A fixed
 # version keeps it a failure (never waivable); every scan reads the fresh trivy result, so a finding that gets a fix
 # fails from that scan on.
-UNFIXED_SEV = ("critical", "high")
+# 0.9.7 (MF-68): an Unknown-severity vulnerability with no fixed version is the same kind of residual risk as an
+# unfixed High (unrated distribution advisories, Debian TEMP- IDs): into the unfixed set, accepted only by APPROVE 9.
+UNFIXED_SEV = ("critical", "high", "unknown")
 REPORT_NAME = "09-security-report.md"
 UNFIXED_LINES: list = []   # 0.8.2: "UNFIXED <json>" lines, one per unfixed finding (gate/validate.py collects them)
 PENDING_UNFIXED: list = []  # 0.8.2: the findings that are unfixed and not in the set the last APPROVE 9 accepted
@@ -313,11 +343,48 @@ def image_identity(doc):
     return digest, str(doc.get("CreatedAt") or "") or time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
 
 
-def split_unfixed(doc, img, digest=None, dockerfile=None):
-    """(findings, unfixed) for one image report: every High/Critical vulnerability without a FixedVersion moves out
-    of the findings into unfixed, with its CVE, package, installed version, image, digest and scan date. `digest`
-    (a built image's ID, from the engine) overrides the report's; `dockerfile` (a built image's Dockerfile path,
-    from the repository root) is what its acceptance binds to (validation.unfixed_key)."""
+def osv_join(doc, label, notes):
+    """0.9.7 (MF-76, MF-77): `doc` (a trivy report made with --list-all-pkgs) joined with osv.dev, in place: each
+    vulnerability's Severity becomes the higher of Trivy's and OSV's (the difference noted in MoadixSeverity), what
+    only OSV reports is added as a Result of its own, and OSV's fixed version counts. Returns the findings for
+    distribution packages OSV cannot be asked about (never counted as clean). osv.dev unreadable is UNKNOWN."""
+    import osvq
+    try:
+        osv, extra, unmatched, jnotes = osvq.join(doc, label)
+    except osvq.Unavailable as e:
+        raise toolrun.ToolUnavailable("osv.dev could not be read to rate %s's packages: %s" % (label, e)) from None
+    notes += jnotes
+    for res in doc.get("Results") or []:
+        for v in res.get("Vulnerabilities") or []:
+            names = [v.get("PkgName"), str(v.get("PkgID") or "").split("@", 1)[0], v.get("SrcName")]
+            ids = [v.get("VulnerabilityID")] + osvq.CVE.findall(json.dumps(v.get("VendorIDs") or []))
+            hit = None
+            for i in ids:
+                for n in names:
+                    got = osv.get((i, n))
+                    if got and (not hit or osvq.ORDER.index(got[0]) > osvq.ORDER.index(hit[0])):
+                        hit = got
+            sev, why = osvq.merged(v.get("Severity"), hit)
+            if why:
+                v["Severity"], v["MoadixSeverity"] = sev.upper(), why
+            if hit and hit[3] and not str(v.get("FixedVersion") or "").strip():
+                v["FixedVersion"], v["MoadixFixed"] = hit[3], "fixed version from OSV %s" % hit[2]
+    if extra:
+        by = {}
+        for v in extra:
+            by.setdefault(v.pop("Target"), []).append(v)
+        for tgt, vulns in sorted(by.items()):
+            doc.setdefault("Results", []).append({"Target": "%s (OSV only)" % tgt, "Vulnerabilities": vulns})
+    return [("high", "osv:unmatched", "%s %s@%s in %s: %s, so osv.dev cannot be asked about it; it is not counted "
+             "as clean" % (label, u["package"], u["version"], u["target"], u["why"])) for u in unmatched]
+
+
+def split_unfixed(doc, img, digest=None, dockerfile=None, target=None):
+    """(findings, unfixed) for one image report: every High/Critical (0.9.7: or Unknown) vulnerability without a
+    FixedVersion moves out of the findings into unfixed, with its CVE, package, installed version, image, digest and
+    scan date. `digest` (a built image's ID, from the engine) overrides the report's; `dockerfile` (a built image's
+    Dockerfile path, from the repository root) and `target` (its build stage, 0.9.7) are what its acceptance binds
+    to (validation.unfixed_key)."""
     found, when = image_identity(doc)
     digest = digest or found
     findings, unfixed = [], []
@@ -326,13 +393,18 @@ def split_unfixed(doc, img, digest=None, dockerfile=None):
         vulns = []
         for v in res.get("Vulnerabilities") or []:
             sev = str(v.get("Severity") or "").lower()
+            sev = sev if sev in toolrun.SEVERITIES else "unknown"
             if sev in UNFIXED_SEV and not str(v.get("FixedVersion") or "").strip():
                 unfixed.append({"cve": str(v.get("VulnerabilityID") or "?"), "severity": sev,
                                 "package": str(v.get("PkgName") or "?"),
                                 "installed": str(v.get("InstalledVersion") or ""), "image": img,
                                 "digest": digest, "target": str(res.get("Target") or "?"), "scan_date": when})
+                if v.get("MoadixSeverity"):
+                    unfixed[-1]["rating"] = v["MoadixSeverity"]
                 if dockerfile:
                     unfixed[-1]["dockerfile"] = dockerfile
+                    if target:
+                        unfixed[-1]["stage"] = target
             else:
                 vulns.append(v)
         keep["Vulnerabilities"] = vulns
@@ -421,7 +493,7 @@ def check_unfixed(root, unfixed, notes):
     for u in unfixed:
         ok = validation.unfixed_key(u) in accepted
         UNFIXED_LINES.append("UNFIXED " + json.dumps(dict(
-            {k: u[k] for k in ("cve", "severity", "package", "installed", "image", "digest", "dockerfile", "scan_date")
+            {k: u[k] for k in ("cve", "severity", "package", "installed", "image", "digest", "dockerfile", "stage", "rating", "scan_date")
              if k in u}, accepted_seq=seq if ok else None), sort_keys=True))
         what = "image %s %s@%s (%s, scanned %s): no fixed version" % (
             u["image"], u["package"], u["installed"],
@@ -454,31 +526,43 @@ def _is_dockerfile(rel):
     return b == "Dockerfile" or b.startswith("Dockerfile.") or b.endswith(".Dockerfile")
 
 
+ROOT_COMPOSE = ("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml")
+
+
 def built_targets(root, pt):
-    """[(what, context, dockerfile)] at HEAD, without repeats (a compose build of the root Dockerfile is the
-    shipped image)."""
+    """[(what, context, dockerfile, target or None)] at HEAD, without repeats (a compose build of the root Dockerfile
+    is the shipped image). 0.9.7 (MF-67): the `build:` entries of the repository's root compose file (the stack the
+    operator runs) are built and scanned beside live.compose's, and a compose build.target is kept (MF-70), so the
+    stage scanned is the stage Compose builds; the same Dockerfile at two targets is two images."""
     files = set(toolrun.tracked(root))
     out, seen = [], set()
 
-    def add(what, ctx, df):
-        key = (os.path.normpath(ctx), os.path.normpath(df))
+    def add(what, ctx, df, target=None):
+        key = (os.path.normpath(ctx), os.path.normpath(df), (target or "").lower())
         if key not in seen and os.path.normpath(os.path.join(ctx, df)) in files:
             seen.add(key)
-            out.append((what, ctx, df))
+            out.append((what, ctx, df, target))
     add("shipped image (Dockerfile)", ".", "Dockerfile")
-    rel = str((pt.get("live") or {}).get("compose") or "")
-    if rel and rel in files and not rel.startswith("/") and ".." not in rel.split("/"):
-        import hlib
+    live = str((pt.get("live") or {}).get("compose") or "")
+    import hlib
+    for rel in [live] + [c for c in ROOT_COMPOSE if c != live]:
+        if not rel or rel not in files or rel.startswith("/") or ".." in rel.split("/"):
+            continue
         try:
             doc = hlib.load_yaml(os.path.join(root, rel)) or {}
         except Exception:
             doc = {}
+        base = os.path.dirname(rel)
         for name, svc in sorted(((doc.get("services") or {}) if isinstance(doc, dict) else {}).items()):
             if isinstance(svc, dict) and "build" in svc:
                 b = svc["build"] if isinstance(svc["build"], dict) else {"context": svc["build"]}
                 ctx, df = str(b.get("context") or "."), str(b.get("dockerfile") or "Dockerfile")
+                tgt = str(b["target"]) if b.get("target") else None
+                if rel != live:  # a root compose file's context is relative to the file, which is at the root
+                    ctx = os.path.normpath(os.path.join(base, ctx)) if base else ctx
                 if not ctx.startswith("/") and ".." not in ctx.split("/") and "://" not in ctx:
-                    add("compose build %s (%s)" % (name, os.path.normpath(os.path.join(ctx, df))), ctx, df)
+                    add("compose build %s (%s%s, %s)" % (name, os.path.normpath(os.path.join(ctx, df)),
+                                                          " target %s" % tgt if tgt else "", rel), ctx, df, tgt)
     for f in sorted(files):
         if f.startswith("tests/gate/") and _is_dockerfile(f):
             add("gate test image (%s)" % f, ".", f)
@@ -507,10 +591,10 @@ def scan_built(root, out, cache, scan, pt, targets, notes, run_id=None):
             r.sweep_stale()
         except confined.Unavailable as e:
             raise toolrun.ToolUnavailable("the images the gate builds cannot be scanned: %s" % e) from None
-        for i, (what, ctx, df) in enumerate(targets):
+        for i, (what, ctx, df, stage) in enumerate(targets):
             tag = "moadix/%s-scan%d:%s" % (run_id, i + 1, run_id)
             try:
-                check_exec.build_image(r, pt, export, tmp, what, ctx, df, tag)
+                check_exec.build_image(r, pt, export, tmp, what, ctx, df, tag, target=stage)
             except confined.Refused as e:
                 tail = ""
                 if getattr(e, "log", None):
@@ -537,11 +621,13 @@ def scan_built(root, out, cache, scan, pt, targets, notes, run_id=None):
             if rc != 0 or not os.path.exists(rep):
                 raise RuntimeError("trivy image (built %s) exited %d: %s" % (what, rc, (se or so).strip()[-300:]))
             files.append(("trivy-built-%d.json" % (i + 1), rep, info))
-            found, unf = split_unfixed(read_json(rep), "built " + what, digest=digest,
-                                       dockerfile=os.path.normpath(os.path.join(ctx, df)))
+            doc = read_json(rep)
+            findings += osv_join(doc, "built " + what, notes)  # 0.9.7 (MF-76, MF-77)
+            found, unf = split_unfixed(doc, "built " + what, digest=digest,
+                                       dockerfile=os.path.normpath(os.path.join(ctx, df)), target=stage)
             findings += found
             unfixed += unf
-            built.append({"image": what, "context": ctx, "dockerfile": df, "digest": digest,
+            built.append({"image": what, "context": ctx, "dockerfile": df, "target": stage, "digest": digest,
                           "scan_date": image_identity(read_json(rep))[1], "report": "trivy-built-%d.json" % (i + 1)})
         rep = os.path.join(out, "trivy-built.json")
         with open(rep, "w") as f:
@@ -575,7 +661,9 @@ def trivy_prepare(out):
     if prob:
         raise RuntimeError("trivy: %s" % prob)
     DB_DATES["trivy"] = "%s (%.1f days old, limit %d)" % (meta.get("UpdatedAt"), age, limit)
+    # 0.9.7: --list-all-pkgs, so every package (with its source package) can be asked about at osv.dev
     return cache, ["--scanners", "vuln,misconfig,secret", "--format", "json", "--ignorefile", "/dev/null",
+                   "--list-all-pkgs",
                    "--skip-db-update", "--skip-java-db-update", "--skip-check-update", "--exit-code", "0"] + base
 
 
@@ -591,7 +679,9 @@ def run_trivy(root, out, notes):
     if rc != 0 or not os.path.exists(rep):
         raise RuntimeError("trivy fs exited %d: %s" % (rc, (se or so).strip()[-300:]))
     files.append(("trivy-fs.json", rep, info))
-    findings += trivy_findings(read_json(rep), "fs")
+    doc = read_json(rep)
+    findings += osv_join(doc, "fs", notes)
+    findings += trivy_findings(doc, "fs")
     images = [str(i) for i in (toolrun.product_tools(root).get("images") or [])]
     unfixed = []
     for i, img in enumerate(images):
@@ -601,7 +691,9 @@ def run_trivy(root, out, notes):
         if rc != 0 or not os.path.exists(rep):
             raise RuntimeError("trivy image %s exited %d: %s" % (img, rc, (se or so).strip()[-300:]))
         files.append(("trivy-image-%d.json" % (i + 1), rep, info))
-        found, unf = split_unfixed(read_json(rep), img)
+        doc = read_json(rep)
+        findings += osv_join(doc, img, notes)
+        found, unf = split_unfixed(doc, img)
         findings += found
         unfixed += unf
     notes.append("trivy scanned the HEAD tree (vuln, misconfig, secret) and %d declared image(s)%s" % (
@@ -618,7 +710,7 @@ def run_trivy(root, out, notes):
         with open(rep, "w") as f:
             json.dump({"unfixed": unfixed}, f, indent=2, sort_keys=True)
         files.append(("trivy-unfixed.json", rep, info))
-        notes.append("%d high/critical image vulnerability(ies) with no fixed version (residual risk, listed in "
+        notes.append("%d high, critical or unknown image vulnerability(ies) with no fixed version (residual risk, listed in "
                      "trivy-unfixed.json)" % len(unfixed))
         findings += check_unfixed(root, unfixed, notes)
     return findings, files

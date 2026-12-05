@@ -56,6 +56,7 @@ rel093|fixture|tests/rel093/run.py
 rel094|fixture|tests/rel094/run.py
 rel095|fixture|tests/rel095/run.py
 rel096|fixture|tests/rel096/run.py
+rel097|fixture|tests/rel097/run.py
 rel083|both|tests/rel083/run.py
 rel081|both|tests/rel081/run.py
 corpus|terminal|tests/corpus/run.py

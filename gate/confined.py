@@ -246,9 +246,11 @@ def compose_project(doc, run_id, lim, internal_network=None):
             b = svc["build"]
             b = {"context": b} if isinstance(b, str) else (b or {})
             for k in b:
-                if k not in ("context", "dockerfile"):
+                if k not in ("context", "dockerfile", "target"):  # 0.9.7 (MF-70): a target is passed as --target
                     probs.append("service %s: build.%s is refused (no args from the environment, secrets, ssh, "
                                  "network or caches)" % (sname, k))
+            if "target" in b and not TARGET.match(str(b.get("target") or "")):
+                probs.append("service %s: build.target %r is not a stage name" % (sname, b.get("target")))
             ctx = str(b.get("context") or ".")
             if ctx.startswith("/") or ".." in ctx.split("/") or "://" in ctx:
                 probs.append("service %s: build context %s is outside the export" % (sname, ctx))
@@ -599,14 +601,28 @@ def build_network(product_tools=None):
     return net
 
 
-def build_argv(run_id, tag, dockerfile, lim, product_tools=None, network=None):
+TARGET = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$")
+
+
+def stage_names(text):
+    """0.9.7: the `AS <name>` names of a Dockerfile's stages, lower-cased, in order."""
+    return [m.group(2).lower() for m in FROM.finditer(text or "") if m.group(2)]
+
+
+def build_argv(run_id, tag, dockerfile, lim, product_tools=None, network=None, target=None):
     """`docker build -` reading the export as a tar on stdin (section 3.9). With build.network: registry,
     `network` is the run's internal build network, joined to the allowlisting egress proxy, and the build
-    reaches the registries only through it (0.7.4: the name used to be one no step created)."""
+    reaches the registries only through it (0.7.4: the name used to be one no step created). 0.9.7 (MF-67, MF-70):
+    `target`, a compose service's build.target, is passed as --target, so the gate builds the stage Compose
+    builds."""
     net = build_network(product_tools)
     args = (((product_tools or {}).get("build") or {}).get("args") or {})
     out = ["build", "-", "-f", dockerfile, "-t", tag, "--label", "moadix.run=%s" % run_id, "--pull=false",
            "--memory", "%dm" % lim["memory_mb"]]
+    if target:
+        if not TARGET.match(str(target)):
+            raise Refused("build target %r is not a stage name" % target)
+        out += ["--target", str(target)]
     for k, v in sorted(args.items()):
         if SECRETISH.search(str(k)) or SECRETISH.search(str(v)):
             raise Refused("build arg %s looks like a secret; builds get no secrets" % k)
