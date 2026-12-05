@@ -553,8 +553,8 @@ def test_freshness():
     record(G, "Addition 1: a one-byte change to a phase document makes the result stale",
            rows and rows[0][1] == "stale" and "changed since" in rows[0][2][0], rows)
     tied = {n: verify.tied_to_head(r) for n, r in verify.roles().items()}
-    record(G, "the roles tied to HEAD are exactly live-verifier, baseline-verifier and sf-triager (docset None)",
-           {n for n, t in tied.items() if t} == {"live-verifier", "baseline-verifier", "sf-triager"} and
+    record(G, "the roles tied to HEAD are exactly live-verifier, baseline-verifier, sf-triager and (0.9.14) SV18's three audit roles (docset None)",
+           {n for n, t in tied.items() if t} == {"live-verifier", "baseline-verifier", "sf-triager", "sa-hunter", "sa-coverage-critic", "sa-verifier"} and
            verify.docset(q, cur(q), "live-verifier", verify.roles()["live-verifier"], "", "HEAD", []) == (None, None),
            tied)
     contract_fixture.critic(E, q, "0", extra={"docset_sha256": "0" * 64})

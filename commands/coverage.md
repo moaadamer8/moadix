@@ -74,7 +74,7 @@ Every phase (Baseline and feature cycles too) leaves three things beside its doc
 
 **Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a note there would reach later sessions without the operator. A lasting instruction goes in `.sdlc-proposals/standing.md` for the operator to ADOPT.
 
-- **S** (at most about five entities, no payments, one locale, low risk). N/A by default: B17 (the 100x growth path only), B24, H17, H22, H23, T19, L20, L22 (the formal proof of each invariant only), U17, V13, TS10, CL3 (the soak test only), CL6, RL3, RL7, RL8, all of phase 11b if no mobile. Turned on: ASVS L1 (T20), ZAP passive baseline (SV7), timed restore drill (RL13). Bars relaxed (quantities only): R2 2 to 3 real products; B13 at least 2 competitors.
+- **S** (at most about five entities, no payments, one locale, low risk). N/A by default: B17 (the 100x growth path only), B24, H17, H22, H23, T19, L20, L22 (the formal proof of each invariant only), U17, V13, TS10, CL3 (the soak test only), CL6, RL3, RL7, RL8, SV18, BL16, all of phase 11b if no mobile. Turned on: ASVS L1 (T20), ZAP passive baseline (SV7), timed restore drill (RL13). Bars relaxed (quantities only): R2 2 to 3 real products; B13 at least 2 competitors.
 - **M** (multi-tenant or payments, RTL, public users). N/A by default: H23 if no mobile, T19 if no ai, L22 (the formal proof of each invariant only), RL3 (the provenance attestation only), RL8. Turned on: ASVS L2 (T20), pytm threat model as code (T3), Stryker mutation score of at least 70% on critical modules (TS10), Schemathesis contract tests (TS8), soak test (CL3), Lighthouse CI assertions (LV8).
 - **L** (regulated data, high scale, native apps). N/A by default: none. Turned on: ASVS L2 or L3 (T20), PASTA threat analysis (T3), one or two formal invariants (L22), Stryker mutation score of at least 80% (TS10), fault injection (CL6), canary or blue-green release (RL8), SLSA provenance (RL3), full phase 11b (SR1).
 
@@ -172,7 +172,7 @@ Defers: X8.1 exploratory and live checks -> phase 10a; X8.2 load and concurrency
 
 ### Phase 9 Security Verification (role: AppSec engineer)
 
-SV1 scope and ASVS level · SV2 SAST · SV3 SCA · SV4 secrets in full history · SV5 container images · SV6 config/IaC · SV7 DAST passive baseline (ZAP) · SV8 API negative and fuzz tests · SV9 authz/IDOR evidence · SV10 authentication, sessions, tokens · SV11 CycloneDX SBOM (Trivy) · SV12 licence allow-list · SV13 headers, TLS, cookies · SV14 evidence for every SEC-ID · SV15 triage of SF-n findings · SV16 human residual-risk acceptance · SV17 MASVS or N/A
+SV1 scope and ASVS level · SV2 SAST · SV3 SCA · SV4 secrets in full history · SV5 container images · SV6 config/IaC · SV7 DAST passive baseline (ZAP) · SV8 API negative and fuzz tests · SV9 authz/IDOR evidence · SV10 authentication, sessions, tokens · SV11 CycloneDX SBOM (Trivy) · SV12 licence allow-list · SV13 headers, TLS, cookies · SV14 evidence for every SEC-ID · SV15 triage of SF-n findings · SV16 human residual-risk acceptance · SV17 MASVS or N/A · SV18 deep security audit (security-audit skill: hunter, coverage critic, verifier; 0.9.14)
 
 Critic BLOCKER: unresolved Critical/High; unverified authz or tenant control.
 
@@ -235,7 +235,7 @@ Defers: nothing.
 
 ### Phase B Baseline (role: staff engineer doing technical due diligence on an existing codebase)
 
-BL1 system inventory · BL2 as-is C4 (LikeC4) · BL3 dependency graph and cycles · BL4 dead code · BL5 as-is schema · BL6 API inventory and drift · BL7 as-is BRD/PRD, each item tagged observed / inferred / unknown · BL8 test inventory (+ mutation on hotspots) · BL9 hotspots (churn × complexity from `git log --numstat`) · BL10 security baseline (phase 9 scanners) · BL11 as-is threat model (pytm) · BL12 ops baseline · BL13 known gaps and risks · BL14 characterization tests for top hotspots · BL15 frozen baseline tag. Also: the gate runs the product's existing test suite in the declared non-production environment
+BL1 system inventory · BL2 as-is C4 (LikeC4) · BL3 dependency graph and cycles · BL4 dead code · BL5 as-is schema · BL6 API inventory and drift · BL7 as-is BRD/PRD, each item tagged observed / inferred / unknown · BL8 test inventory (+ mutation on hotspots) · BL9 hotspots (churn × complexity from `git log --numstat`) · BL10 security baseline (phase 9 scanners) · BL11 as-is threat model (pytm) · BL12 ops baseline · BL13 known gaps and risks · BL14 characterization tests for top hotspots · BL15 frozen baseline tag. Also: the gate runs the product's existing test suite in the declared non-production environment · BL16 deep security audit of the existing code (SV18's three roles in phase B; 0.9.14)
 
 Critic BLOCKER: inferred behaviour presented as fact.
 

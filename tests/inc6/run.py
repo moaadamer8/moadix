@@ -486,6 +486,9 @@ def test_onboarding():
            rc == 1 and "SEC-001 is open" in out and "never against production" in out and "looks like a secret" in out,
            fails(out))
     write_all(p, docs)
+    # 0.9.14 (Amendment 4 section 12): at size M phase B also runs SV18's deep security audit (topic BL16); this
+    # suite is about onboarding, so the operator's recorded N/A turns it off here (tests/rel0914 covers the audit)
+    E.write(p, ".sdlc/config/coverage-overrides.yaml", "na:\n  - topic: BL16\n    reason: covered by tests/rel0914\n")
     E.commit(p, "baseline with real citations")
     rc, out = check(p, "check_baseline")
     record(G, "the baseline with real citations passes check-baseline", rc == 0 and "every claim cites code" in out,

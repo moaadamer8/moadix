@@ -389,7 +389,7 @@ def group_restrict(p):
     record(G, "plugin agents: one per role, tool list without Agent, Edit, MCP or web tools; the probe has Read only; "
               "the live verifier (increment 5) has Read/Grep/Glob/Write plus pinned Playwright MCP tools only; the "
               "increment-6 triager and baseline verifier have no Skill",
-           sorted(agents) == ["ac-coverage-critic", "code-reviewer", "design-reviewer", "typescript-reviewer"] and
+           sorted(agents) == ["ac-coverage-critic", "code-reviewer", "design-reviewer", "sa-coverage-critic", "sa-hunter", "sa-verifier", "typescript-reviewer"] and
            tools_ok and live_ok and noskill_ok and re.search(r"^tools: Read$", probe, re.M),
            sorted(agents) + ["live-verifier", "replacement-probe"])
 

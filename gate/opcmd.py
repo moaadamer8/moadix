@@ -776,6 +776,14 @@ def _verifier_finding(root, wid, extra=None):
     m = VERIFIER_FINDING.match(wid)
     if m and m.group("role") in verify.roles() and verify.roles()[m.group("role")].get("critic"):
         return _critic_finding(root, m.group("role"), m.group("fid"), extra)
+    if m and m.group("role") in verify.roles() and verify.roles()[m.group("role")].get("audit"):
+        # 0.9.14 (Amendment 4 section 12): SV18's records are waived as sa-verifier.SA-<n>
+        if verify.roles()[m.group("role")]["audit"] != "verifier":
+            return None, "SV18's records are waived through its verifier: %s.SA-<n>" % verify.audit_name("verifier")
+        st, problems = state.current_state(root)
+        if problems:
+            return None, "gate state failed its integrity check"
+        return verify.audit_record(root, st, m.group("fid"))
     if m and m.group("role") in verify.roles():
         role = verify.roles()[m.group("role")]
         ef = verify.evidence_file(root, str(role["phase"]), m.group("role"))

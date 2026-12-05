@@ -793,6 +793,8 @@ phases:
         title: "human residual-risk acceptance"
       - id: SV17
         title: "MASVS or N/A"
+      - id: SV18
+        title: "deep security audit (security-audit skill: hunter, coverage critic, verifier; 0.9.14)"
   "10a":
     name: "Live Verification"
     role: "QA lead / exploratory tester"
@@ -1071,6 +1073,8 @@ phases:
         title: "characterization tests for top hotspots"
       - id: BL15
         title: "frozen baseline tag. Also: the gate runs the product's existing test suite in the declared non-production environment"
+      - id: BL16
+        title: "deep security audit of the existing code (SV18's three roles in phase B; 0.9.14)"
 carry:
   # 0.7.0 (docs/critic-convergence-design.md): the hard rules every CARRY finding is held to. A gap that
   # matches no `defers` rule of its phase is judged at the current phase exactly as before 0.7.0
@@ -1167,6 +1171,10 @@ sizes:
         reason: "Size S default: a small product is rolled back as a whole (RL6); per-feature kill switches are not required."
       - topic: RL8
         reason: "Size S default: canary and blue-green releases are required only at size L."
+      - topic: SV18
+        reason: "Size S default (Amendment 4 section 12): the deep security audit runs at sizes M and L; the phase-9 scanners, Claude Security and SV1-SV17 still apply. The operator turns SV18 on for a small product that needs it."
+      - topic: BL16
+        reason: "Size S default (Amendment 4 section 12): the deep security audit runs at sizes M and L; the security baseline (BL10) still applies. The operator turns BL16 on when the existing code needs it."
       - phase: "11b"
         when: no-mobile
         reason: "Size S default with no mobile client in the platform ruling: there is no store release, so every phase-11b topic is N/A."

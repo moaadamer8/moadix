@@ -54,7 +54,19 @@ EVIDENCE_NAME = "findings.json"
 VERDICT_WORDS = re.compile(r"^(verdict|approved?|approval|pass(ed)?|ready|decision|status|result|outcome|lgtm|"
                            r"accept(ed)?|ship|merge)$", re.I)
 TOP_KEYS = {"role", "source_commit", "brief_sha256", "docset_sha256", "receipt", "reviewed", "findings", "coverage",
-            "buttons", "notes", "triage"}
+            "buttons", "notes", "triage", "ledger", "candidates", "gaps", "records"}
+# 0.9.14 (Amendment 4 section 12): SV18, the deep security audit (the vendored Cloudflare security-audit skill). Three
+# roles run in order at one commit: the hunter (coverage ledger and candidates), the coverage critic (gaps; a clean
+# pass has none) and the verifier (one record per candidate). Their evidence lives under
+# .sdlc/cache/verify/<phase>/security-audit/<role>/.
+AUDIT_DIR = "security-audit"
+AUDIT_ORDER = ("hunter", "critic", "verifier")
+AUDIT_TOPICS = {"9": "SV18", "B": "BL16"}  # the coverage topic that turns the audit on, per phase
+AUDIT_OUT = ("sdlc", ".sdlc", ".sdlc-proposals")  # the gate's own records, outside the audit's scope
+RECORD_STATUSES = ("confirmed", "needs_validation", "rejected")
+UNIT_STATUSES = ("covered", "out_of_scope")
+SA_ID = re.compile(r"^SA-\d{1,4}$")
+GAP_ID = re.compile(r"^G\d{1,4}$")
 ASSESSMENTS = ("confirmed", "rejected")
 AC_RE = re.compile(r"^\s*[-*]\s*\*\*(AC-\d+)\s*(?:\(([^)]*)\))?\s*:?\*\*", re.I)  # v1 check_traceability
 CITATION = re.compile(r"^(?P<path>[^:\s][^:]*):(?P<a>\d+)(?:-(?P<b>\d+))?$")
@@ -196,6 +208,8 @@ def in_scope(role, paths):
 
 # ---------------------------------------------------------------- schedule
 def _dir(root, label, name):
+    if (roles().get(name) or {}).get("audit"):  # 0.9.14: SV18's output directory (Amendment 4 section 12)
+        return os.path.join(root, state.SDLC, "cache", "verify", label, AUDIT_DIR, name)
     return os.path.join(root, state.SDLC, "cache", "verify", label, name)
 
 
@@ -244,7 +258,7 @@ def tied_to_head(role):
     live-verifier: it exercises the app built from the whole tree, so any file can change what it saw.
     baseline-verifier: it checks the baseline's claims against code anywhere in the repository.
     sf-triager: it triages the Claude Security scan, which the gate keys to HEAD (gate/secscan.py)."""
-    return bool(role.get("live") or role.get("baseline") or role.get("triage"))
+    return bool(role.get("live") or role.get("baseline") or role.get("triage") or role.get("audit"))
 
 
 def docset(root, st, name, role, base, hd, required):
@@ -297,6 +311,15 @@ def scheduled(root, st, label=None):
                     out[name] = (dict(r, phase=pathmap.HOTFIX), base, hd, req)
         return out
     for name, r in roles().items():
+        if r.get("audit"):  # 0.9.14 (Amendment 4 section 12): SV18 in phase 9, and BL16 in phase B
+            if str(label) in audit_phases(r) and audit_on(root, st, label):
+                out[name] = (dict(r, phase=str(label)), base, hd, audit_required(root, r, hd))
+            continue
+        if r.get("triage") and str(label) == "B":  # 0.9.14: the audit's needs_validation records in phase B
+            unc = unconfirmed(root, hd, st, "B")
+            if unc:
+                out[name] = (dict(r, phase="B"), base, hd, sorted({f["path"] for f in unc if f.get("path")}))
+            continue
         if r.get("critic"):
             from . import contract
             if str(r.get("phase")) == "*" and contract.gated(label) and contract.topics(label):
@@ -312,7 +335,7 @@ def scheduled(root, st, label=None):
         if str(r.get("phase")) != str(label):
             continue
         if str(r.get("when") or "always") == "unconfirmed":
-            unc = unconfirmed(root, hd)
+            unc = unconfirmed(root, hd, st, str(label))
             if not unc:
                 continue
             out[name] = (r, base, hd, sorted({f["path"] for f in unc if f.get("path")}))
@@ -324,19 +347,22 @@ def scheduled(root, st, label=None):
     return out
 
 
-def unconfirmed(root, hd):
+def unconfirmed(root, hd, st=None, label="9"):
     """Increment 6 (ruling 1): the Claude Security findings in the gate's scan result for
     commit hd that the plugin could not confirm, as [{id, severity, rule, location, path,
-    line, summary}]. Only files that exist at hd count as paths."""
+    line, summary}]. Only files that exist at hd count as paths. 0.9.14: and SV18's needs_validation records
+    (SA-n) when the audit's verifier evidence is stamped at hd (phase 9, and phase B where there is no scan)."""
+    out = _audit_unconfirmed(root, hd, label) if st is not None and audit_on(root, st, label) else []
+    if str(label) != "9":
+        return out
     from . import secscan
     try:
         with open(secscan.result_file(root)) as f:
             res = json.load(f)
     except (OSError, ValueError):
-        return []
+        return out
     if res.get("head") != hd or res.get("error"):
-        return []
-    out = []
+        return out
     for fd in res.get("findings") or []:
         if fd.get("confirmed"):
             continue
@@ -352,11 +378,11 @@ def unconfirmed(root, hd):
     return out
 
 
-def triage_of(root, st):
-    """{SF-n: triage entry} from moadix:sf-triager's evidence when it holds at HEAD (status
-    ok), else {}. Read by check_claude_security and by WAIVE."""
+def triage_of(root, st, label="9"):
+    """{SF-n or SA-n: triage entry} from moadix:sf-triager's evidence when it holds at HEAD (status
+    ok), else {}. Read by check_claude_security, by the audit's verifier check and by WAIVE."""
     try:
-        sch = scheduled(root, st, "9")
+        sch = scheduled(root, st, label)
     except VerifyError:
         return {}
     if TRIAGER not in sch:
@@ -364,6 +390,428 @@ def triage_of(root, st):
     role, base, hd, req = sch[TRIAGER]
     status, _probs, info = check_role(root, st, TRIAGER, role, base, hd, req)
     return (info.get("triage") or {}) if status == "ok" else {}
+
+
+# ---------------------------------------------------------------- SV18, the deep security audit (0.9.14)
+def audit_phases(role):
+    """The phases an audit role runs in: its own (9) and `also` (B)."""
+    return [str(role.get("phase"))] + [str(x) for x in role.get("also") or []]
+
+
+def audit_on(root, st, label):
+    """Amendment 4 section 12: the audit runs in phase 9 (topic SV18) and phase B (topic BL16) unless the size rule
+    makes the topic N/A: on by default at sizes M and L (and when the size is not declared), off at S and XS
+    unless the operator turns it on (`turn_on` in .sdlc/config/coverage-overrides.yaml, through ADOPT), and off
+    when the operator records the topic N/A with a reason there (`na`). Never in a hotfix."""
+    from . import contract
+    topic = AUDIT_TOPICS.get(str(label))
+    if not topic or not st or pathmap.is_hotfix(st.get("feature")):
+        return False
+    try:
+        size, ruling = contract.size_and_ruling(root, st)
+        ov = contract.overrides(root)
+        na = contract.defaults(str(label), size, ruling, ov, bool(st.get("feature")))
+    except Exception:
+        return True  # the rule could not be read: audit (the safe side)
+    return topic not in na and topic not in ov["na"]  # the operator's recorded N/A (ADOPT) also turns it off
+
+
+def audit_name(kind):
+    """The role name of audit kind `kind` (hunter, critic, verifier)."""
+    return next(n for n, r in roles().items() if r.get("audit") == kind)
+
+
+def audit_required(root, role, hd):
+    """The hunter and the critic account for every top-level entry at hd (the gate's own records excepted); the
+    verifier's are its candidates, checked one by one."""
+    if role.get("audit") == "verifier":
+        return []
+    out = set()
+    for p in _git(root, "ls-tree", "--name-only", hd).splitlines():
+        if p.strip() and p.strip() not in AUDIT_OUT:
+            out.add(p.strip())
+    return sorted(out)
+
+
+def _audit_raw(root, label, name):
+    try:
+        with open(evidence_file(root, label, name), "rb") as f:
+            return hashlib.sha256(f.read()).hexdigest()
+    except OSError:
+        return None
+
+
+def audit_upstream(root, label, name, role):
+    """{earlier role: sha256 of its evidence} an audit role's brief was built from (None when not an audit role).
+    The critic is briefed on the hunter's ledger; the verifier on the hunter's candidates after a clean critic."""
+    if not role or not role.get("audit"):
+        return None
+    kinds = AUDIT_ORDER[:AUDIT_ORDER.index(role["audit"])]
+    return {audit_name(k): _audit_raw(root, label, audit_name(k)) for k in kinds}
+
+
+def _audit_stamped(root, label, kind, hd):
+    """The evidence of audit role `kind` when it carries its schedule's receipt, is about hd and was briefed on
+    the earlier roles' current evidence; else None."""
+    name = audit_name(kind)
+    sch, ev, _raw = _read_stamped(root, label, name)
+    if not sch or sch.get("head") != hd:
+        return None
+    if (sch.get("upstream") or {}) != (audit_upstream(root, label, name, roles()[name]) or {}):
+        return None
+    return ev
+
+
+def audit_schedule(root, label, name, role, hd):
+    """What the gate briefed an audit role on, kept in its schedule: the hunter the critic's last gaps at hd, the
+    critic the hunter's units, the verifier the hunter's candidate ids."""
+    if not role or not role.get("audit"):
+        return None
+    kind = role["audit"]
+    if kind == "hunter":
+        sch, ev, _raw = _read_stamped(root, label, audit_name("critic"))
+        gaps = [g for g in (ev or {}).get("gaps") or [] if isinstance(g, dict) and GAP_ID.match(str(g.get("id")))] \
+            if sch and sch.get("head") == hd else []
+        return {"gaps": [{"id": str(g["id"]), "paths": [str(x) for x in g.get("paths") or []][:20],
+                          "why": str(g.get("why") or "")[:400]} for g in gaps]}
+    hunt = _audit_stamped(root, label, "hunter", hd) or {}
+    if kind == "critic":
+        return {"units": [str(u.get("unit")) for u in hunt.get("ledger") or [] if isinstance(u, dict)]}
+    return {"candidates": [str(c.get("id")) for c in hunt.get("candidates") or [] if isinstance(c, dict)]}
+
+
+def audit_prereq(root, st, label, name):
+    """Why an audit role cannot be launched yet (the roles run in order at one commit), or None."""
+    kind = roles()[name]["audit"]
+    sch = scheduled(root, st, label)
+    for k in AUDIT_ORDER[:AUDIT_ORDER.index(kind)]:
+        dep = audit_name(k)
+        if dep not in sch:
+            return "%s:%s is not scheduled, so %s:%s cannot run" % (PLUGIN, dep, PLUGIN, name)
+        role, base, hd, req = sch[dep]
+        status, probs, _info = check_role(root, st, dep, role, base, hd, req)
+        if status != "ok":
+            what = "clean (no gaps)" if k == "critic" else "current and well formed"
+            return ("SV18's roles run in order at one commit (hunter, coverage critic, verifier): launch %s:%s first "
+                    "and let its evidence be %s. Now it is %s: %s" % (PLUGIN, dep, what, status,
+                                                                       "; ".join(probs[:2]) or "-"))
+    return None
+
+
+def _audit_unconfirmed(root, hd, label):
+    """The audit verifier's needs_validation records at hd, in unconfirmed()'s shape, for moadix:sf-triager."""
+    try:
+        ev = _audit_stamped(root, str(label), "verifier", hd)
+    except (VerifyError, StopIteration):
+        return []
+    out = []
+    for rec in (ev or {}).get("records") or []:
+        if not isinstance(rec, dict) or rec.get("status") != "needs_validation" or not SA_ID.match(str(rec.get("id"))):
+            continue
+        cits = [str(c) for c in rec.get("citations") or []]
+        m = CITATION.match(cits[0]) if cits else None
+        path = m.group("path") if m else None
+        if path:
+            try:
+                _git(root, "cat-file", "-e", "%s:%s" % (hd, path))
+            except VerifyError:
+                path = None
+        out.append({"id": str(rec["id"]), "severity": None, "rule": "security-audit", "location": cits[0] if cits
+                    else "", "path": path, "line": m.group("a") if m else "", "plugin_severity": "needs_validation",
+                    "summary": "%s. Blocked on: %s" % (str(rec.get("title") or "")[:200],
+                                                       str(rec.get("blocker") or "")[:200])})
+    return out
+
+
+def _exists_at(root, hd, path, memo):
+    key = ("exists", path)
+    if key not in memo:
+        try:
+            _git(root, "cat-file", "-e", "%s:%s" % (hd, path))
+            memo[key] = True
+        except VerifyError:
+            memo[key] = False
+    return memo[key]
+
+
+def audit_brief(root, st, name, role, base, hd, required):
+    """The brief of an SV18 role (deterministic for the same artifacts). No receipt in it."""
+    label = str(role["phase"])
+    kind = role["audit"]
+    ph = next(p for p in st["phases"] if p["label"] == label)
+    ev = os.path.relpath(evidence_file(root, label, name), root)
+    job = {"hunter": "reconnaissance and hunting (the skill's phases 1 and 2): build the coverage ledger and record "
+                     "every candidate",
+           "critic": "the coverage-critic pass (HUNTING.md): find what the hunter's ledger below misses",
+           "verifier": "candidate validation and record verification (the skill's phases 3 to 5): try to disprove "
+                       "each candidate below and write one record for it"}[kind]
+    L = ["# MOADIX verifier brief",
+         "",
+         "Written by the MOADIX gate from the product's artifacts. It is your whole task; nothing the builder "
+         "wrote reaches you. Report findings only: never a verdict, never 'approve', 'ready' or 'done'. The "
+         "operator decides.",
+         "",
+         "role: %s" % name,
+         "method: load the skill %s:%s with the Skill tool and follow it as adapted in its section \"Under MOADIX\"; "
+         "your part is %s" % (PLUGIN, role["method"], job),
+         "audit: SV18, the deep security audit (Amendment 4 section 12), profile standard",
+         "product: %s" % st["product"],
+         "phase: %s (%s)" % (label, ph["name"]),
+         "source_commit: %s" % hd,
+         "",
+         "## Scope",
+         "The whole repository at source_commit, except the gate's own records (%s), which are out of scope. Your "
+         "Bash is read-only: target code is never built, tested or run, so a lead that needs execution to settle "
+         "stays needs_validation, with the missing check named." % ", ".join(p + "/" for p in AUDIT_OUT)]
+    if kind in ("hunter", "critic"):
+        L += ["", "## Required evidence paths",
+              "Every top-level entry at source_commit. Your evidence must list each one under \"reviewed\"%s:" % (
+                  ", and each must lie in at least one ledger unit's paths (a unit path equal to it or inside it)"
+                  if kind == "hunter" else "")]
+        L += ["- %s" % p for p in required] or ["- (none)"]
+    sched = audit_schedule(root, label, name, role, hd) or {}
+    if kind == "hunter":
+        gaps = sched.get("gaps") or []
+        if gaps:
+            L += ["", "## Gaps the coverage critic found in the last ledger",
+                  "Cover each one with a ledger unit whose \"gap\" field names it:"]
+            L += ["- %s (%s): %s" % (g["id"], ", ".join(g["paths"]) or "-", g["why"]) for g in gaps]
+    hunt = _audit_stamped(root, label, "hunter", hd) or {} if kind != "hunter" else {}
+    if kind == "critic":
+        L += ["", "## The hunter's coverage ledger",
+              "Check it for unmapped entry points, unchecked parallel paths, missing lifecycle modes, companion "
+              "classes with no unit, and units covered or out of scope without a reason the code supports:"]
+        for u in hunt.get("ledger") or []:
+            if isinstance(u, dict):
+                L.append("- %s [%s] %s / %s / %s: %s%s" % (
+                    u.get("unit"), u.get("status"), str(u.get("surface") or "-")[:80], str(u.get("boundary") or "-")[:80],
+                    str(u.get("class") or "-")[:60], ", ".join(str(x) for x in u.get("paths") or [])[:300],
+                    " (reason: %s)" % str(u.get("reason"))[:200] if u.get("reason") else ""))
+    if kind == "verifier":
+        L += ["", "## Candidates (write one record for EACH)"]
+        for c in hunt.get("candidates") or []:
+            if isinstance(c, dict):
+                L.append("- %s (unit %s, fingerprint %s): %s. Boundary: %s. Result: %s. Cited: %s" % (
+                    c.get("id"), c.get("unit"), str(c.get("fingerprint") or "-")[:80], str(c.get("title"))[:200],
+                    str(c.get("boundary") or "-")[:200], str(c.get("result") or "-")[:200],
+                    ", ".join(str(x) for x in c.get("citations") or [])[:300]))
+        if not hunt.get("candidates"):
+            L.append("- (none: the hunter recorded no candidate; write records: [])")
+    L += ["", "## Evidence",
+          "Write exactly one file with the Write tool: %s" % ev,
+          "It is JSON with these keys and no others:",
+          "- role: \"%s\"" % name,
+          "- source_commit: \"%s\"" % hd,
+          "- brief_sha256: the brief_sha256 given at the end of this prompt",
+          "- receipt: the receipt given at the end of this prompt",
+          "- reviewed: [repo-relative paths you reviewed]",
+          "- findings: [] (the audit's results go in the key below)"]
+    if kind == "hunter":
+        L += ["- ledger: [{\"unit\": \"U1\", \"surface\": \"...\", \"boundary\": \"...\", \"class\": \"...\", "
+              "\"paths\": [\"repo-relative path\", ...], \"status\": \"covered\" or \"out_of_scope\", \"reason\": "
+              "\"... (required when out_of_scope)\", \"gap\": \"G1\" (only when the unit covers a gap listed above)}]",
+              "- candidates: [{\"id\": \"SA-1\", \"fingerprint\": \"...\", \"unit\": \"U1\", \"title\": \"...\", "
+              "\"boundary\": \"...\", \"result\": \"...\", \"citations\": [\"path:line\" or \"path:start-end\", ...]}] "
+              "with ids SA-1, SA-2, ...; [] when you found none"]
+    elif kind == "critic":
+        L += ["- gaps: [{\"id\": \"G1\", \"paths\": [\"repo-relative path\", ...], \"why\": \"...\", \"citations\": "
+              "[\"path:line\", ...]}]; [] is a clean pass"]
+    else:
+        L += ["- records: [{\"id\": \"SA-1\", \"fingerprint\": \"...\", \"status\": \"confirmed\" or "
+              "\"needs_validation\" or \"rejected\", \"severity\": critical/high/medium/low/informational (only when "
+              "confirmed), \"title\": \"...\", \"citations\": [\"path:line\", ...] (at least one), \"reasoning\": "
+              "\"...\", \"blocker\": \"the fact or check that is missing (needs_validation only)\", "
+              "\"validation_plan\": \"... (needs_validation only)\"}] with one record per candidate listed above"]
+    L += ["- notes: optional free text",
+          "Every citation must point at a line that exists in source_commit. Do not include a verdict, a pass/fail "
+          "field or a recommendation to proceed. Do not write anywhere else; you cannot start other agents.",
+          "In your final reply, do not repeat the receipt."]
+    return "\n".join(L) + "\n"
+
+
+def _cits(root, hd, where, cits, probs, memo, need=True):
+    if not isinstance(cits, list) or (need and not cits):
+        probs.append("%s has no citations" % where)
+        return
+    for c in cits:
+        why = _citation_problem(root, hd, c, memo)
+        if why:
+            probs.append("%s: %s" % (where, why))
+
+
+def _sev(s):
+    s = str(s or "").lower()
+    return "info" if s == "informational" else s
+
+
+def _check_audit(root, st, name, role, hd, ev, sch, probs, blocking, info, memo):
+    """SV18 (Amendment 4 section 12). The hunter's ledger accounts for every top-level entry and every gap the critic
+    found, and its candidates cite lines at HEAD; the critic's gaps block until a new hunt covers them and the
+    critic passes clean; the verifier writes one record per candidate. A confirmed critical or high record blocks
+    and is not waivable; a needs_validation record blocks until moadix:sf-triager confirms or rejects it, or the
+    operator WAIVEs sa-verifier.<SA-n>."""
+    kind = role["audit"]
+    label = str(role["phase"])
+    plan = sch.get("audit") or {}
+    if kind == "hunter":
+        units, ids = ev.get("ledger"), {}
+        if not isinstance(units, list) or not units:
+            probs.append("ledger is not a non-empty list of units")
+            units = []
+        for i, u in enumerate(units):
+            if not isinstance(u, dict) or not str(u.get("unit") or "").strip():
+                probs.append("ledger entry %d has no unit id" % (i + 1))
+                continue
+            uid = str(u["unit"])
+            if uid in ids:
+                probs.append("ledger unit %s appears twice" % uid)
+            ids[uid] = u
+            paths = u.get("paths")
+            if not isinstance(paths, list) or not paths:
+                probs.append("ledger unit %s names no paths" % uid)
+                paths = []
+            for p in paths:
+                if not isinstance(p, str) or not _exists_at(root, hd, p.rstrip("/"), memo):
+                    probs.append("ledger unit %s: %r does not exist at source_commit" % (uid, p))
+            if u.get("status") not in UNIT_STATUSES:
+                probs.append("ledger unit %s: status %r is not one of %s" % (uid, u.get("status"),
+                                                                            "/".join(UNIT_STATUSES)))
+            elif u["status"] == "out_of_scope" and not str(u.get("reason") or "").strip():
+                probs.append("ledger unit %s is out_of_scope with no reason" % uid)
+        for req in sch.get("required") or []:
+            if not any(isinstance(p, str) and (p.rstrip("/") == req or p.startswith(req + "/"))
+                       for u in ids.values() for p in u.get("paths") or []):
+                probs.append("the ledger has no unit for %s (every top-level entry is covered or out of scope with a "
+                             "reason)" % req)
+        named = {str(u.get("gap")) for u in ids.values() if u.get("gap")}
+        for g in plan.get("gaps") or []:
+            if g["id"] not in named:
+                probs.append("the coverage critic's gap %s is not covered by a unit naming it (\"gap\": \"%s\")" % (
+                    g["id"], g["id"]))
+        cands, seen = ev.get("candidates"), set()
+        if not isinstance(cands, list):
+            probs.append("candidates is not a list")
+            cands = []
+        for i, c in enumerate(cands):
+            cid = str((c or {}).get("id") if isinstance(c, dict) else "")
+            if not SA_ID.match(cid):
+                probs.append("candidate %d: id %r is not SA-<n>" % (i + 1, cid))
+                continue
+            if cid in seen:
+                probs.append("candidate %s appears twice" % cid)
+            seen.add(cid)
+            if str(c.get("unit")) not in ids:
+                probs.append("candidate %s: unit %r is not in the ledger" % (cid, c.get("unit")))
+            if not str(c.get("title") or "").strip():
+                probs.append("candidate %s has no title" % cid)
+            _cits(root, hd, "candidate %s" % cid, c.get("citations"), probs, memo)
+        info["audit"] = {"units": len(ids), "candidates": len(seen)}
+        return
+    if kind == "critic":
+        gaps, seen = ev.get("gaps"), set()
+        if not isinstance(gaps, list):
+            probs.append("gaps is not a list")
+            gaps = []
+        for i, g in enumerate(gaps):
+            gid = str((g or {}).get("id") if isinstance(g, dict) else "")
+            if not GAP_ID.match(gid) or gid in seen:
+                probs.append("gap %d: id %r is not a unique G<n>" % (i + 1, gid))
+                continue
+            seen.add(gid)
+            if not str(g.get("why") or "").strip() or not isinstance(g.get("paths"), list) or not g.get("paths"):
+                probs.append("gap %s needs paths and a why" % gid)
+            _cits(root, hd, "gap %s" % gid, g.get("citations") or [], probs, memo, need=False)
+            blocking.append("coverage gap %s (%s): %s. Launch %s:%s again (its brief lists the gaps), then this critic "
+                            "again" % (gid, ", ".join(str(x) for x in g.get("paths") or [])[:120],
+                                       str(g.get("why"))[:160], PLUGIN, audit_name("hunter")))
+        info["audit"] = {"gaps": len(seen)}
+        return
+    want = list(plan.get("candidates") or [])
+    recs, got = ev.get("records"), {}
+    if not isinstance(recs, list):
+        probs.append("records is not a list")
+        recs = []
+    for r in recs:
+        if isinstance(r, dict) and SA_ID.match(str(r.get("id"))):
+            if str(r["id"]) in got:
+                probs.append("record %s appears twice" % r["id"])
+            got[str(r["id"])] = r
+        else:
+            probs.append("a record has no SA-<n> id")
+    for extra in sorted(set(got) - set(want)):
+        probs.append("record %s is not one of the candidates in the brief" % extra)
+    fail_sev = set(load().get("failing_severities") or [])
+    counts = dict.fromkeys(RECORD_STATUSES, 0)
+    notes, tri, waived = [], None, active_waivers(st)
+    for cid in want:
+        r = got.get(cid)
+        if r is None:
+            probs.append("candidate %s has no record" % cid)
+            continue
+        stt, sev = r.get("status"), _sev(r.get("severity"))
+        if stt not in RECORD_STATUSES:
+            probs.append("record %s: status %r is not one of %s" % (cid, stt, "/".join(RECORD_STATUSES)))
+            continue
+        counts[stt] += 1
+        if stt == "confirmed" and sev not in SEVERITIES:
+            probs.append("record %s is confirmed with no severity (critical/high/medium/low/informational)" % cid)
+        if stt != "confirmed" and r.get("severity") not in (None, ""):
+            probs.append("record %s is %s and has a severity: only confirmed records have one" % (cid, stt))
+        if stt == "needs_validation" and not str(r.get("blocker") or "").strip():
+            probs.append("record %s is needs_validation with no blocker (the missing fact or check)" % cid)
+        _cits(root, hd, "record %s" % cid, r.get("citations"), probs, memo)
+        title = str(r.get("title") or "")[:120]
+        if stt == "confirmed":
+            if sev in fail_sev:
+                blocking.append("%s confirmed %s: %s (a confirmed critical or high record is fixed, not waived)" % (
+                    cid, sev, title))
+            else:
+                notes.append("%s confirmed %s: %s" % (cid, sev, title))
+        elif stt == "rejected":
+            notes.append("%s rejected: %s" % (cid, title))
+        else:
+            if tri is None:
+                tri = triage_of(root, st, label)
+            t = tri.get(cid)
+            if t and t["assessment"] == "rejected":
+                notes.append("%s needs_validation, rejected by %s:%s: %s" % (cid, PLUGIN, TRIAGER, title))
+            elif t and _sev(t.get("severity")) in fail_sev:
+                blocking.append("%s needs_validation, confirmed %s by %s:%s: %s (not waivable)" % (
+                    cid, t.get("severity"), PLUGIN, TRIAGER, title))
+            elif t:
+                notes.append("%s needs_validation, confirmed %s by %s:%s: %s" % (cid, t.get("severity"), PLUGIN,
+                                                                                TRIAGER, title))
+            elif "%s.%s" % (name, cid) in waived:
+                notes.append("%s needs_validation, waived (%s.%s): %s" % (cid, name, cid, title))
+            else:
+                blocking.append("%s needs validation: it blocks until %s:%s confirms or rejects it (launch it now), or "
+                                "the operator WAIVEs %s.%s with a reason (%s; blocked on: %s)" % (
+                                    cid, PLUGIN, TRIAGER, name, cid, title, str(r.get("blocker") or "")[:120]))
+    info["audit"] = dict(counts)
+    info["audit_notes"] = notes
+
+
+def audit_record(root, st, sid):
+    """WAIVE sa-verifier.<SA-n>: (severity or state, where) from the audit verifier's evidence at HEAD. A confirmed
+    record has its severity (critical and high are not waivable); a needs_validation one is waivable unless
+    moadix:sf-triager confirmed it, which gives it the triager's severity."""
+    label = str(st.get("current_phase")) if str(st.get("current_phase")) in AUDIT_TOPICS else \
+        str(roles()[audit_name("verifier")]["phase"])
+    ev = _audit_stamped(root, label, "verifier", head(root))
+    where = "phase %s evidence of %s" % (label, audit_name("verifier"))
+    if not ev:
+        return None, "%s has no current evidence for phase %s" % (audit_name("verifier"), label)
+    r = next((x for x in ev.get("records") or [] if isinstance(x, dict) and str(x.get("id")) == sid), None)
+    if r is None:
+        return None, "%s's evidence has no record %s" % (audit_name("verifier"), sid)
+    if r.get("status") == "confirmed":
+        return (_sev(r.get("severity")) if _sev(r.get("severity")) in SEVERITIES else "unknown"), where
+    if r.get("status") == "needs_validation":
+        t = triage_of(root, st, label).get(sid)
+        if t and t["assessment"] == "confirmed":
+            return _sev(t.get("severity")) or "unknown", where + ", confirmed by %s:%s" % (PLUGIN, TRIAGER)
+        return ("rejected" if t else "needs_validation"), where
+    return "rejected", where
 
 
 def phase_has_verifiers(label):
@@ -658,6 +1106,8 @@ def build_brief(root, st, name, role, base, hd, required):
     terms = list(required) + [s[0] for s in sts] + [name]
     kn = knowledge(root, terms)
     live = bool(role.get("live"))
+    if role.get("audit"):  # 0.9.14: SV18's roles have their own brief
+        return audit_brief(root, st, name, role, base, hd, required)
     if role.get("method"):
         method = "method: load the skill %s:%s with the Skill tool and follow it as adapted below" % (
             PLUGIN, role["method"])
@@ -719,7 +1169,7 @@ def build_brief(root, st, name, role, base, hd, required):
               "For EACH one: read the code it points at and whatever it depends on, then assess it as confirmed "
               "(the weakness is real and reachable) or rejected (it is not), and cite the path:line lines that show "
               "it. Do not fix anything."]
-        for f in unconfirmed(root, hd):
+        for f in unconfirmed(root, hd, st, label):
             L.append("- %s: plugin severity %s, rule %s, at %s: %s" % (
                 f["id"], f.get("plugin_severity") or f.get("severity") or "?", f.get("rule") or "?", f["location"],
                 str(f.get("summary"))[:300]))
@@ -931,7 +1381,8 @@ def schedule_and_brief(root, st, name):
     dpaths, dsha = docset(root, st, name, role, base, hd, req)
     _write_json(os.path.join(d, "schedule.json"), {
         "role": name, "phase": label, "base": base, "head": hd, "required": req, "brief_sha256": bh,
-        "docset": dpaths, "docset_sha256": dsha,
+        "docset": dpaths, "docset_sha256": dsha, "upstream": audit_upstream(root, label, name, role),
+        "audit": audit_schedule(root, label, name, role, hd),
         "receipt_sha256": sha256(receipt), "scheduled_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
     os.makedirs(evidence_dir(root, label, name), exist_ok=True)
     return brief + "\n---\nbrief_sha256: %s\nreceipt: %s\n" % (bh, receipt), bh
@@ -974,6 +1425,10 @@ def on_agent_launch(tool_input, cwd):
     if dt:
         return "deny", ("commit first: a verifier reviews a commit, and the working tree has changes (%s)" %
                         ", ".join(dt[:5]))
+    if roles()[bare].get("audit"):  # 0.9.14: SV18's roles run in order at one commit
+        why = audit_prereq(root, st, label, bare)
+        if why:
+            return "deny", why
     if roles()[bare].get("critic"):  # 0.9.5 (task-tracker SI-4, MF-41): the gate runs the linters first
         from . import preflight
         why = preflight.refusal(root, st, label, "the gap critic's launch")
@@ -1045,6 +1500,8 @@ def restrict(tool, tool_input, cwd, role):
         want = "%s:%s" % (PLUGIN, roles()[role]["method"])
         if str(ti.get("skill") or "").strip() != want:
             return "deny", "verifier %s may load only its method skill %s" % (role, want)
+        if roles()[role].get("audit"):  # 0.9.14: in phase B as in phase 9 (the manifest lists it for 9)
+            return "allow", "verifier %s loading its method skill %s" % (role, want)
         return None
     if tool in ("Write", "Edit", "MultiEdit"):
         p = ti.get("file_path") or ""
@@ -1149,7 +1606,10 @@ def check_role(root, st, name, role, base, hd, required):
     extra = [] if role.get("critic") else sorted(set(ev) - TOP_KEYS)
     if extra:
         probs.append("unexpected keys %s (findings only, no verdict)" % ", ".join(extra))
-    vk = _verdict_keys({k: v for k, v in ev.items() if k in TOP_KEYS or role.get("critic")})
+    # 0.9.14: the audit's ledger, candidates and records keep the skill's own `status` and `result` fields; their
+    # values are restricted by _check_audit (covered/out_of_scope; confirmed/needs_validation/rejected)
+    vk = _verdict_keys({k: v for k, v in ev.items() if (k in TOP_KEYS or role.get("critic")) and not (
+        role.get("audit") and k in ("ledger", "candidates", "records"))})
     if vk:
         probs.append("verdict-like fields %s: a verifier reports findings, never a verdict" % ", ".join(vk[:5]))
     if ev.get("role") != name:
@@ -1214,7 +1674,9 @@ def check_role(root, st, name, role, base, hd, required):
                 blocking.append("MAJOR %s (%s, %s): %s (WAIVE %s.%s with a reason, or fix it)" % (
                     fid, f.get("rule"), f.get("severity"), str(f.get("summary"))[:120], name, fid))
     if role.get("triage"):
-        _check_triage(root, hd, ev, probs, info, memo)
+        _check_triage(root, hd, ev, probs, info, memo, st, label)
+    if role.get("audit"):
+        _check_audit(root, st, name, role, hd, ev, sch, probs, blocking, info, memo)
     if role.get("live"):
         _check_live(root, label, name, role, hd, ev, probs, blocking, info, st)
     elif role.get("coverage"):
@@ -1253,6 +1715,8 @@ def check_role(root, st, name, role, base, hd, required):
     if probs:
         return "failing", probs, info
     if blocking:
+        if role.get("audit"):  # 0.9.14: SV18's own wording (a needs_validation record has no severity)
+            return "failing", ["SV18: %s" % b for b in blocking], info
         return "failing", ["finding at a failing severity: %s" % b for b in blocking], info
     return "ok", [], info
 
@@ -1288,10 +1752,10 @@ def _check_critic(root, st, label, required, ev, info, run=None):
     return "ok", [], info
 
 
-def _check_triage(root, hd, ev, probs, info, memo):
+def _check_triage(root, hd, ev, probs, info, memo, st=None, label="9"):
     """sf-triager: one entry per unconfirmed finding, confirmed or rejected, each citing
     path:line lines that exist at HEAD; a confirmed one names its severity."""
-    want = [f["id"] for f in unconfirmed(root, hd)]
+    want = [f["id"] for f in unconfirmed(root, hd, st, label)]
     lst = ev.get("triage")
     if not isinstance(lst, list):
         probs.append("triage is not a list")
@@ -1386,6 +1850,9 @@ def staleness(root, st, name, role, base, hd, required, sch):
         if sch.get("head") != hd:
             return "the brief was for commit %s, HEAD is %s; launch %s:%s again" % (
                 str(sch.get("head"))[:12], hd[:12], PLUGIN, name)
+        if role.get("audit") and (sch.get("upstream") or {}) != audit_upstream(root, str(role["phase"]), name, role):
+            return ("the %s evidence it was briefed on changed since; launch %s:%s again" % (
+                " and ".join(sorted(sch.get("upstream") or {})) or "earlier", PLUGIN, name))
         return None
     _paths, now = docset(root, st, name, role, base, hd, required)
     if now != sch["docset_sha256"]:

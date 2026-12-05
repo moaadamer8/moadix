@@ -118,7 +118,8 @@ phases:
     gate_run: []
   - label: "9"
     name: Security Verification
-    skills: []
+    skills:
+      - security-audit   # 0.9.14 (Amendment 4 section 12): SV18's method; its three verifier roles load it in 9 and B
     external_skills:
       - "claude-security:claude-security"
     mcp: []
@@ -262,3 +263,6 @@ skills:
   - name: reflect-queue
     skill_md_bytes: 9587
     total_bytes: 52580
+  - name: security-audit
+    skill_md_bytes: 24589
+    total_bytes: 280589

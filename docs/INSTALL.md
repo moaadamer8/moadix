@@ -273,6 +273,77 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.13 to 0.9.14
+
+0.9.14 is the last of row 10's four releases in `docs/ROUND-0.9-PLAN.md`: Amendment 4 section 12's SV18, the deep security audit (report: `docs/release-0.9.14-report.md`).
+
+- **What it adds.** Cloudflare's security-audit skill is vendored at commit c1c8a8c (MIT). It runs as three verifier roles in phase 9, and in onboarding phase B:
+  1. `moadix:sa-hunter`;
+  2. `moadix:sa-coverage-critic`;
+  3. `moadix:sa-verifier`.
+
+  Launch them in that order; the gate refuses them out of order.
+- **When it is on.** By default at sizes M and L: topic SV18 in phase 9, BL16 in phase B. At S and XS it is off unless you turn it on with `turn_on: [SV18]` (or `[BL16]`) in `.sdlc-proposals/config/coverage-overrides.yaml`, then ADOPT. A recorded N/A with a reason there turns it off.
+- **What blocks.** A confirmed critical or high record blocks phase 9 and cannot be waived. A `needs_validation` record blocks until `moadix:sf-triager` confirms or rejects it, or you `WAIVE sa-verifier.SA-<n>` with a reason.
+
+It adds:
+
+- `skills/security-audit/`;
+- `agents/sa-*.md` (three files);
+- `tests/rel0914`.
+
+It changes:
+
+- `gate/verify.py` and `gate/opcmd.py`;
+- `gate/config/verifiers.yaml`, `coverage-topics.yaml` and `phase-manifest.yaml`;
+- `skills/SOURCES.yaml` and `commands/coverage.md`;
+- `tests/verifiers` and `tests/inc6`.
+
+Nothing changes in the checker, the Keychain, the managed policy or the installer.
+
+**In a product already past phase 9** nothing changes. A product of size M or L that **reaches** phase 9 after this update needs the three roles' evidence, and its phase-9 `COVERAGE.md` must list SV18. An onboarded product still in phase B needs BL16.
+
+**Installing 0.9.10 to 0.9.14 together.** `release-0.9.14` is built on `release-0.9.13`, so merging it brings all five releases. Read the 0.9.13, 0.9.12, 0.9.11 and 0.9.10 sections below for what they change. Then run the steps here once.
+
+The first install of 0.9.13 or later has no verified-versions list yet. So step 4 runs the full corpus itself, and you may skip step 2 this once.
+
+Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.14 && git log --oneline -7`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.14"`.
+
+**2. Run every suite** (optional this once, see above). Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.14
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh`. If this Claude Code version is not yet verified, step 1b runs the corpus first; see the 0.9.13 section. The last line is `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.14**.
+
+**6. Tag.** Tag each release on its own commit, oldest first (skip any tag already pushed):
+
+```
+cd ~/moadix && git tag -a v0.9.10 -m "MOADIX 0.9.10" release-0.9.10 && git push origin v0.9.10
+git tag -a v0.9.11 -m "MOADIX 0.9.11" release-0.9.11 && git push origin v0.9.11
+git tag -a v0.9.12 -m "MOADIX 0.9.12" release-0.9.12 && git push origin v0.9.12
+git tag -a v0.9.13 -m "MOADIX 0.9.13" release-0.9.13 && git push origin v0.9.13
+git tag -a v0.9.14 -m "MOADIX 0.9.14" && git push origin v0.9.14
+```
+
+**7. The doctor.** `cd ~/moadix && managed/doctor.sh`. Expected: five lines starting `OK`, then `doctor: 5 checks, 5 OK, 0 FAIL`.
+
+**8. A real audit (once, when a product of size M reaches phase 9).** In Claude Code, have the agent launch `moadix:sa-hunter`, then `moadix:sa-coverage-critic`, then `moadix:sa-verifier`, and then `moadix:sf-triager` if a record is `needs_validation`. `REVIEW 9` shows each role as OK, or names what blocks.
+
 ## Updating from 0.9.12 to 0.9.13
 
 0.9.13 is the third of row 10's four releases in `docs/ROUND-0.9-PLAN.md`: Amendment 4 section 9's Claude Code version check and doctor (report: `docs/release-0.9.13-report.md`).

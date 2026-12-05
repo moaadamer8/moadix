@@ -93,6 +93,37 @@ roles:
     triage: true
     when: unconfirmed
     scope: []
+# 0.9.14 (Amendment 4 section 12): SV18, the deep security audit, with the vendored Cloudflare security-audit skill
+# (skills/security-audit, pinned; its "Under MOADIX" section adapts it). Three roles run in order at one commit:
+# sa-hunter (reconnaissance and hunting: the coverage ledger and the candidates SA-n), sa-coverage-critic (gaps in
+# that ledger; a clean pass has none, and a gap sends the hunter round again with the gap in its brief) and
+# sa-verifier (one record per candidate: confirmed, needs_validation or rejected; its findings.json). Scheduled in
+# phase 9 when topic SV18 is on and in phase B (`also`) when topic BL16 is on: on by default at sizes M and L, off at
+# S and XS unless the operator turns the topic on (coverage-overrides.yaml turn_on, through ADOPT). Their evidence
+# goes to .sdlc/cache/verify/<phase>/security-audit/<role>/evidence/. A confirmed critical or high record blocks and
+# is not waivable; a needs_validation record goes to moadix:sf-triager and blocks until it confirms or rejects it,
+# or the operator WAIVEs sa-verifier.<SA-n>. Target code never runs: a verifier's Bash is read-only.
+  - agent: sa-hunter
+    phase: "9"
+    also: ["B"]
+    method: security-audit
+    audit: hunter
+    when: audit
+    scope: []
+  - agent: sa-coverage-critic
+    phase: "9"
+    also: ["B"]
+    method: security-audit
+    audit: critic
+    when: audit
+    scope: []
+  - agent: sa-verifier
+    phase: "9"
+    also: ["B"]
+    method: security-audit
+    audit: verifier
+    when: audit
+    scope: []
 # increment 6 (Amendment 2, onboarding): the fresh-context baseline verifier. Phase B of an
 # onboarded product: it reads the baseline documents and checks every claim against the code
 # at HEAD. Its findings at high (a claim the code does not support) block APPROVE B.
