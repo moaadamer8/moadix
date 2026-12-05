@@ -223,6 +223,7 @@ Nothing in this section is ruled. Each item records a gap or an idea for the ope
 
 - MF-67 (task-tracker, phase 7 reopen, MOADIX 0.8.3): check-trivy does not build the root `docker-compose.yml`. `built_targets` builds only the root `Dockerfile`, each `build:` of the `live.compose` file and each Dockerfile under `tests/gate/`, so an image the operator's own compose file builds is neither built nor scanned, silently. The gate's builds also ignore `build.target`, so a multi-stage Dockerfile is scanned at its last stage, not the stage Compose builds. The finding suggests reading each `build:` of the root compose file (or failing on any compose `build:` the gate does not build), passing `build.target` as `--target`, and keying an image's accepted unfixed findings on (Dockerfile path, target).
 - A helper that proposes updates to pinned packages and images.
+- Hotfix diff limits as section 1 states them (decided 2026-12-05 to stay on the backlog): an additive migration (squawk) and a non-breaking API change (oasdiff) allowed in a hotfix. Through 0.9.11 the gate refuses any migration, SQL, schema or API contract change in a hotfix.
 
 Open questions: does MF-67 take the read-the-root-compose fix or the fail-on-unbuilt-`build:` fix, and does `--target` ship with it? Does the update helper only propose (an `.sdlc-proposals/` file for ADOPT), and which pins does it cover: OS packages, npm packages, images, gate tools?
 

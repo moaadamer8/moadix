@@ -6,7 +6,7 @@
 
 ## What was decided while building
 
-1. **HOTFIX is refused while a feature is active.** I asked whether a hotfix may start during a feature, and there was no answer before this build. The gate keeps one scope at a time, as it does for features: `HOTFIX` is refused while a feature or another hotfix is active, and `FEATURE` is refused while a hotfix is active. The refusal names the active scope and its phase. If the operator wants a hotfix to interrupt a feature, that is a later change: the feature's state would be suspended and resumed, which the replay does not do today.
+1. **HOTFIX is refused while a feature is active.** I asked whether a hotfix may start during a feature, and there was no answer before this build. The gate keeps one scope at a time, as it does for features: `HOTFIX` is refused while a feature or another hotfix is active, and `FEATURE` is refused while a hotfix is active. The refusal names the active scope and its phase. If the operator wants a hotfix to interrupt a feature, that is a later change: the feature's state would be suspended and resumed, which the replay does not do today. **Ruled after the build (2026-12-05):** a hotfix during a feature is allowed and pauses it; the hotfix starts from the last release, and after its release the feature resumes and must merge the hotfix before its next phase closes. Built in 0.9.12 (`docs/ROUND-0.9-PLAN.md` section 5, ruling 7).
 2. **A hotfix is a scope with three phases, HF, 11 and 12.** It is recorded like a feature: the ledger line carries the scope id `HF-<id>`, and later lines carry it the same way. Phase HF holds steps HF1 to HF6 and needs one `APPROVE HF <code>` (Amendment 4: "APPROVE HF once, after HF6"). 11 is HF7 ("as phase 11") and 12 is HF8. HF, 11 and 12 are mandatory gates, so only the operator approves them; `HF` was added to `AUTO_MANDATORY`. A feature id may not start with `HF-`.
 3. **Mandatory gate 0 and a hotfix.** Amendment 5 makes phase 0 a mandatory gate. A hotfix has no phase 0: its incident brief is part of phase HF, and the operator's `APPROVE HF` covers it. The operator's approval of what is being fixed is kept; it just comes once, at HF.
 4. **Where the state lives.** Amendment 4 puts a hotfix's state in `.sdlc/hotfixes/<id>/`. The gate keeps it where it keeps a feature's: `.sdlc/features/HF-<id>/phase.yaml`, rebuilt from the ledger, with the same replay. The documents are in `sdlc/hotfixes/<id>/`, as the amendment says.
@@ -115,6 +115,9 @@ Phase 7's code reviewer, and the TypeScript reviewer when TS or JS changed, are 
 The Terminal-only suites (the checker, the Keychain, the managed policy, the real engine) test nothing this release changes. They were not run in this session.
 
 ## Limits and what is left
+
+The deviations from Amendment 4 below were accepted as decided on 2026-12-05 (all are stricter). Additive migrations and non-breaking API changes in a hotfix stay on the backlog.
+
 
 - **HF3 is stricter than Amendment 4 on schema and API.** The amendment allows an additive migration (squawk) and a non-breaking API change (oasdiff). The gate refuses any migration, SQL, schema or API contract change in a hotfix, which then has to be a feature. The direction is to run check-api-tools' oasdiff and squawk on the hotfix's range instead.
 - **HF5 runs on the whole tree, not the diff.** That is stricter. A product with an unaccepted critical or high finding already on the tree cannot pass a hotfix until it accepts or fixes it. Findings accepted at the last APPROVE 9 stay accepted.
