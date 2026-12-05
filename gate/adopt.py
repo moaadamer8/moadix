@@ -386,6 +386,9 @@ def _validate_tools(doc):
     from .v1 import gitleaks_allow, st_refusal
     _entries, probs = gitleaks_allow.from_tools(doc)
     probs = probs + st_refusal.from_tools(doc)[1]  # 0.8.1 (task-tracker MF-60): Schemathesis refusal statuses
+    from .v1 import testimages  # 0.9.9 (MF-69, MF-45): tests.runner and tests.services build:
+    from . import confined
+    probs = probs + testimages.validate(doc, set(confined.config().get("services") or {}))
     if probs:
         raise ProposalError("product-tools.yaml: %s" % "; ".join(probs[:6]) + (
             "; and %d more" % (len(probs) - 6) if len(probs) > 6 else ""))

@@ -566,6 +566,12 @@ def built_targets(root, pt):
     for f in sorted(files):
         if f.startswith("tests/gate/") and _is_dockerfile(f):
             add("gate test image (%s)" % f, ".", f)
+    # 0.9.9 (MF-69, MF-45): the images the tests gate builds for the suite (tests.runner, tests.services build:)
+    # are scanned like the others: the suite never runs on an image check-trivy has not seen
+    import testimages
+    from gate import confined
+    for what, ctx, df, tgt in testimages.build_targets(pt, set(confined.config().get("services") or {})):
+        add(what, ctx, df, tgt)
     return out
 
 

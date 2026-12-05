@@ -63,6 +63,7 @@ sys.path.insert(0, os.path.join(GATE, "v1"))
 
 from gate import confined, contract, state  # noqa: E402
 import st_refusal  # noqa: E402
+import testimages  # noqa: E402
 import toolrun  # noqa: E402
 
 LOCKS = os.path.join(GATE, "config", "locks")
@@ -360,6 +361,11 @@ GATES = {
 }
 
 
+# 0.9.9 (row 9): /moadix:run-tests's run (gate/testrun.py). Never a validator, so not in GATES (every GATES entry is a
+# phase's validator); run_gate takes it by name.
+DEV_GATES = {"dev-tests": {"phases": {}, "image": "node", "tier": "E-test", "product": True, "needs": ["package.json"]}}
+
+
 def applies(root, st, gate, label):
     """(True, why) when the gate must run; (False, reason) when its topic is N/A in COVERAGE.md."""
     topic = GATES[gate]["phases"].get(str(label))
@@ -417,7 +423,59 @@ def threshold(root, st):
 
 NO_SOURCE_DIR = ".moadix-no-source"
 STRYKER_TMP = ".stryker-tmp"  # relative to the work folder /tmp/work (MF-53)
-SERVICE_GATES = ("tests", "stryker")  # 0.7.6 (MF-51): the gates that get tests.services
+SERVICE_GATES = ("tests", "stryker", "dev-tests")  # 0.7.6 (MF-51): the gates that get tests.services
+
+
+DEV_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
+
+
+def dev_targets(root, pt):
+    """0.9.9 (row 9; MF-38, MF-39, MF-40): what /moadix:run-tests runs, as [(id, argv, workdir, junit name)] and
+    the notes. product-tests.yaml's unit-level targets ({artifact} is the target's JUnit file under /out); a ui
+    target needs the running app and a browser, so it is named and not run (the phase 8 gate runs the stack). With
+    no product-tests.yaml targets, tests.command as one target. Every path stays inside the export."""
+    import hlib
+    import product_tests
+    out, notes = [], []
+    cfg = {}
+    with contextlib.suppress(Exception):
+        cfg = hlib.load_yaml(hlib.config_path(root, "product-tests.yaml")) or {}
+    for t in product_tests.normalise(cfg if isinstance(cfg, dict) else {}):
+        tid = str(t.get("id") or "")
+        if not DEV_ID.match(tid):
+            raise confined.Refused("product-tests.yaml target id %r is not a name" % tid)
+        if str(t.get("level") or "unit") != "unit":
+            notes.append("target %s (level %s) not run: it drives the running app; the phase 8 gate runs it on its "
+                         "stack" % (tid, t.get("level")))
+            continue
+        junit = product_tests.artifact_name(tid)
+        globs = t.get("test_globs") or t.get("test_glob") or []
+        globs = [globs] if isinstance(globs, str) else [str(g) for g in globs]
+        for g in globs:
+            if g.startswith("/") or ".." in g.split("/"):
+                raise confined.Refused("product-tests.yaml target %s: test glob %r leaves the product" % (tid, g))
+        runner = str(t.get("runner") or "")
+        if runner == "custom":
+            argv = t.get("command")
+            if not isinstance(argv, list) or not argv or not all(isinstance(x, (str, int)) for x in argv):
+                raise confined.Refused("product-tests.yaml target %s: runner custom needs a command list" % tid)
+            argv = [str(a).replace("{artifact}", "/out/" + junit) for a in argv]
+        elif runner in product_tests.BUILTIN:
+            argv = product_tests.BUILTIN[runner]({"_artifact": "/out/" + junit, "_globs": globs})
+        else:
+            raise confined.Refused("product-tests.yaml target %s: unknown runner %r" % (tid, runner))
+        wd = str(t.get("workdir") or ".")
+        if wd.startswith("/") or ".." in wd.split("/"):
+            raise confined.Refused("product-tests.yaml target %s: workdir %r leaves the product" % (tid, wd))
+        out.append((tid, argv, os.path.normpath(wd), junit))
+    if not out and not any(n.startswith("target ") for n in notes):
+        cmd = (pt.get("tests") or {}).get("command")
+        if isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd):
+            out.append(("tests", list(cmd), ".", "junit.xml"))
+    if not out:
+        raise confined.Refused("nothing to run: product-tests.yaml declares no unit-level target and product-tools.yaml "
+                               "no tests.command (both are adopted by the operator)")
+    return out, notes
 
 
 def depcruise_paths(pt, files):
@@ -460,6 +518,13 @@ def tool_script(gate, root, pt, files=None):
         return (WORK + LINK_PRODUCT + " && node node_modules/@stryker-mutator/core/bin/stryker.js run --reporters json "
                 "--tempDirName %s > /out/run.log 2>&1; echo $? > /out/run.rc; "
                 "cp reports/mutation/mutation.json /out/mutation.json 2>/dev/null; true" % STRYKER_TMP)
+    if gate == "dev-tests":
+        import shlex
+        parts = [WORK + LINK_PRODUCT + " && : > /out/run.log"]
+        for tid, argv, wd, _junit in dev_targets(root, pt)[0]:
+            parts.append("echo '== target %s ==' >> /out/run.log; (cd /tmp/work/%s && %s) >> /out/run.log 2>&1; "
+                         "echo $? > /out/rc-%s" % (tid, shlex.quote(wd), " ".join(shlex.quote(x) for x in argv), tid))
+        return "; ".join(parts) + "; true"
     if gate == "tests":
         cmd = (pt.get("tests") or {}).get("command")
         if not isinstance(cmd, list) or not cmd or not all(isinstance(x, str) for x in cmd):
@@ -726,25 +791,79 @@ def _context_tar(tar_path, ctx, tmp, dockerfile=None, replace=None):
     return out
 
 
-def start_services(r, pt, net):
+def start_services(r, pt, net, export=None, tmp=None, notes=None, used=None):
+    """The gate's service containers of tests.services, started on `net`; {env var: URL}. 0.9.9 (MF-69, MF-45): a
+    service declared with `build:` runs on the image the gate builds from the product's Dockerfile at HEAD (and
+    `user:`, the image's own database user), keeping the gate service's alias, port, env and data volume; each
+    service's image is named in `notes`, and `used["postgres"]` is set when the gate's own image ran."""
     env = {}
-    for name in (pt.get("tests") or {}).get("services") or []:
+    known = set((confined.config().get("services") or {}))
+    probs = []
+    specs = testimages.services(pt, known, probs)
+    if probs:
+        raise confined.Refused("product-tools.yaml %s" % "; ".join(probs))
+    for name, b, user_over in specs:
         svc = (confined.config().get("services") or {}).get(str(name))
-        if not svc:
-            raise confined.Refused("tests.services names %r, which is not one of the gate's service containers" % name)
-        img = confined.image(svc["image"])
+        if b:
+            img = "moadix/%s-svc%s:%s" % (r.id, re.sub(r"[^a-z0-9]", "", str(name)), r.id)
+            build_image(r, pt, export, tmp, "test service %s" % name, b[0], b[1], img, target=b[2])
+            if notes is not None:
+                notes.append("service %s ran on the image built from %s%s (%s)" % (
+                    name, os.path.normpath(os.path.join(b[0], b[1])), " target %s" % b[2] if b[2] else "",
+                    _image_id(r, img)))
+        else:
+            img = confined.image(svc["image"])
+            if notes is not None:
+                notes.append("service %s ran on the gate's image %s" % (name, img))
+            if used is not None and name == "postgres":
+                used["postgres"] = img
         senv = dict(svc.get("env") or {})
+        suser = user_over or svc.get("user")
         mounts = []
         if svc.get("data"):
             dv = r.volume("svc-%s" % re.sub(r"[^a-z0-9]", "", str(name)))
-            r.own(dv, img, uid=int(str(svc.get("user") or str(confined.config().get("uid") or 65534)).split(":")[0]))
+            r.own(dv, img, uid=int(str(suser or str(confined.config().get("uid") or 65534)).split(":")[0]))
             mounts.append((dv, svc["data"], False))
-        r.execute(img, [], "L", mounts, network=net, env=senv, user=svc.get("user"), aliases=[svc["alias"]],
+        r.execute(img, [], "L", mounts, network=net, env=senv, user=suser, aliases=[svc["alias"]],
                   name="moadix-%s-svc-%s" % (r.id, name), detach=True, tmpfs=svc.get("tmpfs") or [],
-                  path=svc.get("path"))
+                  path=None if b else svc.get("path"))
         env[svc["env_url"]] = "postgres://%s@%s:%d/%s" % (senv.get("POSTGRES_USER"), svc["alias"], svc["port"],
                                                           senv.get("POSTGRES_DB"))
     return env
+
+
+def runner_image(r, pt, export, tmp, img):
+    """(image, note) the tests gate and Stryker run on: tests.runner's image built at HEAD, else the gate's."""
+    probs = []
+    b = testimages.runner(pt, probs)
+    if probs:
+        raise confined.Refused("product-tools.yaml %s" % "; ".join(probs))
+    if not b:
+        return img, "ran on the gate's image %s" % img
+    tag = "moadix/%s-runner:%s" % (r.id, r.id)
+    build_image(r, pt, export, tmp, "the test runner", b[0], b[1], tag, target=b[2])
+    return tag, "ran on the image built from %s%s (%s)" % (
+        os.path.normpath(os.path.join(b[0], b[1])), " target %s" % b[2] if b[2] else "", _image_id(r, tag))
+
+
+SHIPPED = re.compile(r"(^|/)([^/]*Dockerfile[^/]*|[^/]*\.Dockerfile|(docker-)?compose[^/]*\.ya?ml)$")
+
+
+def shipped_majors(export):
+    """The Node and PostgreSQL majors the product's Dockerfiles and compose files at HEAD name."""
+    files = {}
+    with tarfile.open(export) as tf:
+        for m in tf.getmembers():
+            if m.isfile() and SHIPPED.search(m.name) and m.size < (1 << 20) and not m.name.startswith(".sdlc/"):
+                files[m.name] = tf.extractfile(m).read().decode("utf-8", errors="replace")
+    return testimages.shipped_majors(files)
+
+
+def _image_id(r, tag):
+    try:
+        return r._d(["image", "inspect", "--format", "{{.Id}}", tag]).stdout.decode().strip() or tag
+    except Exception:  # noqa: BLE001 (a name for the evidence only)
+        return tag
 
 
 URL_PATH = re.compile(r"^/[A-Za-z0-9._~!$&'()*+,;=:@%/?#-]*$")
@@ -1012,7 +1131,7 @@ def keep_logs(root, label, gate, dest, rc, so, se, services=None):
 def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
     """(fails, notes, data, dest). `run_id` lets the engine suite label the run with its own prefix. 0.9.2:
     `treeish` is what is exported (the fix lane runs the tests on its parent with the fix's tests, gate/lane.py)."""
-    g, pt = GATES[gate], _pt(root)
+    g, pt = GATES.get(gate) or DEV_GATES[gate], _pt(root)
     run_id = run_id or "x" + secrets.token_hex(5)
     tmp = toolrun.mkdtemp("moadix-exec-")
     r = None
@@ -1045,6 +1164,15 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
                 len(swept), ", ".join(swept)))
         src = r.volume("src")
         r.load(src, export, img)
+        run_img, used = img, {}
+        if gate in SERVICE_GATES:
+            # 0.9.9 (MF-69, MF-45): the suite runs on the image the product declares (tests.runner), built from its
+            # Dockerfile at HEAD under the gate's build rules; else on the gate's image, named in the notes, with a WARN
+            # when the product ships another major version of Node or PostgreSQL
+            run_img, rnote = runner_image(r, pt, export, tmp, img)
+            pre_notes.append("%s: %s" % (gate, rnote))
+            if run_img == img:
+                used["node"] = img
         out = r.volume("out")
         out_path = "/zap/wrk" if gate == "zap" else "/out"
         if gate == "zap":
@@ -1078,7 +1206,7 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
                         istep[2].append(tvol)
                         r.load(tvol, _write(tmp, "lock.tar", _tar_of(lock_files(kind, name))), img)
                         imounts.append((tvol, "/tools", True))
-                    rc, so, se = r.execute(img, ["sh", "-c", install_script(kind if name else kind, name,
+                    rc, so, se = r.execute(run_img, ["sh", "-c", install_script(kind if name else kind, name,
                                                                             confined.install_scripts(pt))],
                                            "install", imounts, network=inet, env=PROXY_ENV,
                                            name="moadix-%s-install-%s" % (run_id, (name or "product").replace("-", "")))
@@ -1121,7 +1249,9 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
         else:
             if gate in SERVICE_GATES and (pt.get("tests") or {}).get("services"):
                 net = r.network("svc")
-                env.update(start_services(r, pt, net))
+                env.update(start_services(r, pt, net, export, tmp, pre_notes, used))
+            if gate in SERVICE_GATES:
+                pre_notes.extend(testimages.version_warnings(shipped_majors(export), used))
             env["MOADIX_JUNIT"] = "/out/junit.xml"
             script = tool_script(gate, root, pt)
         dest = os.path.join(tmp, "out")
@@ -1129,7 +1259,7 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
             # 0.7.4 (the 0.7.3 engine run): a live script waits for the app with bash's /dev/tcp; /bin/sh is dash in
             # every pinned image, where /dev/tcp does not exist, so the wait could never succeed
             shell = "bash" if g.get("live") else "sh"
-            rc, so, se = r.execute(img, [shell, "-c", script], g["tier"], mounts, network=net, env=env, user=user,
+            rc, so, se = r.execute(run_img, [shell, "-c", script], g["tier"], mounts, network=net, env=env, user=user,
                                    name="moadix-%s-%s" % (run_id, gate.replace("-", "")))
         except confined.Refused as e:  # past its wall clock or memory: keep what it wrote, then refuse
             with contextlib.suppress(confined.Unavailable):
@@ -1205,6 +1335,22 @@ def verdict(gate, d, pt, root, st):
             return parse_mutation(_read(d, "mutation.json"), threshold(root, st))
         if gate == "tests":
             return parse_junit(_read(d, "junit.xml"))
+        if gate == "dev-tests":
+            fails, notes, data = [], [], {"targets": []}
+            for tid, _a, _w, junit in dev_targets(root, pt)[0]:
+                rc = _rc(d, "rc-%s" % tid)
+                if not os.path.isfile(os.path.join(d, junit)):
+                    fails.append("target %s exited %s and wrote no JUnit report (/out/%s)" % (tid, rc, junit))
+                    data["targets"].append({"id": tid, "exit": rc, "junit": False})
+                    continue
+                f, n, c = parse_junit(_read(d, junit), "target %s" % tid)
+                if rc not in (0, None) and not f:
+                    f = ["target %s exited %s with no failed case in its report" % (tid, rc)]
+                fails += f
+                notes += n
+                data["targets"].append({"id": tid, "exit": rc, "junit": True, "tests": c["tests"],
+                                        "failed": len(c["failed"]), "skipped": c["skipped"]})
+            return fails, notes, data
         if gate == "schemathesis":
             sd = os.path.join(d, "st")
             reports = sorted(x for x in os.listdir(sd) if x.startswith("junit")) if os.path.isdir(sd) else []

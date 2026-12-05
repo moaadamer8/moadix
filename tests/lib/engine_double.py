@@ -17,7 +17,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 BASE = os.environ.get("MOADIX_DOUBLE_DIR") or os.path.join(HERE, "engine-double")
 REPO = os.environ.get("MOADIX_GUARD_REPO") or os.path.dirname(os.path.dirname(HERE))
 OUTPUTS = os.environ.get("MOADIX_DOUBLE_OUTPUTS") or os.path.join(REPO, "tests", "exec", "double", "pass")
-GATES = ("pytm", "likec4", "dependencycruiser", "knip", "eslint", "tsc", "stryker", "tests", "schemathesis", "zap",
+GATES = ("pytm", "likec4", "dependencycruiser", "knip", "eslint", "tsc", "stryker", "tests", "devtests", "schemathesis", "zap",
          "lhci", "axe")
 
 
@@ -511,7 +511,7 @@ def main():
 
 
 def _own_outputs(src_vol, suffix):
-    if suffix != "tests" or not src_vol:
+    if suffix not in ("tests", "devtests") or not src_vol:
         return None
     base = vol_dir(src_vol)
     for dp, dns, _fns in os.walk(base):

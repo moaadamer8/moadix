@@ -123,6 +123,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel096/run.py       # 0.9.6: tests/run-all.sh (Amendment 4 proposal 13): every suite in the plan, one summary line, stop at the first failing suite, preconditions in one line
 /usr/bin/python3 tests/rel097/run.py       # 0.9.7: scanner accuracy: Trivy and OSV joined (the higher rating), OSV asked by source package, unmatched packages fail, root compose builds and build.target, unfixed Unknown (MF-76, 77, 67, 70, 68)
 /usr/bin/python3 tests/rel098/run.py       # 0.9.8: small gate defects: ASVS on accepted-risk rows, check_lld SEC-ID scope, dotenvx files in 6b, phase 7 paths, request-review's argument, Schemathesis memory, PARK without setup, the OS branch from the pinned image (MF-29, 31, 34, 35, 37, 61, 72; GF-1, GF-2)
+/usr/bin/python3 tests/rel099/run.py       # 0.9.9: tests on the shipped images and the gate's test runner: tests.runner and tests.services build:, the images named and WARNed, /moadix:run-tests (MF-69, MF-45, MF-38, MF-39, MF-40)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

@@ -291,6 +291,10 @@ def decide(hook_input):
     if tool == "Bash":
         why = check_bash(ti.get("command") or "", cwd, cache)
         return deny(why) if why else None
+    from . import testrun
+    if testrun.is_run_tests(tool, ti):  # 0.9.9 (row 9; MF-38, MF-39, MF-40): the gate runs the tests, confined
+        why = testrun.start(cwd)
+        return deny(why) if why else None
     if autoval.is_request_review(tool, ti):
         why = autoval.phase_arg_refusal(cwd, tool, ti)  # 0.9.8 (task-tracker MF-72, MF-35)
         if why:

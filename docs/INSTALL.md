@@ -273,6 +273,55 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.8 to 0.9.9
+
+0.9.9 builds rows 7 and 9 of `docs/ROUND-0.9-PLAN.md` as one increment (ruled 2026-12-05; report: `docs/release-0.9.9-report.md`).
+
+- **Tests on the shipped images (MF-69, MF-45).** product-tools.yaml may declare two images, which the gate builds from the product's Dockerfile at HEAD, under its build rules, and check-trivy scans:
+  - `tests.runner.build` (context, dockerfile, target): the image the suite and Stryker run in;
+  - a `tests.services` entry with `name: postgres`, `build:` and `user:`: the database on the product's own image.
+
+  Every run names its images. When the gate's image differs in major version from what the product ships, the run says WARN.
+- **The gate's test runner (MF-38, MF-39, MF-40).** From phase 7 on (and in onboarding phase B), the agent calls `/moadix:run-tests`. The gate runs the committed tree's tests in its confined container, with its database service. The result is in `.sdlc/cache/testrun.json`. Your agent no longer needs a database on loopback or a docker command to run integration tests. The run changes no gate state and is not evidence for APPROVE.
+
+It changes `gate/v1/check_exec.py`, `gate/v1/check_scanners.py`, `gate/pretool.py` (the hook starts the test run), `gate/adopt.py`, `gate/contract.py` and `gate/config/phase-manifest.yaml` (`run-tests` in every phase; the hook refuses it before phase 7). It adds `gate/v1/testimages.py`, `gate/testrun.py`, `commands/run-tests.md` and `tests/rel099`, and regenerates `commands/coverage.md`. `release-0.9.9` also carries one commit of test fixes on top of 0.9.8 (15af463). Nothing changes in the checker program, the Keychain, the managed policy or the overlay.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.9"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code. `release-0.9.9` contains 0.9.6, 0.9.7 and 0.9.8.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.9
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.9**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.9 -m "MOADIX 0.9.9" && git push origin v0.9.9`. Tag v0.9.6, v0.9.7 and v0.9.8 first, as the 0.9.7 to 0.9.8 section says, if you skipped that update.
+
+**7. Try it once (in a product).** In task-tracker's session, after a commit: ask the agent to call `/moadix:run-tests`, then to read `.sdlc/cache/testrun.json` until `status` is not `running`. Expect `pass`, a WARN that the gate's postgres 17 ran while the product ships postgres 18, and the log path. To run on PostgreSQL 18, have the agent propose this `tests.services` entry in product-tools.yaml, then adopt it with `ADOPT <code>`:
+
+```yaml
+- name: postgres
+  build:
+    dockerfile: compose/db.Dockerfile
+  user: "70:70"
+```
+
+**In a product.** Nothing changes until product-tools.yaml declares a runner or a built service. The only visible difference is that each tests and Stryker run names its image, with a WARN where the majors differ.
+
 ## Updating from 0.9.7 to 0.9.8
 
 0.9.8 builds row 8 of `docs/ROUND-0.9-PLAN.md`, small gate defects (ruled 2026-12-05; report: `docs/release-0.9.8-report.md`).
