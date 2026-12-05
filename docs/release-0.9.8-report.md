@@ -78,7 +78,7 @@ The write-form half of MF-36 (`chmod +x` and `2>/dev/null` read as paths) was no
 - gate2's first PARK check expected the refusal that GF-1 removes. It now checks that a bare product's PARK is recorded with nothing run. The count stays 300.
 - inc7b's accepted-risk fixture row says `none`.
 
-**Regression.** `tests/run-all.sh --fixtures` (results below).
+**Regression.** `tests/run-all.sh --fixtures --keep-going` from a clean clone at 15af463 (0.9.8 with the stale-test fixes for rel081, rel082 and skills): `run-all: 35 suites, 33 passed, 2 failed, 0 not run; 2401 checks; 1659 s`. inc6 (7 failed) and rel084 (6 failed) called /moadix:request-review in phase 9 with no argument. MF-72 now refuses that, so no Claude Security scan was scheduled. That was the test's call, not a gate defect. Fixed in f59c169, with the same call in the terminal-only tools suite. After the fix, inc6 passed 70/70 and rel084 44/44.
 
 **Terminal-only.** `/bin/bash tests/run-all.sh`. The real `docker create` and `docker cp` route of GF-2 is not covered by a suite: the fixtures read os-release files, and the engine double does not model `docker cp` of an image's file. To try it once on a real image: `/usr/bin/python3 gate/pins.py check <a product whose Dockerfile has FROM postgres:18-alpine@sha256:...>` should print no "cannot be told" note.
 

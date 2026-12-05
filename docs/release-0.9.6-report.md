@@ -49,7 +49,7 @@ rel081 and rel083 run in both modes. Under `--fixtures` their sandbox-exec cases
   - in this session, the real probe stops `--terminal` at once.
 - **docs (5).**
 
-**Regression (in this session).** `tests/run-all.sh --fixtures` (results below).
+**Regression (in this session).** `tests/run-all.sh --fixtures --keep-going` from a clean clone at b47df13: `run-all: 33 suites, 33 passed, 0 failed, 0 not run; 2321 checks; 1462 s`.
 
 **Terminal-only.** `/bin/bash tests/run-all.sh`. It replaces the separate commands of step 2.
 

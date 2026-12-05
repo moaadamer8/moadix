@@ -75,7 +75,7 @@ The gate's own process sends queries to `https://api.osv.dev` only, from check-t
 
 The engine double now honours `--target`. As the engine does, it refuses a stage that does not exist, and the image it records is the Dockerfile up to that stage.
 
-**Regression.** `tests/run-all.sh --fixtures` (results below).
+**Regression.** `tests/run-all.sh --fixtures --keep-going` from a clean clone at d09b07f: `run-all: 34 suites, 32 passed, 2 failed, 0 not run; 2368 checks; 1498 s`. The two failures were test text that 0.9.7 made stale, not gate defects. rel081's 0.8.0 volumes control mixed 0.8.0's `confined.py` with 0.9.7's `check_exec.py`, which passes `build_argv` a target. rel082 expected the old "high/critical" wording of the empty-unfixed line. Both were fixed in 15af463 on release-0.9.8.
 
 **Terminal-only.** `/bin/bash tests/run-all.sh`. The tool suite and the real-engine suite run the real trivy and Docker on the changed code.
 

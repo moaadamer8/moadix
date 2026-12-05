@@ -127,8 +127,9 @@ task-tracker took four operator round trips to invent a procedure (ADR-021).
   - The skills suite calls request-review with the phase (0.9.8, MF-72).
 
   These are the two failures of the 0.9.7 regression run, and the skills failure on 0.9.8. All three were test text, not gate defects.
+- **The same request-review call, in three more suites** (f59c169, on release-0.9.9): inc6, rel084 and the terminal-only tools suite. Their phase 9 calls passed no argument, so MF-72 refused them and no scan was scheduled. These were the 0.9.8 regression's two failures (inc6, rel084).
 
-**Regression.** `tests/run-all.sh --fixtures` (results below).
+**Regression.** `tests/run-all.sh --fixtures --keep-going` from a clean clone at f59c169: `run-all: 36 suites, 35 passed, 1 failed, 0 not run; 2460 checks; 1449 s`. gate2's hardcoded-state check refused `gate/testrun.py`'s phase list, which was written as literals. 241ae34 computes it from `gate/pathmap.py`. After that fix, gate2 passed 300/300, rel099 49/49, and check_static was clean. The full run was not repeated on 241ae34; step 2 of the INSTALL section runs every suite.
 
 **Terminal-only.** `/bin/bash tests/run-all.sh`. These paths are not in the engine suite:
 - the real engine's build of a runner or service image;

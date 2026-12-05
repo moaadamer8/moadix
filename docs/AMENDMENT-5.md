@@ -1,4 +1,4 @@
-# Amendment 5 (2026-11-21, revised 2026-11-28 and 2026-12-04) — Autonomy: the operator directs, MOADIX runs the workflow
+# Amendment 5 (2026-11-21, revised 2026-11-28, 2026-12-04 and 2026-12-05) — Autonomy: the operator directs, MOADIX runs the workflow
 
 Extends DESIGN.md and Amendments 1–4; overrides them where they differ. Proposed by the operator on 2026-11-21; revised with the operator's rulings and autonomy direction on 2026-11-28; operator policies and the decision inbox (section 12) added on 2026-12-04. Nothing here is built.
 
@@ -91,7 +91,7 @@ Ruling R7 (2026-11-28): the agent may AUTO-REOPEN phase 4 whenever needed, inclu
 - it may add or strengthen a security requirement (SEC-ID), never remove or weaken one: removing, narrowing or downgrading a SEC-ID, a threat's severity or a mitigation is a weakening (section 4) and is escalated;
 - security findings are never waived automatically and mandatory security checks are never bypassed;
 - an unresolved critical or high risk is escalated to the operator;
-- every change keeps its audit trail: the ledger line, the commit, and the decision registry entry (6.3).
+- every change keeps its audit trail: the ledger line, the commit, and the decision registry entry (6.5).
 
 ### 3.3 CARRY-SETTLED (replaces most UNCARRY)
 
@@ -136,55 +136,161 @@ Target: clean phases need no command; any other non-mandatory phase needs at mos
 
 ## 6. Orchestrated phase agents (optional execution mode)
 
-The aim is more reliable autonomous execution with less supervision, not more agents for their own sake.
+Revised by ruling R11 (2026-12-05). The aim is more reliable autonomous execution with less supervision, not more agents for their own sake. The gate is the workflow engine: it already replays phase state from the signed ledger, schedules verifiers and checks their evidence. This section extends that engine to builders. It adds no new control plane.
 
 ### 6.1 Mode
 
-`orchestration: on` in `autonomy.yaml`, off by default. Single-agent execution stays the default, recommended for sizes XS and S; orchestration is offered for M and L. Every autonomy rule in sections 1 to 5 applies the same way in both modes.
+`orchestration: on` in `autonomy.yaml`, off by default. Single-agent execution stays the default for sizes XS and S. Builders are offered for M and L, and for a smaller product when the measured signals call for them:
+- the phase's document set, in bytes (the gate already computes it for verifier briefs);
+- the number of stories in scope in phase 7;
+- critic rounds in the phase;
+- compactions in the session.
+
+The thresholds are set by the measurement (6.11). Every autonomy rule in sections 1 to 5 applies the same way in both modes.
 
 ### 6.2 Roles
 
 | Role | Does | May not |
 |---|---|---|
-| Orchestrator (main session) | Coordinates only: requests briefs from the gate, launches builders and verifiers, relays question rounds and summaries, starts the next phase (R5) | Write a phase document or product code, or act as a substitute builder; the path map refuses its writes to `sdlc/` and product paths |
-| Phase builder (fresh `moadix:phase-builder`) | Executes one phase, or one task of it, from a clean context | Launch agents, talk to the operator, write outside its write scope |
+| Gate | Schedules builders and verifiers, writes every brief, computes the next action, checks every commit and every piece of evidence, decides completion | Rely on any agent's claim that work is done |
+| Coordinator (main session) | Thin and stateless: asks the gate for the next action, launches the builder or verifiers the gate names, relays question rounds and inbox items, talks to the operator, starts the next phase when the gate says so (R5) | Write a phase document or product code, act as a substitute builder, or launch anything the gate has not scheduled. The path map refuses its writes to `sdlc/` and product paths. It holds no state the gate cannot rebuild, so a compaction or a new session loses nothing |
+| Phase builder (fresh `moadix:phase-builder`) | Executes one phase, one phase 7 task or one fix round, from a clean context | Launch agents, talk to the operator, write outside its write scope |
 | Verifier (fresh, as today) | Reviews and writes evidence | Anything else, as today |
 
 Reviewers stay independent from builders: different agents, no shared conversation. The gate decides completion from its own validators and the verifiers' evidence, never from a builder's claim that it is done.
 
-### 6.3 The phase handoff contract
+### 6.3 One writer at a time
 
-A standardized, versioned contract (`handoff/v1`), generated and enforced by the gate like a verifier's brief (prompt replacement, one-time receipt). Every builder receives:
+Exactly one builder writes at any moment, each with a fresh context. Reviewers and critics are readers and may run in parallel, as today.
+
+- **Phases 0 to 6b:** one builder per phase.
+- **Phase 7:**
+  - A foundation task comes first: the project skeleton, the shared code and the conventions file (formatting, linting, naming, folder layout, error handling, logging).
+  - Then one builder per slice of 3 to 5 related stories, built in dependency order. The slices and their order come from the phase 7 task list, checked by the gate.
+- **Fix rounds:** a fresh builder, given the findings and their history. A builder is never resumed. Claude Code resumes a subagent only through SendMessage, which the managed policy denies.
+
+### 6.4 The handoff contract
+
+A standardized, versioned contract (`handoff/v1`), generated and enforced by the gate like a verifier's brief (prompt replacement, one-time receipt). The same generator writes the position brief (6.9).
+
+**By reference plus the relevant slice.** A complete copy of every upstream document does not fit a fresh context at size M or L. So the brief lists every upstream artifact by path and digest, and inlines only the slice that the derived ID index (6.5) links to the task: the task's IDs and their upstream closure. The builder may read anything else it needs.
+
+Every builder receives:
 - the phase's role, coverage topics and size defaults;
-- every relevant upstream artifact, by path and digest;
+- every relevant upstream artifact, by path and digest, with the relevant slice inlined;
 - the operator's approved decisions and rulings, and every ANSWER so far (the gate's copies);
 - assumptions in force, with who made each;
 - findings to fix on a fix round, with their history;
 - dependencies and constraints, including carries addressed to the phase and standing instructions;
+- in phase 7, the safeguards' inputs (6.7): the conventions file, the shared-code map and the summaries of finished slices;
 - the expected deliverables and their acceptance criteria;
 - its write scope.
 
-A change to the contract format bumps its version; the gate refuses a brief whose version it does not support.
+**Inputs pinned by digest.** The brief records the digest of its input set, as a verifier's brief records its docset. The gate refuses a builder's commit when any of those inputs changed after the brief was written. The builder's work then needs a new brief.
 
-**Decision registry.** Every important decision lives in a project artifact or in `sdlc/decisions.md` (append-only, one entry per decision: ID, date, who decided, phase, what, why, superseded-by). Nothing essential may exist only in an agent's conversation. The gap critic treats a decision that a deliverable relies on and that is not in an artifact or the registry as a finding.
+**No repeated work.** Before it schedules a task, the gate checks that the work is not already done: the task's commit exists, and the checks for its scope pass on inputs with the same digests. A done task is not scheduled again.
 
-### 6.4 Write permissions
+A change to the contract format bumps its version. The gate refuses a brief whose version it does not support.
 
-Each builder may write only its authorized phase files, as the gate's path map gives them. Shared files (the traceability matrix, the decision registry, the findings register) are written only through gate-listed operations: append-only entries, each tagged with the builder's receipt. Any other shared-file change needs an operator-approved operation listed in the brief. The gate refuses a commit outside the builder's scope.
+### 6.5 Decisions and the ID index
 
-### 6.5 Recovery and resumption
+Nothing essential may exist only in an agent's conversation. Every decision lives in an existing source:
+- `DISCOVERY.md` Q-n answers;
+- ADRs;
+- the ledger (APPROVE, ANSWER, DECIDE, WAIVE and the other operator lines);
+- `.sdlc/standing.md`.
 
-All progress is persisted: phase status and ledger in `.sdlc/`, deliverables committed per task, the handoff contract and the receipts stored by the gate. If a builder fails or a session ends, a fresh orchestrator rebuilds its position from `STATUS` and the ledger, and a fresh builder continues from the last commit with a new brief. A task that was in progress is resumed or restarted, never lost silently; a builder that fails twice on the same task blocks that task and becomes an inbox item (12.3); the run stops only under section 7.
+There is no new authored decisions file. The decision registry is a view that the gate generates from those sources. It extends the registry `.sdlc/decisions.md` that the gate already renders from the inbox and the ledger (0.9.1). The gap critic treats as a finding a decision that a deliverable relies on and that is in none of the sources.
 
-### 6.6 Parallel work
+**Derived ID index.** The gate rebuilds an index of every trace ID from the repository, with the same parser as the trace lint. For each ID it records:
+- where it is defined (path:line);
+- the blob it is defined in;
+- the commit it was approved at;
+- every ID, test and task that references it.
 
-Phases never run in parallel. Inside a phase, tasks run in parallel only after the gate has checked their dependencies (from the phase's task list) and their file ownership: each parallel builder gets a non-overlapping write scope, and the gate refuses overlapping scopes and concurrent conflicting changes. When one task is blocked, independent tasks continue.
+Agents never write the index. It feeds the brief's slices (6.4) and suspect links (6.6).
 
-### 6.7 Prove it before relying on it
+### 6.6 Suspect links on change
+
+When the defining section of an approved ID changes, the gate marks what depends on it:
+
+| Status | Meaning |
+|---|---|
+| Directly affected | References the changed ID |
+| Potentially affected | Reaches the changed ID only through other references (transitively) |
+| Unaffected | Has no path to the changed ID |
+
+- Nothing is regenerated automatically.
+- The next builder's brief lists every affected item. The builder re-confirms or updates each one, and the critic checks that none is left unresolved.
+- An approved deliverable is changed only after a targeted review of the items marked affected.
+- The rules for reopening still apply: a mandatory gate's phase needs `REOPEN` with a code, and any other closed phase needs AUTO-REOPEN (3.2).
+
+### 6.7 Consistency safeguards for phase 7 slices
+
+Separate builders must still produce one consistent codebase:
+- **Conventions:** the gate enforces the linters and formatters named in the conventions file.
+- **Shared code:** every brief carries a map of the shared code. A duplicate-code check run by the gate (for example jscpd) fails on repeated code.
+- **After every slice:**
+  - the full test suite runs;
+  - the architecture rules run (for example dependency-cruiser);
+  - a consistency review checks the slice against the conventions and the shared code.
+- **Memory between slices:** each brief includes a short summary of every finished slice, with the new shared code and ADRs.
+- **End of phase 7:** one review of the whole product.
+- **Cost:** a token budget per phase, reported in the measurement (6.11).
+
+### 6.8 Write permissions
+
+Each builder may write only its authorized files, as the gate's path map and its brief give them. Shared files (the traceability matrix, the findings register, the decision inbox) are written only through gate-listed operations: append-only entries, each tagged with the builder's receipt. Any other shared-file change needs an operator-approved operation listed in the brief. The gate refuses a commit outside the builder's scope.
+
+### 6.9 Recovery, position brief and failure rule
+
+All progress is persisted: phase status and ledger in `.sdlc/`, deliverables committed per task, the handoff contracts and the receipts stored by the gate.
+
+**Position brief.** The gate writes a short brief of where the product stands:
+- the current phase and its next action;
+- open findings and carries;
+- open inbox items;
+- the answers and decisions recorded since the last mandatory gate;
+- the input digests.
+
+It is added to the context at session start and after every compaction, in single-agent mode too. A fresh coordinator rebuilds its position from it and from `STATUS`.
+
+**Failure rule.** When a builder dies or a session ends mid-task:
+- the dead builder's uncommitted work is discarded, never reused;
+- the task restarts from the last commit with a new brief;
+- a dirty tree blocks the next launch until it is clean.
+
+A builder that fails twice on the same task blocks that task, which becomes an inbox item (12.3). The run stops only under section 7.
+
+### 6.10 Not now
+
+These are not part of this design. Each needs its own ruling, backed by evidence from the measurement:
+- **Parallel writers.** One writer at a time (6.3).
+- **Worktrees.** `.sdlc/` is tracked, so a worktree carries a stale copy of the gate's state. DESIGN.md chose separate repos so that the worktree question disappears.
+- **Agent Teams.** Teammates message each other, which starts agent turns. The managed policy denies that (invariant 4: SendMessage denied, `crossSessionInbound: refuse`).
+- **External workflow engines.** They would be a second control plane outside the managed hooks, against "an unattended run is one session" (section 8).
+- **Model per role** (Amendment 4 proposal 17). Only after the measurement.
+
+### 6.11 Prove it before relying on it
 
 Before orchestration is relied on for a real product:
-- **Spike:** test on the pinned Claude Code version: whether an agent can spawn agents (and the gate refuses it if it can), the permissions and hooks a spawned agent runs under, how complete the context handoff is, and recovery after a killed agent and a closed session. The report states each limit found.
-- **Measure:** run the same product type in both modes and compare token cost, elapsed time, quality (findings per phase at review), missed requirements, and rework (fix rounds and reopens). Orchestration becomes the recommended mode for M and L only if it is better on quality and rework at an acceptable cost.
+- **Spike:** on the pinned Claude Code version, test:
+  - whether an agent can launch agents (the gate refuses it if it can);
+  - per-agent permissions and write paths for a builder (`agent_id`, `agent_type`);
+  - the compaction hooks under managed settings;
+  - a killed builder, and a closed session;
+  - a model set per call through the gate's prompt replacement.
+
+  The report states each limit found.
+- **Measure:** on clones of onlineMarket, run both modes on the same commit, for one document phase and for phase 7 slices. The metrics are registered before the run:
+  - findings at the first critic run;
+  - rounds to clean;
+  - missed requirements;
+  - rework (fix rounds and reopens);
+  - tokens;
+  - elapsed time.
+
+  The run includes fault injection: a killed builder, a closed session, a changed approved acceptance criterion, and an input changed while a builder works. Builders become the recommended mode for M and L only if they are better on quality and rework at an acceptable cost.
 
 ## 7. When the run stops
 
@@ -220,10 +326,16 @@ The one-time code, the signed ledger, the rule that a confirmed high finding can
 | Collapse irrelevant phases automatically | Collapse was an operator judgement | 3.4: only from a ruling already in the ledger |
 | Phase 9 not mandatory | Unfixed scanner findings and residual risks need acceptance | 2.1: phase 9 auto-closes only when nothing awaits acceptance; otherwise one code |
 | Fix findings and re-run checks autonomously | Fixes could pass by weakening checks | Section 4 |
-| Continue when a task is blocked | Phases are sequential | 6: within the phase only |
+| Continue when a task is blocked | Phases are sequential | 6.3: within the phase only, with the other slices in dependency order; one writer at a time |
 | Keep going with no pause (R3) | Many phases could close unseen | 1.1: every auto-close appears in the next approval package; STATUS lists them |
 | Reopen the threat model on its own (R7) | Security requirements could be quietly weakened | 3.2.1: add or strengthen only; removing or weakening a SEC-ID is escalated |
-| Builders modify only their own files | Some files are shared by every phase | 6.4: shared files only through gate-listed append-only operations |
+| Builders modify only their own files | Some files are shared by every phase | 6.8: shared files only through gate-listed append-only operations |
+| A coordinator manages the workflow (R11) | The agent can never mark its own work done or decide phase state | 6.2: the gate schedules builders and computes the next action; the coordinator is thin, stateless and writes nothing |
+| Every builder gets a complete handoff (R11) | A complete copy of the upstream documents does not fit a fresh context at M or L | 6.4: by reference plus the relevant slice, inputs pinned by digest; a commit on changed inputs is refused |
+| A decision registry (R11) | Decisions already live in Q-n answers, ADRs, the ledger and standing.md; a new authored file would drift from them | 6.5: a view the gate generates from those sources, and a derived ID index |
+| Changes flow downstream (R11) | Regenerating an approved deliverable could rewrite what the operator approved | 6.6: suspect links in three statuses, no automatic regeneration, targeted review first; reopen rules unchanged |
+| Separate builders per phase 7 slice (R11) | Separate contexts drift apart in style, structure and shared code | 6.7: conventions file, gate-run linters, duplicate-code and architecture checks, the full suite and a consistency review after each slice, a whole-product review at the end |
+| Parallel builders (6.6 before R11) | `.sdlc/` is tracked, so a worktree carries stale gate state; concurrent writers need per-agent scopes the spike has not shown | 6.10: one writer at a time; parallel writers, worktrees, Agent Teams and external engines are not part of the design |
 | Correction limit per issue (R6) | A per-issue limit alone allows many reopens in total | Each issue gets three cycles; the critic-run limit and the cost budget still cap the phase |
 | Never pause for a decision (R8) | Section 7 stopped the run for questions, unclean phases, budgets, UNKNOWNs, failed builders and refused AUTO actions | 12.2, 12.3 and section 7: each is an inbox item; the agent takes the strictest option and continues; the run stops only when every remaining path depends on an open item |
 | Policies approved in phase 4 (R8) | Phase 4 is not a mandatory gate and could auto-close | 12.1: a phase 4 that sets or changes a policy needs `APPROVE 4` with a code; a later change is `ADOPT` |
@@ -237,10 +349,15 @@ The one-time code, the signed ledger, the rule that a confirmed high finding can
 
 1. Sections 2, 3.3, 3.4, 4, 5 and 12 (auto-close, carry settling, auto-collapse, the weakening check, one code per phase, the policies and the decision inbox), with attack-corpus cases. Prove on a size S product.
 2. Section 3.1 and 3.2 (fix-first, AUTO-REOPEN), after the fix lane (Amendment 4 proposal 8).
-3. The 6.7 spike on Claude Code's agent limits, with its report.
-4. Section 6, sequential builders, with the handoff contract, decision registry, write scopes and recovery.
-5. The 6.7 measurement on one product in both modes.
-6. Section 6.6, parallel builders, last.
+3. The position brief (6.9), also used in single-agent mode at session start and after compaction. It shares its generator with the handoff contract (6.4).
+4. The 6.11 spike on Claude Code's real limits, with its report: agents launching agents, per-agent permissions and paths, compaction hooks, a killed builder, a closed session, a model set per call.
+5. Sequential builders (6.2 to 6.5, 6.7, 6.8, 6.9) with the phase 7 safeguards.
+6. Suspect links (6.6).
+7. The 6.11 measurement on onlineMarket clones, both modes on the same commit, with pre-registered metrics and fault injection.
+
+Parallel writers, worktrees, Agent Teams, external engines and model per role are not in this order (6.10).
+
+Precondition for items 3 to 7 (ruling R11): task-tracker passes phases 10a to 12 on MOADIX 0.9 first. R9's waiver covers part 1 only.
 
 Each part is one increment with its own report, fixture tests, a version bump and a tag.
 
@@ -260,6 +377,19 @@ Decided on 2026-12-04:
 - R8: operator policies (fix-all, no skipping, risk appetite), set once per product in phase 0 or 4 and approved at that phase; the decision inbox `sdlc/DECISIONS-PENDING.md`, where the agent records anything outside the policies, takes the strictest option and continues; one daily `DECIDE` with one code; the run stops only when every remaining path depends on an open item (section 12).
 - R9: the precondition at the top of this amendment ("build only after one product has passed every phase") is waived for round 0.9 (`docs/ROUND-0.9-PLAN.md`): task-tracker's run is the evidence. Part 1 (section 10, item 1) is built now and proven on task-tracker's remaining phases and on a fresh size S product. `DECIDE <code>` and the phase 4 rule of 12.1 are confirmed.
 - R10: code-free gate actions are countersigned by the next operator code, through the journal `.sdlc/auto.jsonl` and the archive `.sdlc/auto-signed/<seq>.jsonl` (2.2). The checker is unchanged.
+
+Decided on 2026-12-05:
+- R11: section 6 is replaced by the revised design:
+  - the gate schedules builders and computes the next action, and the coordinator is thin and stateless;
+  - one writer at a time, each with fresh context: one builder per phase for 0 to 6b, and in phase 7 a foundation task, then one builder per slice of 3 to 5 stories in dependency order;
+  - handoff by reference plus the relevant slice, with inputs pinned by digest;
+  - decisions as a generated view of the existing sources, and a derived ID index;
+  - suspect links in three statuses, with no automatic regeneration;
+  - the failure rule: discard and restart, and a dirty tree blocks the next launch;
+  - single agent by default for XS and S, builders for M and L plus measured signals;
+  - the phase 7 consistency safeguards.
+
+  Not now: parallel writers, worktrees, Agent Teams, external engines; model per role only after the measurement. Build order: section 10, items 3 to 7. Precondition: task-tracker passes phases 10a to 12 on 0.9 first.
 
 ## 12. Operator policies and the decision inbox
 
@@ -294,7 +424,7 @@ Anything outside the policies is written to `sdlc/DECISIONS-PENDING.md`, one ent
 | Recommendation | The agent's recommendation and why |
 | Blocks | What depends on the item, or "nothing" |
 
-The file is shared by every phase. It is written only through the gate's append-only operations (6.4), in both single-agent and orchestrated mode. Answered items move to the decision registry `sdlc/decisions.md` (6.3), with the answer and the ledger sequence. The registry is available in both modes.
+The file is shared by every phase. It is written only through the gate's append-only operations (6.8), in both single-agent and orchestrated mode. Answered items move to the decision registry, the view the gate renders in `.sdlc/decisions.md` (6.5), with the answer and the ledger sequence. The registry is available in both modes.
 
 The agent never pauses for an inbox item. It takes the strictest option, records the item and continues with the work that does not depend on the item.
 
