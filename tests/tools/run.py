@@ -36,6 +36,13 @@ import fixtures  # noqa: E402
 
 TOOLS = os.path.expanduser("~/.cache/moadix-tools")
 E = fixtures.Env("v5").build()
+# 0.9.7 (MF-76/77): check-trivy joins Trivy's findings with OSV's, and a fixture gate reads OSV's records from
+# this file, never the network (gate/v1/osvq.py). None of these fixtures needs one: the list is empty, so each
+# package is asked about and nothing is found. Without the file, check-trivy says UNKNOWN (never a pass).
+OSVDB = os.path.join(E.base, "osv-records.json")
+with open(OSVDB, "w") as _f:
+    _f.write("[]\n")
+os.environ["MOADIX_FIXTURE_OSV"] = OSVDB
 # toolrun, hlib and the validators from the FIXTURE gate copy: its tools/ is <fixture home>/tools
 sys.path.insert(0, os.path.join(E.home, "gate", "v1"))
 os.environ.update(MOADIX_GUARD_ROOT=E.base, MOADIX_GUARD_REPO=REPO, MOADIX_GUARD_SHIM=E.shim)
@@ -537,9 +544,10 @@ def wait_scan(p, budget=60):
     return None
 
 
-def request_review(p):
-    # 0.9.8 (MF-72): the argument is the current phase
-    return pretool(p, "Skill", {"skill": "moadix:request-review", "args": state.current_state(p)[0]["current_phase"]})
+def request_review(p, phase="9"):
+    # 0.9.8 (MF-72): the argument is the current phase. It is passed in, not read with state.current_state: this
+    # process imports the checkout's gate, whose checker exists only in an installed home (the fixture gate's).
+    return pretool(p, "Skill", {"skill": "moadix:request-review", "args": phase})
 
 
 def test_claude_security():
@@ -622,7 +630,7 @@ def test_claude_security():
            d == "deny" and "scan directory" in why, why[:200])
     p0 = gated("cs-p7", "cs-p7", "7", {"src/a.js": CLEAN_JS})
     n = len(open(calls).read().splitlines())
-    request_review(p0)
+    request_review(p0, "7")
     time.sleep(1.0)
     record("claude-security", "outside phase 9, request-review starts no scan", len(open(calls).read().splitlines()) == n,
            "claude calls unchanged at %d" % n)

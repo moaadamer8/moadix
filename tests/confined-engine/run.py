@@ -944,7 +944,8 @@ def test_rel082(_node):
     tagged = lines(["image", "ls", "-q", "--no-trunc", "--filter", "label=moadix.run=%s" % run_id])
     record(G, "the gate built the tiny image from the root Dockerfile (the shipped image), and trivy-built.json records "
               "it by the image ID the engine reports",
-           targets == [("shipped image (Dockerfile)", ".", "Dockerfile")] and len(rec.get("built") or []) == 1 and
+           # 0.9.7 (MF-70): each target carries its build stage, None for the root Dockerfile
+           targets == [("shipped image (Dockerfile)", ".", "Dockerfile", None)] and len(rec.get("built") or []) == 1 and
            built.get("digest", "").startswith("sha256:") and built.get("digest") in tagged,
            (targets, rec, tagged, notes[-2:]))
     rep = json.load(open(paths["trivy-built-1.json"])) if "trivy-built-1.json" in paths else {}
@@ -1094,9 +1095,12 @@ def test_rel083(_node):
     df2 = "FROM %s\nRUN %s\n" % (ALPINE, probe)
     r2, _tag2, err2, log2 = build083(check_exec, df2, tools)
     r2.close()
+    # the legacy builder colours a RUN's stderr (ESC[91m ... ESC[0m), so a probe line may start with a colour code
+    # (`ESC[0mdirect=1` after wget's error): read the codes from the log without them
+    plain = re.sub(r"\x1b\[[0-9;]*m", "", log2)
 
     def code(k):
-        m = re.search(r"(?m)^%s=(\d+)" % k, log2)
+        m = re.search(r"(?m)^%s=(\d+)" % k, plain)
         return int(m.group(1)) if m else None
     record(G, "during a build, a host off the list is refused by the proxy (example.com over https and http: 403), "
               "nothing is reachable without the proxy, and a listed Alpine package server is reached (the control)",

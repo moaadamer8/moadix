@@ -98,23 +98,26 @@ if "--download-db-only" in a:
     json.dump({"Version": 2, "UpdatedAt": datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")},
               open(os.path.join(c, "db", "metadata.json"), "w"))
     sys.exit(0)
-open(os.path.join(d, "args.log"), "a").write(json.dumps(a) + "\\n")
+# what this double was handed goes in its own report: under sandbox-exec it may write only --output (as rel082's)
+def report(doc):
+    doc["FixtureArgs"] = a
+    json.dump(doc, open(out, "w"))
 if a[0] == "fs":
     p = os.path.join(d, "canned-fs.json")
-    open(out, "w").write(open(p).read() if os.path.exists(p) else '{"Results": []}')
+    report(json.load(open(p)) if os.path.exists(p) else {"Results": []})
 elif a[0] == "image" and out and opt("--input"):
     with tarfile.open(opt("--input")) as tf:
         rec = json.load(tf.extractfile("moadix-double-image.json"))
     c = json.load(open(os.path.join(d, "canned-built.json")))
     vulns = [v for marker, v in c.get("rules") or [] if marker in rec["dockerfile"]]
-    json.dump({"SchemaVersion": 2, "CreatedAt": "2026-12-05T10:00:00Z", "ArtifactName": opt("--input"),
+    report({"SchemaVersion": 2, "CreatedAt": "2026-12-05T10:00:00Z", "ArtifactName": opt("--input"),
                "ArtifactType": "container_image", "Metadata": {"ImageID": rec["id"], "RepoDigests": [],
                                                               "OS": c.get("os")},
                "Results": [{"Target": "built (alpine 3.24.1)", "Class": "os-pkgs", "Type": "alpine",
                             "Vulnerabilities": vulns, "Packages": c.get("pkgs") or []}],
-               "FixtureDockerfile": rec["dockerfile"]}, open(out, "w"))
+               "FixtureDockerfile": rec["dockerfile"]})
 elif a[0] == "image" and out:
-    open(out, "w").write(open(os.path.join(d, "canned-image.json")).read())
+    report(json.load(open(os.path.join(d, "canned-image.json"))))
 sys.exit(0)
 """
 
@@ -218,6 +221,21 @@ def unfixed_lines(out):
     return [json.loads(ln.strip()[len("UNFIXED "):]) for ln in out.splitlines() if ln.strip().startswith("UNFIXED {")]
 
 
+def scan_args(p):
+    """The arguments fixture trivy was handed in this commit's last scan, from its reports in the evidence (it may
+    write only its --output under sandbox-exec, so it keeps no log of its own)."""
+    d, hd, out = os.path.join(p, SD, "evidence", "9"), git(p, "rev-parse", "HEAD")[:12], []
+    for name in sorted(os.listdir(d)) if os.path.isdir(d) else []:
+        if name.startswith("trivy-") and name.endswith("-%s.json" % hd):
+            try:
+                a = json.load(open(os.path.join(d, name))).get("FixtureArgs")
+            except (OSError, ValueError, AttributeError):
+                a = None
+            if a:
+                out.append(a)
+    return out
+
+
 def built_evidence(p):
     f = os.path.join(p, SD, "evidence", "9", "trivy-built-%s.json" % git(p, "rev-parse", "HEAD")[:12])
     return json.load(open(f)) if os.path.exists(f) else None
@@ -316,9 +334,10 @@ def test_osv():
     canned(tdir, [], [])
     rc, out = trivy(p, MOADIX_FIXTURE_OSV=os.path.join(E.base, "no-such-file"))
     record(G, "nothing to ask about: osv.dev is not needed", rc == 0, out[-400:])
-    args = [json.loads(x) for x in open(os.path.join(tdir, "args.log"))]
+    args = scan_args(p)
     record(G, "trivy lists every package (--list-all-pkgs) in its fs and image scans",
-           args and all("--list-all-pkgs" in a for a in args[-2:]) and args[-2][0] == "fs", args[-2:])
+           len(args) >= 2 and all("--list-all-pkgs" in a for a in args) and {a[0] for a in args} == {"fs", "image"},
+           args)
 
     # 7. language packages by purl (fs)
     fs = {"Results": [{"Target": "package-lock.json", "Class": "lang-pkgs", "Type": "npm", "Vulnerabilities": [],
