@@ -222,6 +222,35 @@ def main():
           last == ["MOADIX is updated."] and "Permission denied" not in r.stderr and not r.stderr.strip(),
           "last line %r; stderr %r" % (last[0], r.stderr.strip()[-200:]))
 
+    # 0.9.13 (A4 section 9): the install-record names the version and the checker's CDHash; the verified-versions
+    # list is written only after the corpus passed, and the gate then records nothing on an unverified version
+    with open(os.path.join(CC, "moadix", "install-record")) as f:
+        rec = f.read()
+    check("0.9.13: the install-record names the plugin version and the checker's CDHash",
+          "\nversion=" in rec and "\nchecker_cdhash=" in rec and
+          [l.split("=", 1)[1] for l in cd2.splitlines() if l.startswith("CDHash=")] ==
+          [l.split("=", 1)[1] for l in rec.splitlines() if l.startswith("checker_cdhash=")], rec)
+    vlist = os.path.join(CC, "moadix", "verified-versions.json")
+    r = sh(["bash", os.path.join(REPO, "managed", "install.sh"), "--dry-run", CC, KC],
+           env=dict(os.environ, MOADIX_TEST_CORPUS="/usr/bin/false"))
+    check("0.9.13: a corpus that fails stops the update before anything changes (no list written)",
+          r.returncode != 0 and "the corpus did not pass" in r.stderr and not os.path.exists(vlist),
+          "rc=%d %s" % (r.returncode, r.stderr[-300:]))
+    r = sh(["bash", os.path.join(REPO, "managed", "install.sh"), "--dry-run", CC, KC],
+           env=dict(os.environ, MOADIX_TEST_CORPUS="/usr/bin/true"))
+    lst = open(vlist).read() if os.path.exists(vlist) else ""
+    check("0.9.13: a corpus that passes adds this Claude Code version to the root-owned list",
+          r.returncode == 0 and '"version"' in lst, "rc=%d %s / %s" % (r.returncode, r.stdout[-300:], lst[:300]))
+    o = hook("prompt", {"prompt": "PARK %s" % totp(key), "cwd": PROD})
+    check("0.9.13: with a list in place, a command from outside Claude Code (no version to tell) is not recorded",
+          "NOT recorded" in o and "could not tell which Claude Code version" in o, o[:300])
+    o = hook("prompt", {"prompt": "STATUS", "cwd": PROD})
+    check("0.9.13: STATUS still answers and says the version is not verified", "INTEGRITY OK" in o and
+          "NOT verified" in o, o[-300:])
+    r = sh(["/usr/bin/python3", os.path.join(CC, "moadix", "gate", "doctor.py"), os.path.join(CC, "moadix")])
+    check("0.9.13: the doctor prints one line per check and a summary", r.stdout.count("\n") >= 6 and
+          "doctor: 5 checks" in r.stdout, r.stdout[-600:])
+
     mid = kc_items()
     r = sh(["bash", os.path.join(REPO, "managed", "uninstall.sh"), "--dry-run", CC, KC])
     check("uninstall exits 0", r.returncode == 0,

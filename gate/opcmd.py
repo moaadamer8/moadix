@@ -1386,6 +1386,14 @@ def handle(hook_input):
     if name is None:
         _burn_all(message)
         return None
+    from . import ccversion  # 0.9.13 (A4 section 9): only on a Claude Code version the full corpus passed on
+    cc = ccversion.running() if ccversion.verified() is not None else (None, "no list")
+    if name not in ("STATUS", "REVIEW", "MALFORMED"):
+        why = ccversion.problem(cc)
+        if why:
+            _burn_all(message)
+            return _ctx("%s NOT recorded: %s. Nothing changed; the code is spent. Relay this to the operator "
+                        "verbatim." % (name, why))
     if name == "INIT":
         return _init(message, g, cwd)
     if name == "MALFORMED":
@@ -1451,6 +1459,13 @@ def handle(hook_input):
             stopped, stext = inbox.stop(root, st)
             if stopped:
                 val += " " + stext
+        val += ccversion.describe(cc)  # 0.9.13
+        from . import doctor  # 0.9.13: the doctor's result, in an installed MOADIX
+        val += doctor.status_text()
+        with contextlib.suppress(OSError):  # 0.9.13: what the installer's canary reads back (managed/install.sh)
+            os.makedirs(os.path.join(root, state.SDLC, "cache"), exist_ok=True)
+            with open(os.path.join(root, state.SDLC, "cache", "claude-code.json"), "w") as f:
+                json.dump({"version": cc[0], "how": cc[1], "verified": ccversion.problem(cc) is None}, f)
         return _ctx("STATUS. %s. %s.%s Relay this to the operator verbatim." % (integrity, _summary(st), val))
     if name == "REVIEW":
         ph = _phase(st, g["phase"])

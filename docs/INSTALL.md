@@ -273,6 +273,81 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.12 to 0.9.13
+
+0.9.13 is the third of row 10's four releases in `docs/ROUND-0.9-PLAN.md`: Amendment 4 section 9's Claude Code version check and doctor (report: `docs/release-0.9.13-report.md`).
+
+- **The version check.** MOADIX records operator commands only on a Claude Code version its full corpus has passed on. The list is `/Library/Application Support/ClaudeCode/moadix/verified-versions.json`, root-owned, and only the installer writes it.
+  - On any other version every recorded command (INIT, APPROVE, WAIVE, FEATURE, HOTFIX, DECIDE, PARK, ...) is refused, and the reply says why. STATUS and REVIEW still answer, and STATUS names the version.
+  - When you update Claude Code, run `managed/install.sh` again. If the new version is not in the list, the installer runs the full corpus on it before changing anything (`tests/run-all.sh`, about 30 minutes, Docker Desktop running), and adds it only when every suite passed.
+- **The doctor.** `managed/doctor.sh` checks five things, one line each:
+  - the checker's signature and CDHash;
+  - the Keychain items;
+  - the managed settings;
+  - the plugin version;
+  - the Claude Code version.
+
+  STATUS shows its result.
+
+It adds:
+
+- `gate/ccversion.py` and `gate/doctor.py`;
+- `managed/doctor.sh` and `managed/verified_versions.py`;
+- `tests/rel0913`.
+
+It changes:
+
+- `gate/opcmd.py`;
+- `managed/install.sh`: step 1b (the corpus on an unlisted version), the list and two more install-record fields in step 3, and step 6's version probe;
+- `tests/install/dryrun.py`, which gains six checks.
+
+Nothing changes in the checker program, the Keychain, the managed policy's contents or the overlay.
+
+**Installing 0.9.10 to 0.9.13 together.** `release-0.9.13` is built on `release-0.9.12`, so merging it brings all four releases. Read the 0.9.12, 0.9.11 and 0.9.10 sections below for what they change. Then run the steps here once.
+
+**This first time, step 4 runs the corpus itself.** No list exists yet, so the installer runs `tests/run-all.sh` on your Claude Code version in its step 1b, before it changes anything. That is the same run as step 2, so you may skip step 2 this once.
+
+Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.13 && git log --oneline -6`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.13"`.
+
+**2. Run every suite** (optional this once, see above). Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.13
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh`.
+
+- It prints `1b/6 Claude Code <version> is not in MOADIX's verified versions: running the full corpus first`, then the corpus's lines, then `corpus passed on Claude Code <version>: run-all: ...`.
+- Step 3 prints `Claude Code <version> added to .../verified-versions.json`.
+- Step 6 ends with `the gate sees Claude Code <version> running its hooks (verified)`.
+- The last line is `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.13**.
+
+**6. Tag.** Tag each release on its own commit, oldest first (skip any tag already pushed):
+
+```
+cd ~/moadix && git tag -a v0.9.10 -m "MOADIX 0.9.10" release-0.9.10 && git push origin v0.9.10
+git tag -a v0.9.11 -m "MOADIX 0.9.11" release-0.9.11 && git push origin v0.9.11
+git tag -a v0.9.12 -m "MOADIX 0.9.12" release-0.9.12 && git push origin v0.9.12
+git tag -a v0.9.13 -m "MOADIX 0.9.13" && git push origin v0.9.13
+```
+
+**7. The doctor.** `cd ~/moadix && managed/doctor.sh`. Expected: five lines starting `OK`, then `doctor: 5 checks, 5 OK, 0 FAIL`.
+
+**In a product.** STATUS ends with `Claude Code <version>: verified.` and `Doctor: 5 checks OK.` After a Claude Code update, operator commands are refused until you run the installer again.
+
 ## Updating from 0.9.11 to 0.9.12
 
 0.9.12 is the second of row 10's four releases in `docs/ROUND-0.9-PLAN.md`. It holds your ruling of 2026-12-05 on 0.9.11 (a hotfix pauses the feature) and Amendment 4 section 3, phase 13 Operate. The report is `docs/release-0.9.12-report.md`.

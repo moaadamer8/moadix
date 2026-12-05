@@ -50,6 +50,8 @@ Then open a new Claude Code session and run `/status`. `Setting sources` must in
 
 **Updating:** `git pull`, then run `managed/install.sh` again. Your key and ledgers are kept. If the checker binary itself changed, the installer tells you to uninstall and reinstall (new key).
 
+**Claude Code versions and the doctor (0.9.13).** MOADIX records operator commands only on a Claude Code version its full corpus has passed on. When you update Claude Code, run `managed/install.sh` again: it runs the corpus (`tests/run-all.sh`, about 30 minutes) on the new version and adds it to the list. `managed/doctor.sh` checks the checker's signature, the Keychain items, the managed settings, the plugin version and the Claude Code version, one line each. STATUS shows its result.
+
 Step-by-step details and the expected output are in [`docs/INSTALL.md`](docs/INSTALL.md).
 
 ## Uninstall
@@ -128,6 +130,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel0910/run.py      # 0.9.10: fix before escalating and AUTO-REOPEN (row 18): fix attempts on inbox items, the agent's reopen request and its rules, R6's budget, phase 4's threat-model comparison (Amendment 5 3.1, 3.2, 3.2.1; R6, R7)
 /usr/bin/python3 tests/rel0911/run.py      # 0.9.11: the XS size class and the hotfix lane (row 10, release 1 of 4): XS claims checked on the diff and RECLASSIFY, HOTFIX <id> <code> with phases HF, 11 and 12 and check-hotfix (Amendment 4 sections 1, 2)
 /usr/bin/python3 tests/rel0912/run.py      # 0.9.12: a hotfix pauses the active feature (ruling of 2026-12-05; branch hotfix/<id> from the last release, resume and merge, APPROVE 12 HF-<id>) and phase 13, Operate (row 10, release 2 of 4; Amendment 4 section 3)
+/usr/bin/python3 tests/rel0913/run.py      # 0.9.13: the Claude Code version check (verified-versions list, the installer's corpus run, refusals on other versions) and the doctor (managed/doctor.sh, in STATUS) (row 10, release 3 of 4; Amendment 4 section 9)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

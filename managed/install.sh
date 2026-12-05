@@ -21,7 +21,12 @@
 #   5. Install managed-settings.json (root-owned): hooks, sandbox, deny lists, pin.
 #   6. Check it is in effect: the installed gate denies a .sdlc/ write and
 #      reads a clean STATUS; then (real mode) a sandboxed Claude Code command
-#      must fail to write .sdlc/.
+#      must fail to write .sdlc/, and the gate must see this Claude Code version.
+# 0.9.13 (Amendment 4 section 9): the gate records operator commands only on a
+# Claude Code version MOADIX's full corpus has passed on (<MOADIX_HOME>/
+# verified-versions.json, root-owned). When this Mac's version is not in that
+# list, step 1b runs the corpus (tests/run-all.sh, every suite) before anything
+# changes, and step 3 adds the version only if every suite passed.
 # Update (MOADIX already installed): steps 1-3, 5 and 6, keeping the Keychain
 # secrets and the pin. Refused if the checker binary itself changed, because
 # the Keychain only lets the exact checker build that created the secrets read
@@ -71,6 +76,28 @@ ver="$(claude --version 2>/dev/null | awk '{print $1}')" || true
 /usr/bin/python3 -c 'import sys; v=lambda s: tuple(int(x) for x in s.split(".")); sys.exit(v(sys.argv[1]) < v(sys.argv[2]))' "$ver" "$MIN_VERSION" \
   || fail "Claude Code $ver is older than $MIN_VERSION"
 echo "Claude Code $ver"
+VLIST="$MOADIX_HOME/verified-versions.json"
+NEWVER=""; cline=""
+if /usr/bin/python3 -I "$HERE/managed/verified_versions.py" has "$VLIST" "$ver"; then
+  echo "Claude Code $ver: verified (MOADIX's full corpus has passed on it)"
+elif [[ $MODE == dry && -z "${MOADIX_TEST_CORPUS:-}" ]]; then
+  echo "(dry run: no corpus stand-in named, so no verified-versions list is written and the gate does not check)"
+else
+  say "1b/6 Claude Code $ver is not in MOADIX's verified versions: running the full corpus first (tests/run-all.sh, every suite; about 30 minutes; Docker Desktop must be running)"
+  if [[ $MODE == real ]]; then corpus=(/bin/bash "$HERE/tests/run-all.sh"); else read -r -a corpus <<<"${MOADIX_TEST_CORPUS:-/usr/bin/true}"; fi
+  clog="$(mktemp "${TMPDIR:-/tmp}/moadix-corpus.XXXXXX")"
+  set +e; "${corpus[@]}" 2>&1 | tee "$clog"; crc=${PIPESTATUS[0]}; set -e
+  cline="$(grep -E '^run-all: [0-9]+ suites, ' "$clog" | tail -1 || true)"
+  rm -f "$clog"
+  [[ $crc == 0 ]] || fail "the corpus did not pass on Claude Code $ver (${cline:-exit $crc}); MOADIX records operator commands only on a version it has passed on. Fix what failed, or return to a verified version"
+  if [[ $MODE == real ]]; then
+    [[ "$cline" =~ \ 0\ failed,\ 0\ not\ run\; ]] || fail "the corpus's last line is not a full pass ($cline)"
+  else
+    cline="${cline:-dry run: corpus stand-in ${corpus[*]} exited 0}"
+  fi
+  echo "corpus passed on Claude Code $ver: $cline"
+  NEWVER=1
+fi
 if defaults read "/Library/Managed Preferences/com.anthropic.claudecode" >/dev/null 2>&1 \
    || defaults read "/Library/Managed Preferences/$USER/com.anthropic.claudecode" >/dev/null 2>&1 \
    || profiles list 2>/dev/null | grep -qi anthropic; then
@@ -161,9 +188,17 @@ else
   echo "(dry run: the pinned tools are not fetched; tests/tools/run.py uses ~/.cache/moadix-tools)"
 fi
 [[ -e "$MOADIX_HOME/gate/_testguard.py" ]] && fail "a test guard is in the installed gate; it must never be installed"
-printf 'created_cc_dir=%s\ninstalled=%s\nsource=%s\n' "$created_cc" "$(date -u +%Y-%m-%dT%H:%M:%SZ)" \
-  "$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)" > "$work/install-record"
+printf 'created_cc_dir=%s\ninstalled=%s\nsource=%s\nversion=%s\nchecker_cdhash=%s\n' "$created_cc" \
+  "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)" \
+  "$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/.claude-plugin/plugin.json")" \
+  "$(cdhash "$work/moadix-checker")" > "$work/install-record"
 put 0644 "$work/install-record" "$MOADIX_HOME/install-record"
+if [[ -n "$NEWVER" ]]; then   # 0.9.13: the corpus passed on this Claude Code version in step 1b
+  /usr/bin/python3 -I "$HERE/managed/verified_versions.py" add "$VLIST" "$ver" "$cline" > "$work/verified-versions.json" \
+    || fail "could not write the verified-versions list"
+  put 0644 "$work/verified-versions.json" "$VLIST"
+  echo "Claude Code $ver added to $VLIST"
+fi
 if [[ $MODE == real ]]; then
   as_root /usr/sbin/chown root:wheel "$CC_DIR" "$MOADIX_HOME" "$MOADIX_HOME/bin" "$MOADIX_HOME/gate" \
     "$MOADIX_HOME/gate/v1" "$MOADIX_HOME/gate/config" "$MOADIX_HOME/gate/config/semgrep" \
@@ -265,6 +300,12 @@ if [[ $MODE == real ]]; then
     fail "a command naming .sdlc/ wrote it: MOADIX's hooks are NOT in effect"
   fi
   echo "Claude Code canary: commands run; the sandbox and the hooks both stopped .sdlc/ writes"
+  # 0.9.13: the gate must see which Claude Code runs its hooks, or it would record no operator command
+  ccj="$canary/.sdlc/cache/claude-code.json"; rm -f "$ccj"
+  ( cd "$canary" && claude -p "STATUS" --max-turns 1 > "$work/canary-status.txt" 2>&1 ) || true
+  /usr/bin/python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); sys.exit(0 if d.get("version") == sys.argv[2] and d.get("verified") else 1)' "$ccj" "$ver" 2>/dev/null \
+    || fail "the gate could not tell that Claude Code $ver runs its hooks ($(cat "$ccj" 2>/dev/null || echo 'no STATUS reached the gate')), so it would record no operator command"
+  echo "the gate sees Claude Code $ver running its hooks (verified)"
 else
   echo "(dry run: the live Claude Code canary is skipped; the stand-in path is not a policy location)"
 fi
