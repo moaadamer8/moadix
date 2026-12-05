@@ -23,7 +23,11 @@ import sys
 import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
-PHASES = ("7", "8", "9", "10a", "10b", "10c", "B")  # where code exists (B: an adopted product's own code)
+# where code exists: implementation, the fix lane's phases after it, and onboarding's baseline (an adopted
+# product's own code); computed from gate/pathmap.py, never written out (check-hardcoded-state)
+def _phases():
+    from . import pathmap
+    return (pathmap.IMPL,) + tuple(pathmap.LANE) + tuple(lab for _i, lab, _n, _p in pathmap.BASELINE)
 RUN_TESTS = r"^/?(?:moadix:)?run-tests\b"
 
 
@@ -76,7 +80,7 @@ def start(cwd):
         if problems:
             return "/moadix:run-tests: the gate state failed its integrity check"
         cur = str(st.get("current_phase") or "")
-        if cur not in PHASES:
+        if cur not in _phases():
             return ("/moadix:run-tests runs the product's tests from phase 7 on (and in onboarding phase B); the "
                     "current phase is %s" % (cur or "none"))
         p = subprocess.run([state.GIT, "-C", root, "rev-parse", "--verify", "HEAD"], capture_output=True, text=True)
