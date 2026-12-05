@@ -66,7 +66,7 @@ def group_enforce():
     E.init(p, "skfx")
     d, why = skill(p, "moadix:forge-idea")
     record(G, "phase 0: its skill moadix:forge-idea -> allowed", d == "none", why or "(no objection)")
-    d, why = skill(p, "moadix:request-review")
+    d, why = E.pretool(p, "Skill", {"skill": "moadix:request-review", "args": "0"})  # 0.9.8 (MF-72): the phase
     record(G, "phase 0: moadix:request-review (every phase) -> allowed", d == "none", why or "(no objection)")
     d, why = skill(p, "moadix:deep-recon")
     record(G, "phase 0: phase 1's skill moadix:deep-recon -> denied, reason names phase 0",

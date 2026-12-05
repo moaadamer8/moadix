@@ -291,7 +291,7 @@ def test_trivy():
     canned(tdir, [])
     rc, out = trivy(q)
     record(G, "no image findings -> passes, with an empty trivy-unfixed.json", rc == 0 and
-           "0 high/critical image vulnerability(ies) with no fixed version" in out, out[-600:])
+           "0 high, critical or unknown image vulnerability(ies) with no fixed version" in out, out[-600:])  # 0.9.7 wording
     import check_scanners as cs
     fs = cs.trivy_findings({"Results": [{"Target": "package-lock.json", "Vulnerabilities": [
         vuln(CVE_OPEN, "libopen", "HIGH")]}]}, "fs")

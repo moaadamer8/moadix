@@ -593,7 +593,8 @@ def anon_volumes():
 def test_volumes():
     G = "volumes"
     p = product("vol")
-    rc, out = run_gate(p, "schemathesis", "8", home=old_home(("gate/confined.py",)))
+    # 0.9.9: with 0.8.0's check_exec.py too (0.9.7's calls build_argv with a target, which 0.8.0's has not)
+    rc, out = run_gate(p, "schemathesis", "8", home=old_home(("gate/confined.py", "gate/v1/check_exec.py")))
     left = anon_volumes()
     record(G, "control: on 0.8.0 the database's anonymous volume (the official postgres image's VOLUME) is left after "
               "the run", rc == 0 and len(left) == 1, (rc, left, out[-300:]))
