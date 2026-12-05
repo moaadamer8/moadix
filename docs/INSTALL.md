@@ -273,6 +273,43 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.5 to 0.9.6
+
+0.9.6 builds row 13 of `docs/ROUND-0.9-PLAN.md` (Amendment 4 proposal 13, ruled 2026-12-05; report: `docs/release-0.9.6-report.md`). It adds `tests/run-all.sh`, which runs every suite and prints one summary line. From this release on, step 2 of each update is that one command.
+
+- **What it runs.** The fixture suites, then the Terminal-only suites in this file's order: rel083, rel081, the attack corpus, policy rendering, the install dry run, the tool suite after `fetch_tools.py`, and the real-engine suite.
+- **Before it starts**, it stops with one line if it is running inside Claude Code's sandbox, if Docker is not running, or if another container is running. Use `--skip engine` to leave out the engine suite, or `--fixtures` for only the suites that also run inside Claude Code.
+- **When a suite fails**, it stops. The FAIL line names the suite's log and shows its first FAIL lines. Every log of the run is under `~/.cache/moadix-run-all/latest/`.
+
+It adds `tests/run-all.sh` and `tests/rel096`. Nothing changes in the gate, the hook's rules, the checker program, the Keychain, the managed policy or the overlay, and there is no new network use.
+
+Run each command in **Terminal** unless the step says otherwise; stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.6"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.6
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, then `cd ~/moadix && managed/install.sh`. Expected last line: `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.6**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.6 -m "MOADIX 0.9.6" && git push origin v0.9.6`.
+
+**In a product.** Nothing changes.
+
 ## Updating from 0.9.4 to 0.9.5
 
 0.9.5 builds increment 5 of `docs/ROUND-0.9-PLAN.md`: the preflight before the critic, with Amendment 4 proposal 9 (your second ruling of 2026-12-04; report: `docs/release-0.9.5-report.md`).

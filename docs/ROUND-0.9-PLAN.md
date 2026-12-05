@@ -194,18 +194,18 @@ Ranked by cost:
 
 ## 3. After the five: open findings and the rest of Amendment 4
 
-In order of cost to task-tracker, then by dependencies.
+In order of cost to task-tracker, then by dependencies. **Build order ruled 2026-12-05** (section 5): row 13 (0.9.6), row 6 (0.9.7), row 8 (0.9.8), rows 7 and 9 together (0.9.9), then row 10.
 
 | # | Increment | Covers | Status |
 |---|---|---|---|
-| 6 | **Scanner accuracy:** join Trivy and OSV by CVE and package and take the higher severity; query OSV by source package; fail an unmatched distribution package; read the root compose file's `build:` and pass `build.target` everywhere; Unknown severity without a fix treated like an unfixed High | MF-76, MF-77, MF-67, MF-70, MF-68 | MF-67 is in Amendment 4's backlog (undecided: read the root compose file or fail on unbuilt `build:`, and whether `--target` ships with it). The others have no ruling (undecided) |
-| 7 | **Tests on the shipped images:** the suite and Stryker run on a database and Node image built from the product, or at least the evidence names the image used and warns on a major-version difference | MF-69, MF-45 | Undecided |
-| 8 | **Small gate defects** (one batch; see "Small fixes" below) | MF-29 (ASVS on accepted-risk rows), MF-31 (check_lld SEC-ID scope), MF-37 (`compose.yaml`, `knip.json`, `tsconfig.*.json` in phase 7), MF-61 (Schemathesis memory), MF-72 (request-review phase argument), GF-1 (PARK needs prior setup), GF-2 (OS branch from the pinned image) | Undecided. First confirm which of MF-29 to MF-45 are still open: no release report names them |
-| 9 | **Supported test runner for phases 7 and 8:** the gate runs the declared test targets in a confined container | MF-38, MF-39, MF-40 | Undecided. Confirm the status first. It cost four operator round trips |
+| 6 | **Scanner accuracy:** join Trivy and OSV by CVE and package and take the higher severity; query OSV by source package; fail an unmatched distribution package; read the root compose file's `build:` and pass `build.target` everywhere; Unknown severity without a fix treated like an unfixed High | MF-76, MF-77, MF-67, MF-70, MF-68 | **Decided 2026-12-05:** all five as listed. MF-67: the gate reads the root compose file (`docker-compose.yml` or `compose.yaml`) and builds its `build:` entries, and `--target` ships with it. An unfixed acceptance is keyed on (Dockerfile, target). Planned as 0.9.7 |
+| 7 | **Tests on the shipped images:** the suite and Stryker run on a database and Node image built from the product, or at least the evidence names the image used and warns on a major-version difference | MF-69, MF-45 | **Decided 2026-12-05:** built with row 9 as one increment, in full (see row 9). Planned as 0.9.9 |
+| 8 | **Small gate defects** (one batch; see "Small fixes" below) | MF-29 (ASVS on accepted-risk rows), MF-31 (check_lld SEC-ID scope), MF-37 (`compose.yaml`, `knip.json`, `tsconfig.*.json` in phase 7), MF-61 (Schemathesis memory), MF-72 (request-review phase argument), GF-1 (PARK needs prior setup), GF-2 (OS branch from the pinned image) | **Decided 2026-12-05:** build the batch with each finding's suggestion, GF-1 and GF-2 with their direction. Status checked against the code on 2026-12-05: MF-29, MF-31, MF-34, MF-35, MF-37, MF-61 and MF-72 are open, and MF-34 and MF-35 join the batch. MF-30, MF-32, MF-33, MF-43, MF-44 and the `.gitignore` half of MF-36 are fixed (0.9.0, 0.9.5, 0.9.2, and `ALWAYS_ALLOW` in `gate/pathmap.py`). Planned as 0.9.8 |
+| 9 | **Supported test runner for phases 7 and 8:** the gate runs the declared test targets in a confined container | MF-38, MF-39, MF-40 | **Decided 2026-12-05,** one increment with row 7, in full. The gate runs `product-tests.yaml`'s declared test targets in a confined container. The database service and the runner may be images the gate builds from the product's Dockerfile and stage, and scans (this needs row 6's `--target`). The evidence names every image used, and the phase 7 and 8 briefs say how to run tests. Status checked on 2026-12-05: all three are still open. Planned as 0.9.9 |
 | 10 | **Amendment 4 build part 1:** hotfix lane, XS class, operate phase, Claude Code version check, doctor, deep security audit (SV18) | A4 sections 1, 2, 3, 9, 12 | Decided. Build after increment 2: the hotfix lane shares the fix lane's failing-then-passing test and diff limits |
 | 11 | **Amendment 4 build part 2:** design quality pipeline, media and motion, launch extras | A4 sections 4, 7, 11 | Decided |
 | 12 | **Amendment 4 build part 3:** starter packs, the rest of cost and status, lessons library, trial mode, container isolation | A4 sections 5, 6, 8, 9 | Decided. The `STATUS` slice needed by 1b is built there |
-| 13 | **Suites without manual runs** (`tests/run-all.sh`, optional CI) | A4 proposal 13 | Undecided. Worth ruling early: every increment above adds Terminal-only suites |
+| 13 | **Suites without manual runs** (`tests/run-all.sh`, optional CI) | A4 proposal 13 | **Decided 2026-12-05:** `tests/run-all.sh` now, before row 6, with no CI. **Built in 0.9.6** (`docs/release-0.9.6-report.md`) |
 | 14 | **Pushes without Terminal** | A4 proposal 14 | Undecided |
 | 15 | **Production readiness:** long-lead approvals, pending-external items in 6b, TLS, staging, hosting provider, monthly cost, privacy per market | A4 proposals 1 to 7 | Undecided. Rule before the first hosted product reaches phase 6b |
 | 16 | **Model per agent role:** the gate assigns each agent's model from a pinned config (critics, threat model, security review and architecture on Opus; reviewers and builders on Sonnet at XS and S, Opus at M and L; mechanical work on Haiku; a Sonnet builder relaunched on Opus after a BLOCKER or two failures; a critic never weaker than the builder it checks; the model recorded in evidence; override only by ADOPT; Fable off security roles until tested) | A4 proposal 17 | Undecided. Fits with Amendment 5 part 4 (sequential builders), since builders and relaunches exist only there, after the 6.7 spike shows how a launch's model can be enforced. Measure on one product first, against single-model runs |
@@ -248,3 +248,14 @@ The rest of Amendment 5 follows its own build order (section 10): parts 2 to 6 (
 5. **Increment 1b:** `DECIDE <code>` and the phase 4 rule are accepted.
 
 Still open: Amendment 4 proposals 9 and 10 (recommended with increments 5 and 1b); exception (b) in increment 3.
+
+## 5. Rulings of 2026-12-05
+
+Given at 0.9.5, after the status of rows 6 to 9 was checked against the code.
+
+1. **Row 6, scanner accuracy:** build all five as listed. For MF-67, the gate reads the root compose file and builds its `build:` entries. It does not just fail on a `build:` it does not build. `--target` ships with it.
+2. **Row 8, small gate defects:** build the open findings (MF-29, MF-31, MF-34, MF-35, MF-37, MF-61, MF-72) with each finding's suggestion, and GF-1 and GF-2 with their direction.
+3. **Rows 7 and 9:** one increment, in full. The gate runs the declared test targets in a confined container, on images it may build from the product, and names every image in the evidence.
+4. **Row 13:** `tests/run-all.sh` first, before row 6, with no CI. Each later increment runs it before tagging.
+
+Still open: Amendment 4 proposal 10; rows 14 to 17.

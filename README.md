@@ -92,7 +92,10 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 
 ## Tests
 
+`tests/run-all.sh` runs every suite below and prints one summary line. `--fixtures` runs only the suites that also run inside Claude Code; `--help` lists the other options.
+
 ```sh
+/bin/bash tests/run-all.sh                 # every suite: the fixture suites, then the Terminal-only ones (sandbox-exec, keychains, tools, Docker); stops at the first failing suite
 /usr/bin/python3 tests/gate2/run.py        # gate suite (fixtures only; runs inside Claude Code)
 /usr/bin/python3 tests/verifiers/run.py    # verifiers: brief replacement, restrictions, evidence, probe
 /usr/bin/python3 tests/release/run.py      # shipped plugin folders changed => plugin.json version bumped
@@ -117,6 +120,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel093/run.py       # 0.9.3: critic convergence: a frozen-text MAJOR capped at MINOR unless security, privacy or tenant; one malformed finding dropped, not the run (MF-79)
 /usr/bin/python3 tests/rel094/run.py       # 0.9.4: pins: the vulnerability database age limit, the stale-pin preflight (MF-81), the pin helper and its proposal check
 /usr/bin/python3 tests/rel095/run.py       # 0.9.5: the preflight before the critic and request-review (SI-4, MF-41): contract lints, static traceability from phase 7, proposal lints; SEC-IDs in the coverage map (Amendment 4 proposal 9, MF-73)
+/usr/bin/python3 tests/rel096/run.py       # 0.9.6: tests/run-all.sh (Amendment 4 proposal 13): every suite in the plan, one summary line, stop at the first failing suite, preconditions in one line
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)
