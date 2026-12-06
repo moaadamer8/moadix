@@ -273,6 +273,106 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.15 to 0.9.16
+
+0.9.16 builds what task-tracker found in phase 10a (MF-87 to MF-90 in its `docs/moadix-findings.md`), the preflight honouring your DECIDE rulings, and your stamp on evidence you made (report: `docs/release-0.9.16-report.md`):
+
+- **MF-89, the 10a verdict headings.** trace-lint no longer counts the `### US-n` and `### NFR-n` headings of `sdlc/10a-live-verification.md` (and its mobile form) as second definitions. check-live-verification requires those headings, so the two checks agree now, as 0.8.0 made them agree on phase 9's `### SEC-n`.
+- **GF-11, the preflight and your rulings.** When a DECIDE answer rules a check broken (effect proceed-past, on a broken-check item), the preflight before the gap critic's launch and before request-review leaves out that check's FAIL lines. This applies only to that check and only in that phase. The contract lints are check-contract-<phase>, and static traceability is check-traceability. The proposal lints belong to no check and still refuse. `contract.py preflight` names each ruling it honours.
+- **MF-88, axe and the inventory.** A row of `sdlc/10a/LV-INVENTORY.csv` with no URL is covered by `axe.checked_elsewhere` (matched on its target and state) as a `design/screen-states.csv` row is, and it is named in the notes.
+- **MF-87, Lighthouse in 10a.** check-live-verification no longer asks for a report from `lighthouse_audit`, a tool no MOADIX session has.
+  - Lighthouse is measured by the gate's own check-exec-lhci-10a. That check now also judges the category scores in `gate/config/quality-thresholds.yaml`: accessibility at least 90 and best-practices at least 80 are enforced, and performance and SEO are reported only.
+  - A report under `evidence/live/` is still read and scored if one is there, and the note says whether you stamped it.
+  - With LV8 N/A, nothing is asked for.
+- **GF-12, your stamp on evidence you made.** Use it for a Lighthouse run signed in, or a check in Firefox or Safari:
+  1. The agent commits your file under `evidence/`.
+  2. The agent writes `.sdlc-proposals/stamps.yaml`, giving for each file its path, its claims (`10a:lighthouse`, `10a:US-3:firefox`) and how you made it.
+  3. You type `STAMP <code>`. The gate checks each file is committed and unchanged, then records its sha256, claims and method in the ledger.
+
+  The release gate's provenance audit then accepts each file for its claims, as long as its bytes don't change. A sidecar file can't make this claim, since the agent can write any sidecar. Only the ledger can.
+- **MF-90, stamping the agent's captures.** `python3 -I "${CLAUDE_PLUGIN_ROOT}/gate/stamp.py" . --for <claim> --by <who> --method <how> <file>...` writes the provenance sidecar at capture time. The capture's own files and the gate's state folder (`evidence/`, the sidecars, `.sdlc/`) no longer make the stamp dirty, and the 10a guide says to stamp each capture as it is made. A sidecar written before this fix that says `source_dirty: true` passes at release when its commit history shows the product did not change between its `source_sha` and the commit holding it. So task-tracker's run-5 captures stay valid.
+
+It adds:
+
+- `gate/stamps.py` and `gate/stamp.py`;
+- `tests/rel0916`.
+
+It changes:
+
+- `gate/opcmd.py` (STAMP), `gate/adopt.py`, `gate/preflight.py` and `gate/contract.py`;
+- `gate/v1/provenance.py`, `gate/v1/check_live_verification.py`, `gate/v1/check_exec.py` and `gate/v1/lhci_plan.py`;
+- `commands/coverage.md` and the README's command table.
+
+Nothing changes in the checker, the Keychain, the managed policy or the installer.
+
+**In a product already running:**
+
+- **Something may now fail that passed before:** check-exec-lhci-10a also fails when an enforced Lighthouse category is below its threshold.
+- **Things that failed before now pass:**
+  - check-live-verification without a Lighthouse report;
+  - trace-lint's "defined 2 times" on the 10a headings;
+  - axe on inventory rows declared in `checked_elsewhere`;
+  - the critic's launch on a check you ruled broken.
+
+**Installing 0.9.10 to 0.9.16 together.** `release-0.9.16` is built on `release-0.9.15`, so merging it brings all seven releases. Read the sections below for what each one changes, then run the steps here once.
+
+The first install of 0.9.13 or later has no verified-versions list yet. So step 4 runs the full corpus itself, and you may skip step 2 this once.
+
+Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.16 && git log --oneline -14`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.16"`.
+
+**2. Run every suite** (optional this once, see above). Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.16
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh`. If this Claude Code version is not yet verified, step 1b runs the corpus first; see the 0.9.13 section. The last line is `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.16**.
+
+**6. Tag.** Tag each release on its own commit, oldest first (skip any tag already pushed):
+
+```
+cd ~/moadix && git tag -a v0.9.10 -m "MOADIX 0.9.10" release-0.9.10 && git push origin v0.9.10
+git tag -a v0.9.11 -m "MOADIX 0.9.11" release-0.9.11 && git push origin v0.9.11
+git tag -a v0.9.12 -m "MOADIX 0.9.12" release-0.9.12 && git push origin v0.9.12
+git tag -a v0.9.13 -m "MOADIX 0.9.13" release-0.9.13 && git push origin v0.9.13
+git tag -a v0.9.14 -m "MOADIX 0.9.14" release-0.9.14 && git push origin v0.9.14
+git tag -a v0.9.15 -m "MOADIX 0.9.15" release-0.9.15 && git push origin v0.9.15
+git tag -a v0.9.16 -m "MOADIX 0.9.16" && git push origin v0.9.16
+```
+
+**7. The doctor.** `cd ~/moadix && managed/doctor.sh`. Expected: five lines starting `OK`, then `doctor: 5 checks, 5 OK, 0 FAIL`.
+
+**8. The confined runs on the real engine (once).** With Docker Desktop running: `cd ~/moadix && /usr/bin/python3 tests/confined-engine/run.py`. Its last line ends `0 failed`. Then, in a product with `tests.services: [postgres]`, call `/moadix:run-tests` in Claude Code. `.sdlc/cache/testrun.json` names `service postgres keeps its data at /var/lib/postgresql/data (the image's PGDATA)`, and `kept` lists the JUnit file and `service-postgres.log`.
+
+**9. In task-tracker's 10a (Claude Code).**
+- `REVIEW 10a`:
+  - check-contract-10a has no "defined 2 times" line;
+  - check-exec-axe-10a notes the 14 inventory rows as checked elsewhere;
+  - check-live-verification has no Lighthouse FAIL;
+  - check-exec-lhci-10a lists `lighthouse scores:` for each page it measured.
+- Launch the gap critic: the preflight no longer refuses on a check you ruled broken in 10a.
+- **Your Lighthouse or Firefox evidence:**
+  1. The agent commits it and writes `.sdlc-proposals/stamps.yaml`.
+  2. Type `STAMP <code>`. The reply lists each file with its sha256.
+  3. STATUS counts the stamps.
+- **A new capture:** the agent stamps it with `gate/stamp.py`, and its sidecar says `source_dirty: false` when only evidence changed.
+- **Also once a product reaches the phase:**
+  - **10a with a sign-up verifier:** the first launch of `moadix:live-verifier` leaves `.auth/storage-state.json` holding `{"cookies": [], "origins": []}`, and the verifier signs up through the app.
+  - **Phase 9 at size M:** the real audit at the end of the 0.9.14 section.
+
 ## Updating from 0.9.14 to 0.9.15
 
 0.9.15 builds nine small fixes from `docs/ROUND-0.9-PLAN.md` section 3 (report: `docs/release-0.9.15-report.md`):
@@ -314,52 +414,7 @@ Nothing changes in the checker, the Keychain, the managed policy or the installe
 - **An inbox proposal with an upper-case key** now fails `contract.py proposals` and the preflight. Fix it, then launch the critic.
 - **A placeholder in an operator text.** A product at 6b, 10a or 11 whose operator texts hold one now fails that phase's check-operator-texts. At 10a the live verifier's launch is refused too. Fill the texts and commit them; in 6b, list them.
 
-**Installing 0.9.10 to 0.9.15 together.** `release-0.9.15` is built on `release-0.9.14`, so merging it brings all six releases. Read the 0.9.14, 0.9.13, 0.9.12, 0.9.11 and 0.9.10 sections below for what they change. Then run the steps here once.
-
-The first install of 0.9.13 or later has no verified-versions list yet. So step 4 runs the full corpus itself, and you may skip step 2 this once.
-
-Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
-
-**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.15 && git log --oneline -9`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.15"`.
-
-**2. Run every suite** (optional this once, see above). Start Docker Desktop and stop any other container first.
-
-```
-cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
-```
-
-**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
-
-```
-cd ~/moadix && git checkout master && git merge --ff-only release-0.9.15
-git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
-git push origin master
-```
-
-**4. Reinstall.** Close **every** Claude Code session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh`. If this Claude Code version is not yet verified, step 1b runs the corpus first; see the 0.9.13 section. The last line is `MOADIX is updated.`
-
-**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.15**.
-
-**6. Tag.** Tag each release on its own commit, oldest first (skip any tag already pushed):
-
-```
-cd ~/moadix && git tag -a v0.9.10 -m "MOADIX 0.9.10" release-0.9.10 && git push origin v0.9.10
-git tag -a v0.9.11 -m "MOADIX 0.9.11" release-0.9.11 && git push origin v0.9.11
-git tag -a v0.9.12 -m "MOADIX 0.9.12" release-0.9.12 && git push origin v0.9.12
-git tag -a v0.9.13 -m "MOADIX 0.9.13" release-0.9.13 && git push origin v0.9.13
-git tag -a v0.9.14 -m "MOADIX 0.9.14" release-0.9.14 && git push origin v0.9.14
-git tag -a v0.9.15 -m "MOADIX 0.9.15" && git push origin v0.9.15
-```
-
-**7. The doctor.** `cd ~/moadix && managed/doctor.sh`. Expected: five lines starting `OK`, then `doctor: 5 checks, 5 OK, 0 FAIL`.
-
-**8. The confined runs on the real engine (once).** With Docker Desktop running: `cd ~/moadix && /usr/bin/python3 tests/confined-engine/run.py`. Its last line ends `0 failed`. Then, in a product with `tests.services: [postgres]`, call `/moadix:run-tests` in Claude Code. `.sdlc/cache/testrun.json` names `service postgres keeps its data at /var/lib/postgresql/data (the image's PGDATA)`, and `kept` lists the JUnit file and `service-postgres.log`.
-
-**9. Once a product reaches the phase.**
-- **10a with a sign-up verifier:** the first launch of `moadix:live-verifier` leaves `.auth/storage-state.json` holding `{"cookies": [], "origins": []}`, and the verifier signs up through the app.
-- **10a with `lighthouse.urls`:** `REVIEW 10a` names each page measured.
-- **Phase 9 at size M:** the real audit at the end of the 0.9.14 section.
+**Installing.** The steps for installing 0.9.10 to 0.9.15 are in "Updating from 0.9.15 to 0.9.16" above, which installs 0.9.10 to 0.9.16 together.
 
 ## Updating from 0.9.13 to 0.9.14
 

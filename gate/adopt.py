@@ -60,7 +60,7 @@ def pending(root):
         dns.sort()
         for f in sorted(fns):
             rel = os.path.relpath(os.path.join(dp, f), d)
-            if rel not in (WAIVERS, PINS) and not rel.startswith(("inbox" + os.sep, "reopen" + os.sep)):
+            if rel not in (WAIVERS, PINS, STAMPS) and not rel.startswith(("inbox" + os.sep, "reopen" + os.sep)):
                 # 0.7.3: proposed waivers are recorded by APPROVE <phase> WITH-WAIVERS, never adopted;
                 # 0.9.1: inbox items are taken in by the gate (gate/inbox.py), never adopted;
                 # 0.9.10: AUTO-REOPEN requests are taken by the gate (gate/reopen.py), never adopted
@@ -69,6 +69,7 @@ def pending(root):
 
 
 WAIVERS = "waivers.yaml"
+STAMPS = "stamps.yaml"  # 0.9.16: the operator's stamp on evidence (gate/stamps.py), recorded by STAMP, never adopted
 PINS = "pins.yaml"  # 0.9.4: the pin helper's proposal, applied by the agent's commit (gate/pins.py), never adopted
 # 0.9.1: the lines whose payload `files` adopt .sdlc/ files: ADOPT, and APPROVE 0 or 4 adopting policies.yaml
 ADOPTING = ("ADOPT", "APPROVE")
@@ -150,6 +151,8 @@ def nothing_text(root):
         held.append("%s (proposed waivers: APPROVE <phase> WITH-WAIVERS records them)" % WAIVERS)
     if os.path.isfile(os.path.join(d, PINS)):
         held.append("%s (the pin helper's proposal: the agent applies it by a commit)" % PINS)
+    if os.path.isfile(os.path.join(d, STAMPS)):
+        held.append("%s (the operator's stamps on evidence: STAMP records them)" % STAMPS)
     for sub, what in (("inbox", "decision inbox items: the gate files them; answer with DECIDE"),
                       ("reopen", "AUTO-REOPEN requests: the gate takes them")):
         if os.path.isdir(os.path.join(d, sub)) and os.listdir(os.path.join(d, sub)):
@@ -284,6 +287,8 @@ def lint(root, st=None):
             _plan_one(root, d, rel, hlib, lint=True)
         except ProposalError as e:
             out.append(str(e))
+    from . import stamps  # 0.9.16: the stamp proposal, checked as STAMP will check it
+    out += stamps.lint(root)
     from . import inbox  # 0.9.15 (GF-6): inbox items are filed by the gate, not adopted, but checked as they are written
     out += inbox.lint(root, st)
     return out

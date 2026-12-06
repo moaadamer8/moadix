@@ -85,6 +85,7 @@ Open Claude Code in a product's git repo and type these **as the whole message**
 | `FEATURE <feature-id> <code>` | Starts a feature cycle on a released (or onboarded) product. |
 | `HOTFIX <hotfix-id> <code>` | Starts a hotfix on a released (or onboarded) product: phase HF (incident brief, failing test, fix, tests, security delta, regression; one APPROVE HF), then its release (11) and follow-up (12). During a feature it pauses the feature: the hotfix starts from the last release on branch hotfix/<id>, and its APPROVE 11 resumes the feature and merges the hotfix into it. |
 | `ADOPT <code>` | Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing instructions). |
+| `STAMP <code>` | Stamps evidence the operator made (a Lighthouse run signed in, a Firefox or Safari check): each file `.sdlc-proposals/stamps.yaml` names, committed and unchanged, is recorded with its sha256, claims and method, and the provenance audit accepts it at release while its bytes stay the same. |
 | `DECIDE <code>, then one line per item: D-<n> <option>` | Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules of the operator's own command, and reopens a closed phase that is not a mandatory gate. |
 | `PARK <code>` | Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo. |
 <!-- end of generated table -->
@@ -133,6 +134,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel0913/run.py      # 0.9.13: the Claude Code version check (verified-versions list, the installer's corpus run, refusals on other versions) and the doctor (managed/doctor.sh, in STATUS) (row 10, release 3 of 4; Amendment 4 section 9)
 /usr/bin/python3 tests/rel0914/run.py      # 0.9.14: SV18, the deep security audit (Cloudflare security-audit skill as three verifier roles; confirmed critical/high block; needs_validation triaged or waived) (row 10, release 4 of 4; Amendment 4 section 12)
 /usr/bin/python3 tests/rel0915/run.py      # 0.9.15: small fixes MF-83 (test database data at the image's PGDATA), MF-84 (run-tests keeps JUnit and database logs), GF-3 (Lighthouse pages), GF-5 (empty storage state when the verifier signs up), GF-6 (inbox proposals checked when written), GF-7 (a command with other text refused out loud)
+/usr/bin/python3 tests/rel0916/run.py      # 0.9.16: task-tracker's 10a findings MF-87 (Lighthouse by the gate), MF-88 (axe and the inventory), MF-89 (10a verdict headings), MF-90 (stamping captures), GF-11 (the preflight honours DECIDE rulings), GF-12 (STAMP, the operator's stamp on evidence)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

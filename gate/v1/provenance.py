@@ -52,6 +52,14 @@ MULTIPLE CLAIMS ARE LEGITIMATE
   forbidden is SILENT reuse -- citing an artifact for a claim that is not in its
   list. `cite_ok()` is the whole rule.
 
+THE OPERATOR'S STAMP (0.9.16)
+
+  Some evidence only the operator can make (a Lighthouse run signed in, a check in Firefox). A sidecar cannot say
+  "the operator made this": the agent can write any sidecar. The operator's STAMP <code> records, in the ledger, each
+  such file's path, sha256, claims and method (gate/stamps.py). audit() treats a file whose bytes match a STAMP as
+  produced by the operator, for those claims, at the STAMP line's commit; a sidecar beside it is not read. A file
+  changed after its stamp loses it.
+
 DEGRADATION
 
   No sidecar is UNKNOWN, not INVALID. Phase validators warn; the release gate
@@ -75,6 +83,11 @@ SIDECAR_SUFFIX = ".provenance.yaml"
 CLAIM_RE = re.compile(r"^[0-9]{1,2}[a-z]?:[A-Za-z0-9][A-Za-z0-9._-]*(?::[A-Za-z0-9._-]+)?$")
 
 UNKNOWN = "unknown"
+# 0.9.16 (MF-90): paths a capture itself writes, and the gate's own state, left out of the dirty check at stamp time
+CAPTURE_OWN = ("evidence", "*.provenance.yaml", "**/*.provenance.yaml", ".sdlc", ".sdlc-proposals", ".auth")
+# ... and, when a sidecar written before 0.9.16 says source_dirty: true, the paths whose changes between its
+# source_sha and the commit holding it do not change the product: those, plus the documents
+NOT_PRODUCT = CAPTURE_OWN + ("sdlc", "docs")
 
 
 def sidecar_path(artifact_path):
@@ -125,7 +138,11 @@ def stamp(artifact_path, produced_by, produced_for, method, root=None):
 
     root = root or hlib.project_root()
     sha = hlib.git_head_sha(root)
-    dirty = hlib.git_tree_dirty(root)
+    # 0.9.16 (task-tracker MF-90): a capture writes files, so the capture's own files (the evidence tree, the
+    # sidecars, the artifact itself) and the gate's state never make it dirty; a change to the product does
+    rel = os.path.relpath(os.path.abspath(artifact_path), os.path.abspath(root))
+    dirty = hlib.git_tree_dirty(root, ["."] + [":(exclude)%s" % x for x in CAPTURE_OWN] + (
+        [":(exclude)%s" % rel] if not rel.startswith("..") else []))
 
     doc = {
         "produced_by": str(produced_by),
@@ -212,6 +229,63 @@ def is_dirty(prov):
     return None
 
 
+def dirty_explained(root, full):
+    """0.9.16: (True, note) when a sidecar marked source_dirty: true is committed, and the product did not change
+    between its source_sha and the commit that holds it (only evidence, sidecars, the gate's state and the documents
+    did). Before 0.9.16 stamp() counted every uncommitted path, so the gate's own untracked .sdlc/ and the capture's
+    own files marked every capture dirty. (False, None) otherwise: the flag stands."""
+    side = os.path.relpath(sidecar_path(full), root)
+    prov = read(full) or {}
+    sha = str(prov.get("source_sha") or "")
+    if not sha or sha == UNKNOWN or side.startswith(".."):
+        return False, None
+    ok, out = hlib._git(root, "status", "--porcelain", "--", side)
+    if not ok or out.strip():
+        return False, None  # not committed as it is: no commit to judge it by
+    ok, held = hlib._git(root, "log", "-1", "--format=%H", "--", side)
+    held = (held or "").strip()
+    if not ok or not held or not hlib.git_is_ancestor(root, sha, held):
+        return False, None
+    ok, names = hlib._git(root, "diff", "--name-only", sha, held, "--", ".",
+                          *[":(exclude)%s" % x for x in NOT_PRODUCT])
+    if not ok or names.strip():
+        return False, None
+    return True, ("evidence %s: its sidecar says source_dirty, but the product did not change from %s to %s, the "
+                  "commit holding it (only evidence, sidecars, the gate's state or documents did)" % (
+                      os.path.relpath(full, root), sha[:12], held[:12]))
+
+
+def operator_stamps(root):
+    """{repo-relative path: [stamp, ...]} from the verified ledger's STAMP lines (gate/stamps.py); {} when the gate
+    state cannot be read or does not verify (then no file counts as stamped: fail closed)."""
+    try:
+        parent = os.path.dirname(os.path.dirname(HERE))
+        if parent not in sys.path:
+            sys.path.insert(0, parent)
+        from gate import stamps, state
+        st, problems = state.current_state(root)
+        return {} if problems else stamps.recorded(st)
+    except Exception:  # noqa: BLE001
+        return {}
+
+
+def operator_provenance(stamps, rel, full):
+    """(provenance dict, None) for a file whose bytes match its latest STAMP; (None, why) for a stamped file that
+    changed since; (None, None) for a file the operator never stamped."""
+    mine = stamps.get(rel) or []
+    if not mine:
+        return None, None
+    d = digest(full)
+    s = next((x for x in reversed(mine) if x.get("sha256") == d), None)
+    if s is None:
+        return None, ("evidence %s changed since the operator stamped it (ledger seq %s); the stamp no longer "
+                      "applies" % (rel, mine[-1].get("seq")))
+    return {"produced_by": "operator (STAMP, ledger seq %s)" % s.get("seq"),
+            "produced_for": [str(c) for c in s.get("for") or []], "method": s.get("method"),
+            "source_sha": s.get("source_commit") or UNKNOWN, "source_dirty": False, "captured_at": s.get("at"),
+            "operator_seq": s.get("seq")}, None
+
+
 def audit(root, groot, citations, strict_unknown=False):
     """Audit a set of evidence citations. Returns (errs, warns, notes).
 
@@ -240,6 +314,8 @@ def audit(root, groot, citations, strict_unknown=False):
                       pretending to be independent evidence is not.
     """
     errs, warns, notes = [], [], []
+    stamps = operator_stamps(root) if citations else {}
+    by_operator = set()
     seen = {}          # digest -> (claim, relpath)
     unknown = []       # (relpath, claim, why) -- reported once, in aggregate
 
@@ -253,6 +329,13 @@ def audit(root, groot, citations, strict_unknown=False):
             continue          # existence is the caller's own check; not ours to duplicate
 
         prov = read(full)
+        op, changed = operator_provenance(stamps, os.path.relpath(full, root), full)
+        if op is not None:
+            prov = op  # 0.9.16: the ledger's STAMP, never a sidecar, says the operator made it
+            by_operator.add(rel)
+        elif changed and changed not in notes:
+            notes.append(changed)
+            prov = None
 
         ok, why = cite_ok(prov, claim)
         if not ok:
@@ -267,7 +350,12 @@ def audit(root, groot, citations, strict_unknown=False):
             # information; the aggregate below still names every file.
             unknown.append((rel, claim, swhy))
 
-        if is_dirty(prov):
+        explained = False
+        if is_dirty(prov) and op is None:
+            explained, why_ok = dirty_explained(root, full)
+            if explained and why_ok not in notes:
+                notes.append(why_ok)
+        if is_dirty(prov) and not explained:
             (errs if strict_unknown else notes).append(
                 "evidence %s was captured from a DIRTY working tree; it may not correspond "
                 "to any commit.%s" % (rel, "" if not strict_unknown else
@@ -288,6 +376,10 @@ def audit(root, groot, citations, strict_unknown=False):
             elif not prev:
                 seen[d] = (claim, rel)
 
+    if by_operator:
+        notes.append("%d file(s) stamped by the operator (STAMP): %s" % (
+            len(by_operator), ", ".join(sorted(by_operator)[:8]) + (" (+%d more)" % (len(by_operator) - 8)
+                                                                   if len(by_operator) > 8 else "")))
     if unknown:
         shown = ", ".join(sorted({r for r, _c, _w in unknown})[:8])
         n_files = len({r for r, _c, _w in unknown})
@@ -297,12 +389,15 @@ def audit(root, groot, citations, strict_unknown=False):
             errs.append(
                 "%d citation(s) across %d file(s) have UNKNOWN provenance: %s. The release gate "
                 "cannot accept evidence whose origin it cannot establish (Constitution 4.5). "
-                "Re-capture with provenance.stamp(), or waive per file with a reason and an "
-                "approver." % (len(unknown), n_files, shown))
+                "Stamp the agent's captures at capture time (gate/stamp.py), have the operator stamp the files the "
+                "operator made (STAMP <code>), or waive per file with a reason and an approver." % (
+                    len(unknown), n_files, shown))
         else:
             warns.append(
-                "%d citation(s) across %d file(s) have no provenance sidecar: %s. Stamp them at "
-                "capture time with provenance.stamp()." % (len(unknown), n_files, shown))
+                "%d citation(s) across %d file(s) have no provenance sidecar: %s. Stamp the agent's "
+                "captures at capture time: python3 -I \"${CLAUDE_PLUGIN_ROOT}/gate/stamp.py\" . --for <claim> --by "
+                "<who> --method <how> <file>...; the operator stamps the files the operator made (STAMP <code>)." % (
+                    len(unknown), n_files, shown))
             notes.append("unstamped evidence passes NOW and BLOCKS at the release gate.")
     return errs, warns, notes
 

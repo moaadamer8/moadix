@@ -43,3 +43,50 @@ def from_tools(doc):
         else:
             out.append(p)
     return (out if not probs else list(DEFAULT)), probs
+
+
+# 0.9.16 (task-tracker MF-87): the category scores of quality-thresholds.yaml are judged where Lighthouse runs, by the
+# gate's own check-exec-lhci-10a. check-live-verification asked for a report from an MCP tool (`lighthouse_audit`) that
+# no MOADIX session has; it now reads only a report someone put under evidence/live/ (the operator's, stamped).
+def scores(lhr):
+    """{category: 0-100} from an LHR (categories.<id>.score, 0..1)."""
+    out = {}
+    for k, v in ((lhr or {}).get("categories") or {}).items():
+        sc = v.get("score") if isinstance(v, dict) else None
+        if isinstance(sc, (int, float)) and not isinstance(sc, bool):
+            out[str(k)] = int(round(float(sc) * 100)) if sc <= 1 else int(round(float(sc)))
+    return out
+
+
+def categories(cfg):
+    """[(category, threshold, enforced)] from quality-thresholds.yaml's `lighthouse` mapping."""
+    out = []
+    for cat, spec in ((cfg or {}).get("categories") or {}).items():
+        thr = spec.get("threshold") if isinstance(spec, dict) else spec
+        enforced = bool(spec.get("enforced", True)) if isinstance(spec, dict) else True
+        if isinstance(thr, (int, float)) and not isinstance(thr, bool):
+            out.append((str(cat), int(thr), enforced))
+    return out
+
+
+def judge(pages, cfg):
+    """(fails, notes) for [(page, {category: score})] against the thresholds. An enforced category below its threshold
+    fails, naming the page; an unenforced one is a note; a category the report lacks fails only when enforced and the
+    report holds categories at all (a report with none, like the fixtures before 0.9.16, is judged on its budgets)."""
+    fails, notes = [], []
+    for page, sc in pages:
+        if not sc:
+            continue
+        where = "" if len(pages) == 1 else " page %s" % page
+        for cat, thr, enforced in categories(cfg):
+            got = sc.get(cat)
+            if got is None:
+                if enforced:
+                    fails.append("lighthouse%s: the report has no %s score (quality-thresholds.yaml asks for %d)" % (
+                        where, cat, thr))
+            elif got < thr:
+                (fails if enforced else notes).append(
+                    "lighthouse%s: %s %d is below the threshold of %d (quality-thresholds.yaml%s)" % (
+                        where, cat, got, thr, "" if enforced else ", not enforced"))
+        notes.append("lighthouse%s scores: %s" % (where, ", ".join("%s %d" % kv for kv in sorted(sc.items()))))
+    return fails, notes

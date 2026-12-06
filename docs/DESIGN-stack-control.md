@@ -1,6 +1,6 @@
 # Design: operator-free stack control (STACK) and CLEAN
 
-Status: **design for review, not built** (operator, 2026-12-06, high priority). Plan entry: `docs/ROUND-0.9-PLAN.md` section 3, GF-10.
+Status: **decided 2026-12-06, to build as 0.9.17 (test-first) after 0.9.16 is installed** (operator, high priority). The operator's answers are at the end. Plan entry: `docs/ROUND-0.9-PLAN.md` section 3, GF-10.
 
 ## Why
 
@@ -137,6 +137,19 @@ Restoring an uncommitted edit of a tracked file to HEAD (`git restore`) is the o
 - The journal line lists the paths and digests.
 
 ## Questions for you
+
+**Answered by the operator, 2026-12-06:**
+
+1. STACK takes no operator code: **yes**.
+2. Only the dotenvx private key goes in the Keychain: **yes**.
+3. CLEAN **also restores an uncommitted edit of a tracked file to HEAD**, but only an edit the hook recorded the
+   agent making since the last commit, never an operator edit. Anything else is refused. So the creation log becomes
+   a write log: every agent write the hook allows is recorded with the HEAD it was made on. A restore needs a record
+   for that path since the current HEAD, and the file's bytes must match the agent's last recorded write, so a
+   later change by the operator (or anyone) refuses it.
+4. The hook enforces the docker restrictions once `stack:` is adopted: **yes**.
+
+The questions as asked:
 
 1. **Who may call STACK.** As designed, the agent calls it with no code. The alternative is an operator `STACK <verb> <code>`, which keeps the operator in the loop and defeats the purpose. I recommend no code.
 2. **Which secret goes in the Keychain.** As designed, only the dotenvx private key: one Keychain item per product, and the encrypted `env/local.env` stays the record of the passwords. The alternative, one Keychain item per password with no dotenvx, has more items to rotate. I recommend the key only.

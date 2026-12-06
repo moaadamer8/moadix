@@ -763,8 +763,11 @@ DEF_ROW = re.compile(r"^\s*\|\s*\**(%s)-(\d{1,4})\**\s*\|" % "|".join(PREFIXES))
 AC_DEF = re.compile(r"^\s*[-*]\s*\*\*(AC-\d+)\b", re.I)
 SKIP_FILES = ("COVERAGE.md",)
 # 0.8.0 (task-tracker MF-58): check-security requires a `### SEC-nnn` heading in the phase 9 report for each SEC-ID of
-# the threat model, so in that report such a heading verifies the ID: a reference, never a second definition
-REFERENCE_HEADS = {"09-security-report.md": ("SEC",)}
+# the threat model, so in that report such a heading verifies the ID: a reference, never a second definition.
+# 0.9.16 (task-tracker MF-89): the same for the `### US-n` and `### NFR-n` verdict headings check-live-verification
+# (and its mobile form) requires in the phase 10a reports
+REFERENCE_HEADS = {"09-security-report.md": ("SEC",), "10a-live-verification.md": ("US", "NFR"),
+                   "10a-live-verification-mobile.md": ("US", "NFR")}
 WEAK = "\x00weak\x00"  # a row of an ID table: a register entry, not the ID's own definition
 
 
@@ -1848,6 +1851,23 @@ def coverage_doc():
          "name each such file in an sdlc/06b-*.md document as an operator text to fill (check-operator-texts-6b). "
          "None may remain at 10a or 11 (check-operator-texts-10a, -11), and the live verifier's launch is refused "
          "while one does (DEF-1).",
+         "**Phase 10a and evidence (0.9.16).** The `### US-n` and `### NFR-n` verdict headings of "
+         "sdlc/10a-live-verification.md are references, not second definitions (MF-89). Lighthouse is measured by the "
+         "gate's own check-exec-lhci-10a, which now also judges the category scores of quality-thresholds.yaml; "
+         "check-live-verification no longer asks for a report under evidence/live/, and reads one only if it is there "
+         "(MF-87). A row of sdlc/10a/LV-INVENTORY.csv with no URL is covered by axe.checked_elsewhere as a "
+         "design/screen-states.csv row is, matched on its target and state (MF-88). **Stamp each capture as you make "
+         "it**, never afterwards (the stamp records the commit and the time): `python3 -I "
+         "\"${CLAUDE_PLUGIN_ROOT}/gate/stamp.py\" . --for 10a:US-3 --by \"the agent's pass (Playwright MCP)\" "
+         "--method \"browser_take_screenshot\" evidence/live/us3.png` writes the sidecar the release gate needs; the "
+         "capture's own files never count as uncommitted changes (MF-90). Evidence the operator makes (Lighthouse "
+         "signed in, a Firefox or Safari check) is committed under evidence/, proposed in "
+         "`.sdlc-proposals/stamps.yaml` (`stamps:`, each with `path`, `for` (claims such as 10a:lighthouse or "
+         "10a:US-3:firefox) and `method`, how the operator made it) and stamped by the operator with `STAMP <code>`. "
+         "The ledger records each file's sha256, and the provenance audit accepts it at release while its bytes stay "
+         "the same. A check the operator's DECIDE ruled broken (proceed-past on a broken-check item) no longer refuses "
+         "the gap critic's launch or request-review in that phase: the preflight leaves out its lines and "
+         "`contract.py preflight` names the ruling.",
          "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "
@@ -1909,9 +1929,10 @@ def main(argv):
         if problems:
             print("UNKNOWN gate state failed its integrity check: %s" % "; ".join(problems))
             return 2
-        out = preflight.run(root, st, label) if lint == "preflight" else [
+        left_out = []  # 0.9.16: the checks a DECIDE ruled broken, whose lines the preflight leaves out
+        out = preflight.run(root, st, label, left_out) if lint == "preflight" else [
             "FAIL proposals: %s" % x for x in adopt.lint(root, st)]
-        for x in out:
+        for x in left_out + out:
             print(x)
         if not out:
             print("OK %s: phase %s" % (lint, label))

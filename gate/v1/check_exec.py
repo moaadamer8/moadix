@@ -291,7 +291,18 @@ def parse_lhr(text, budgets=None):
             fails.append("lighthouse: %s %.3g is above the budget %.3g (U16/H6)" % (k, float(v), b[k]))
     return fails, ["lighthouse %s: %s" % (data.get("lighthouseVersion"), ", ".join("%s %.3g" % (k, float(v)) for k, v in got.items()
                                                                                     if v is not None))], {"metrics": got, "budgets": b,
-                                                                                               "url": data.get("finalDisplayedUrl") or data.get("finalUrl")}
+                                                                                               "url": data.get("finalDisplayedUrl") or data.get("finalUrl"),
+                                                                                               "scores": lhci_plan.scores(data)}
+
+
+def lh_thresholds(root):
+    """quality-thresholds.yaml's `lighthouse` mapping (the gate's config, or the product's adopted one)."""
+    import hlib
+    p = hlib.config_path(root, "quality-thresholds.yaml")
+    try:
+        return ((hlib.load_yaml(p) or {}).get("lighthouse") or {}) if os.path.exists(p) else {}
+    except Exception as e:  # noqa: BLE001 -- a threshold file that does not parse is the run's failure
+        raise ValueError("quality-thresholds.yaml does not parse (%s)" % e) from None
 
 
 def _page_of(url):
@@ -957,7 +968,8 @@ def axe_urls(root, st, pt, label, notes=None):
     (an app-relative path) or names a path itself; a row that gives neither is a problem (the gate never guesses
     a screen's address), unless product-tools.yaml axe.checked_elsewhere declares, with a reason, how that
     screen and state are checked instead (0.7.6, task-tracker MF-50: an address that holds a random id, an error
-    no plain GET produces); each such row is named in `notes`. A declaration that matches no designed row
+    no plain GET produces; 0.9.16, MF-88: an inventory row's target and state as a screen row's); each such row is
+    named in `notes`. A declaration that matches no designed row
     without a URL is a problem too."""
     paths, probs = [], []
     elsewhere, eprobs = checked_elsewhere(pt)
@@ -985,7 +997,7 @@ def axe_urls(root, st, pt, label, notes=None):
             ek = ((r.get(key) or "").strip().lower(), (r.get("state") or "").strip().lower())
             if u:
                 add(u, "%s line %d" % (rel, n))
-            elif key == "screen" and ek in elsewhere:
+            elif ek in elsewhere:  # 0.9.16 (task-tracker MF-88): an inventory row (target, state) as a screen row
                 used.add(ek)
                 if notes is not None:
                     notes.append("axe: %s line %d (%s, %s) is not visited; checked elsewhere: %s (product-tools.yaml "
@@ -996,7 +1008,8 @@ def axe_urls(root, st, pt, label, notes=None):
                              "axe.checked_elsewhere" % (rel, n, key, r.get(key), r.get("state")))
     for ek in sorted(set(elsewhere) - used):
         probs.append("product-tools.yaml axe.checked_elsewhere (%s) matches no designed screen without a URL in "
-                     "design/screen-states.csv" % elsewhere[ek][1])
+                     "design/screen-states.csv%s" % (elsewhere[ek][1], " and no row without a URL in %s" % sources[1][0]
+                                                     if len(sources) > 1 else ""))
     return paths, probs
 
 
@@ -1460,7 +1473,11 @@ def verdict(gate, d, pt, root, st):
             pages, lprobs = lhci_plan.from_tools(pt)
             if lprobs:
                 return ["product-tools.yaml %s" % x for x in lprobs], [], {}
-            return parse_lhrs([_read(d, x) for x in reports], pages, pt.get("budgets") or {})
+            f, n, data = parse_lhrs([_read(d, x) for x in reports], pages, pt.get("budgets") or {})
+            # 0.9.16 (task-tracker MF-87): the category scores of quality-thresholds.yaml, judged here
+            cf, cn = lhci_plan.judge([(x.get("page"), x.get("scores") or {}) for x in data.get("pages") or []
+                                      if "redirected_to" not in x], lh_thresholds(root))
+            return f + cf, n + cn, data
         if gate == "axe":
             return parse_axe(_read(d, "axe.json"))
     except ValueError as e:

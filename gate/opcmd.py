@@ -63,6 +63,7 @@ COMMANDS = [
     ("HOTFIX", re.compile(r"^HOTFIX " + PID + CODE + r"$")),  # 0.9.11 (Amendment 4 section 1)
     ("COLLAPSE", re.compile(r"^COLLAPSE " + PH + CODE + r"$")),
     ("ADOPT", re.compile(r"^ADOPT" + CODE + r"$")),
+    ("STAMP", re.compile(r"^STAMP" + CODE + r"$")),  # 0.9.16: the operator's stamp on evidence the operator made
     ("REVIEW", re.compile(r"^REVIEW " + PH + SCOPE + r"$")),
     ("STATUS", re.compile(r"^STATUS$")),
 ]
@@ -84,6 +85,7 @@ USAGE = {
     "HOTFIX": "HOTFIX <hotfix-id> <code>",
     "COLLAPSE": "COLLAPSE <phase> <code>",
     "ADOPT": "ADOPT <code>",
+    "STAMP": "STAMP <code>",
     "REVIEW": "REVIEW <phase> [HF-<id>]",
     "STATUS": "STATUS",
     "DECIDE": "DECIDE <code>, then one line per item: D-<n> <option>",
@@ -117,13 +119,16 @@ HELP = {
               "APPROVE 11 resumes the feature and merges the hotfix into it.",
     "ADOPT": "Adopts what the agent proposed in `.sdlc-proposals/` (product settings, coverage overrides, standing "
              "instructions).",
+    "STAMP": "Stamps evidence the operator made (a Lighthouse run signed in, a Firefox or Safari check): each file "
+             "`.sdlc-proposals/stamps.yaml` names, committed and unchanged, is recorded with its sha256, claims and "
+             "method, and the provenance audit accepts it at release while its bytes stay the same.",
     "PARK": "Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo.",
     "DECIDE": "Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per "
               "item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules "
               "of the operator's own command, and reopens a closed phase that is not a mandatory gate.",
 }
 TABLE_ORDER = ("INIT", "STATUS", "REVIEW", "APPROVE", "REOPEN", "WAIVE", "UNWAIVE", "UNCARRY", "PROCEED-PAST",
-               "COLLAPSE", "FEATURE", "HOTFIX", "ADOPT", "DECIDE", "PARK")
+               "COLLAPSE", "FEATURE", "HOTFIX", "ADOPT", "STAMP", "DECIDE", "PARK")
 
 
 def command_table():
@@ -227,6 +232,11 @@ def _summary(st):
             pathmap.RETRO, st["feature"])
     if pend:
         parked += "; PENDING: %s" % pend
+    with contextlib.suppress(Exception):  # 0.9.16: the operator's stamps on evidence
+        from . import stamps
+        n_st = stamps.recorded(st)
+        if n_st:
+            parked += "; operator stamps: %d file(s)" % len(n_st)
     return "scope %s; current phase %s; ledger seq %d; waivers: %s%s; phases: %s" % (
         scope, st["current_phase"], st["ledger_seq"], w, parked, "; ".join(rows))
 
@@ -1695,6 +1705,19 @@ def handle(hook_input):
                         "ADOPT with a new code. Relay this to the operator verbatim." % e)
         except (adopt.ProposalError, OSError) as e:
             why = "the proposal was refused: %s" % e
+    stamped = None
+    if not why and name == "STAMP":  # 0.9.16: the operator's stamp on evidence the operator made
+        from . import stamps
+        try:
+            stamped = stamps.plan(root)
+            payload["stamps"] = stamped
+        except stamps.NothingToStamp as e:
+            _burn_all(message)
+            return _ctx("STAMP NOT recorded: there was nothing to stamp. %s. Nothing changed. The code is spent, as on "
+                        "every refusal: send STAMP with a new code once the proposal is written. Relay this to the "
+                        "operator verbatim." % e)
+        except (stamps.StampError, OSError, subprocess.SubprocessError) as e:
+            why = "the stamp proposal was refused: %s" % e
     park = None
     if not why and name == "PARK":
         spec, why = _park_spec(root)
@@ -1763,6 +1786,9 @@ def handle(hook_input):
         auto.clear(root, auto_items)
     if adoption:
         adopt.apply(root, adoption)
+    if stamped:
+        from . import stamps
+        stamps.done(root)
     if policy_items:
         adopt.apply(root, policy_items)
     merged = ""
@@ -1886,6 +1912,10 @@ def handle(hook_input):
     if name == "ADOPT":
         nxt = " Adopted into .sdlc/: %s; the proposals were removed. Validator results computed before this are now " \
               "stale." % ", ".join("%s (sha256 %s)" % (f["target"], f["result_sha256"][:12]) for f in payload["files"])
+    if name == "STAMP":
+        nxt = " Stamped as the operator's: %s; the proposal was removed. The provenance audit accepts each file for " \
+              "its claims while its bytes keep that sha256." % "; ".join("%s (sha256 %s) for %s" % (
+                  s["path"], s["sha256"][:12], ", ".join(s["for"])) for s in stamped)
     if name == "PARK":
         tag = payload["tag"]
         rc, _o, err = _git(root, "tag", "-a", tag, "-m", "MOADIX PARK (ledger seq %d) counts %s" % (

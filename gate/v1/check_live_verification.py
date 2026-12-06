@@ -168,11 +168,31 @@ def check_lighthouse(root, groot, errs, warns, notes, wv):
     found = sorted(glob.glob(os.path.join(root, groot, "evidence", "live", "**",
                                           "*lighthouse*.json"), recursive=True))
     if not found:
-        msg = ("no Lighthouse report found under evidence/live/**. The MCP exposes "
-               "`lighthouse_audit`; capture it during the 10a run and save the JSON "
-               "into the run's evidence directory.")
-        (errs if cfg.get("required") else warns).append(msg)
+        # 0.9.16 (task-tracker MF-87): no MOADIX session has the `lighthouse_audit` this check used to ask for. The
+        # gate's own check-exec-lhci-10a runs the pinned lhci and judges the budgets and these category thresholds.
+        how, why = lv8_status(root)
+        if how == "covered":
+            notes.append("lighthouse: measured by the gate's own check-exec-lhci-10a (the pinned lhci, on the pages of "
+                         "product-tools.yaml lighthouse.urls, against the budgets and the category thresholds of "
+                         "quality-thresholds.yaml); no report under evidence/live/ is needed")
+        elif how == "na":
+            notes.append("lighthouse: LV8 is N/A in the phase's COVERAGE.md (%s), so neither the gate nor this "
+                         "check measures it; the gap critic judges that reason" % why[:160])
+        else:
+            msg = ("no Lighthouse result: whether the gate's check-exec-lhci-10a measures it could not be read (%s). "
+                   "Cover LV8 (the gate then runs Lighthouse itself), or put the operator's Lighthouse JSON report "
+                   "under evidence/live/ and have the operator stamp it (STAMP <code>, claim 10a:lighthouse)" % why)
+            (errs if cfg.get("required") else warns).append(msg)
         return
+    rel = os.path.relpath(found[-1], root)
+    import provenance
+    op, changed = provenance.operator_provenance(provenance.operator_stamps(root), rel, found[-1])
+    if op is not None:
+        notes.append("lighthouse report %s: stamped by the operator (%s)" % (rel, op["produced_by"]))
+    else:
+        notes.append("lighthouse report %s: not stamped by the operator%s; the gate's own Lighthouse run is "
+                     "check-exec-lhci-10a, and a report the operator made is stamped with STAMP <code>" % (
+                         rel, " (%s)" % changed if changed else ""))
     scores = lighthouse_scores(found[-1])
     if not scores:
         errs.append("Lighthouse report %s has no readable category scores."
@@ -198,6 +218,26 @@ def check_lighthouse(root, groot, errs, warns, notes, wv):
                             "--reason \"...\" --approver \"...\"`." % (cat, got, thr, key))
             else:
                 warns.append("Lighthouse %s = %d, below %s (not enforced)." % (cat, got, thr))
+
+
+def lv8_status(root):
+    """('covered' | 'na' | None, why): is the Lighthouse topic LV8 covered in phase 10a, so the gate's
+    check-exec-lhci-10a runs (gate/v1/check_exec.py applies)?"""
+    try:
+        parent = os.path.dirname(os.path.dirname(HERE))
+        if parent not in sys.path:
+            sys.path.insert(0, parent)
+        from gate import contract, pathmap, state
+        live = next(lab for _i, lab, name, _p in pathmap.PHASES if name == "Live Verification")
+        st, problems = state.current_state(root)
+        if problems:
+            return None, "the gate state failed its integrity check"
+        e = (contract.coverage_entries(root, st, live) or {}).get("LV8")
+        if e is not None and e.get("na") is not None:
+            return "na", e.get("na") or ""
+        return "covered", contract.coverage_rel(st, live)
+    except Exception as e:  # noqa: BLE001 -- unknown, never a silent pass
+        return None, "%s: %s" % (type(e).__name__, e)
 
 
 def waivers(root, rule="live-verification"):

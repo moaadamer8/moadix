@@ -295,12 +295,31 @@ Findings about the gate itself (GF-n), raised by the operator during round 0.9, 
     - **(a) Firefox for the live verifier:** pin Firefox in the Playwright browser set and let the live verifier drive it too, for example a second pinned MCP server started with `--browser firefox`, with its own storage state and evidence folder. Safari stays manual: Playwright's WebKit is not Safari.
     - **(b) Warn in phase 2:** a preflight on the phase 2 documents flags each criterion that names a browser the live verifier can't drive, so it is planned as a manual 10a item, not found in 10a.
   - **Test:** when built.
-- **GF-10: operator-free stack control and CLEAN** (operator, 2026-12-06, at 0.9.16). **High priority. Design for review, not built:** `docs/DESIGN-stack-control.md`.
+- **MF-87: check-live-verification asks for a Lighthouse report from an MCP tool no session has** (task-tracker, 10a, added by the operator 2026-12-06). **Built in 0.9.16** (`docs/release-0.9.16-report.md`).
+  - **Built:** the gate's own check-exec-lhci-10a measures Lighthouse and now also judges the category scores of quality-thresholds.yaml. check-live-verification asks for nothing when LV8 is covered or N/A; it still reads and scores a report under evidence/live/, noting whether the operator stamped it (GF-12).
+  - **Test:** `tests/rel0916` lh.
+- **MF-88: axe.checked_elsewhere is not read for LV-INVENTORY.csv rows** (task-tracker, 10a, 2026-12-06). **Built in 0.9.16** (`docs/release-0.9.16-report.md`).
+  - **Built:** an inventory row (target, state) with no URL is covered by a declaration as a screen-states row is, and named in the notes.
+  - **Test:** `tests/rel0916` axe.
+- **MF-89: trace-lint counts the 10a report's `### US-n` headings as second definitions** (task-tracker, 10a, 2026-12-06). **Built in 0.9.16** (`docs/release-0.9.16-report.md`).
+  - **Built:** the 10a reports (web and mobile) join phase 9's report in REFERENCE_HEADS (US, NFR), as 0.8.0 did for SEC (MF-58).
+  - **Test:** `tests/rel0916` trace.
+- **MF-90: provenance sidecars are required at release, but no 10a capture path writes them** (task-tracker, 10a, 2026-12-06). **Built in 0.9.16** (`docs/release-0.9.16-report.md`).
+  - **Built:** `gate/stamp.py`, the agent's stamping step at capture time; a capture's own files and the gate's state folder (evidence/, the sidecars, .sdlc/) no longer make the stamp dirty, and a sidecar written before the fix that says dirty is re-judged from the history (operator, 2026-12-06: the gate's state folder never makes a capture dirty; task-tracker's 75 run-5 sidecars pass); the 10a guide says to stamp each capture as it is made, and the audit's messages name stamp.py and STAMP.
+  - **Test:** `tests/rel0916` agent.
+- **GF-11: the gap critic's preflight refuses on a check the operator already ruled broken** (operator, from task-tracker, 2026-12-06). **Built in 0.9.16** (`docs/release-0.9.16-report.md`).
+  - **Finding:** a DECIDE answer ruling check-contract-10a broken (proceed-past) did not stop the preflight from refusing the critic's launch on trace-lint's lines.
+  - **Built:** the preflight leaves out the FAIL lines of a check a DECIDE ruled broken, only for that check (contract lints are check-contract-<phase>, static traceability is check-traceability) and only in that phase; `contract.py preflight` names the ruling.
+  - **Test:** `tests/rel0916` ruled.
+- **GF-12: a way to stamp evidence the operator made** (operator, 2026-12-06). **Built in 0.9.16** (`docs/release-0.9.16-report.md`).
+  - **Finding:** evidence only the operator can make (Lighthouse signed in, a Firefox run) has no provenance the release gate accepts; a sidecar cannot say "the operator made this", since the agent can write any sidecar.
+  - **Built:** `STAMP <code>` records, from `.sdlc-proposals/stamps.yaml`, each committed and unchanged file's path, sha256, claims and method in the ledger (`gate/stamps.py`); the provenance audit treats a file whose bytes match as the operator's, for its claims; a changed file loses the stamp.
+  - **Test:** `tests/rel0916` stamp.
+- **GF-10: operator-free stack control and CLEAN** (operator, 2026-12-06, at 0.9.16). **High priority. Decided 2026-12-06 (design's four questions answered; CLEAN also restores the agent's own recorded uncommitted edits to HEAD, never an operator's); built as 0.9.17, test-first, after 0.9.16 is installed:** `docs/DESIGN-stack-control.md`.
   - **Finding:** in 10a every restart of the live stack waits for the operator, because SI-3 forbids the agent the runbook's commands, which decrypt the live passwords. Files the agent created in a phase that is no longer current can only be removed by the operator (MF-75).
   - **Wanted:**
     - a gate-run `/moadix:stack start|stop|restart|status` that runs the 6b runbook's commands (adopted as `stack:` in product.yaml, checked against the approved runbook) with the secret read from the operator's Keychain into the child's environment only, so the agent restarts the stack without seeing a credential (SI-3 stays true);
     - a gate `/moadix:clean` that removes only untracked files the gate recorded the agent creating, unchanged since, outside the protected classes.
-  - **Open:** the four questions at the end of the design.
 
 The rest of Amendment 5 follows its own build order (section 10). Fix-first and AUTO-REOPEN (part 2) are row 18 above. The revised section 6 (ruling R11, 2026-12-05) is not in this round: the position brief, the spike, sequential builders, suspect links and the measurement on onlineMarket clones. Its precondition: task-tracker passes phases 10a to 12 on 0.9 first. Parallel builders are no longer in the build order (Amendment 5, 6.10).
 
@@ -331,5 +350,6 @@ Given at 0.9.5, after the status of rows 6 to 9 was checked against the code.
 11. **Small fixes, 2026-12-06:** GF-7 keeps the code spent (agreed). 0.9.15 builds MF-83, MF-84, GF-3 (the URL list), GF-5, GF-6 and GF-7 on its own branch from release-0.9.14 (`docs/release-0.9.15-report.md`). HOTFIX pausing an active feature (ruling 7) was already built in 0.9.12.
 12. **Added to 0.9.15 (2026-12-06, from task-tracker):** MF-86 (docs-only commits are not lane commits), GF-8 (an empty ADOPT says there was nothing to adopt; the code stays spent, as GF-7) and DEF-1 generalised (operator texts checked for placeholders in 6b, at the live verifier's launch, at 10a and at 11).
 13. **0.9.15's two decisions accepted (2026-12-06):** (a) GF-3 stays the page list only: no sign-in step, and puppeteer is not added to the pinned lhci tool set for now. (b) The operator-text placeholder check reads text files only, not `.ts` or `.tsx` source; a legal text written in a component is not caught. 0.9.10 to 0.9.15 are installed together after task-tracker finishes 10a.
+14. **0.9.16 (2026-12-06, task-tracker waiting in 10a):** MF-87 to MF-90, GF-11 (the preflight honours DECIDE rulings, only for that check and phase) and GF-12 (STAMP, the operator's stamp on evidence the operator made), on their own branch from release-0.9.15; 0.9.10 to 0.9.16 installed together as soon as it is ready. GF-10 (stack control and CLEAN) is designed for review, not built.
 
 Still open: Amendment 4 proposal 10; rows 14 to 17.

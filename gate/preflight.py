@@ -13,6 +13,9 @@ calls /moadix:request-review (gate/autoval.py), the gate runs:
                                (MF-32, MF-33, MF-74, MF-80): gate/adopt.py lint
 
 and refuses the launch or the call while any line FAILs, printing every FAIL line. MINOR and UNKNOWN never refuse.
+0.9.16 (task-tracker D-9): the lines of a check the operator's DECIDE ruled broken (effect proceed-past, on a
+broken-check item naming the check) are left out, only for that check and only in that phase: the contract lints are
+check-contract-<phase>, static traceability is check-traceability. The proposal lints belong to no check and stay.
 A preflight that cannot run is a FAIL line of its own: the refusal is the fail-closed side, and the fix is to commit
 what the agent has, not to wait.
 """
@@ -43,20 +46,43 @@ def traces(label):
     return label in pathmap.LABELS and label != "B" and pathmap.LABELS.index(label) >= pathmap.LABELS.index(TRACE_FROM)
 
 
-def run(root, st, label):
-    """Every FAIL line of the preflight for phase `label` (empty when it passes)."""
+CONTRACT_CHECK = "check-contract-%s"
+TRACE_CHECK = "check-traceability"
+
+
+def ruled_broken(st, label):
+    """{check id: the DECIDE answer} for the checks the operator's DECIDE ruled broken in phase `label`."""
+    return {str(a.get("check")): a for a in ((st or {}).get("_decisions") or {}).values()
+            if a.get("effect") == "proceed-past" and str(a.get("phase")) == str(label) and a.get("check")}
+
+
+def run(root, st, label, left_out=None):
+    """Every FAIL line of the preflight for phase `label` (empty when it passes). `left_out`, a list, receives one
+    line for each check whose FAIL lines a DECIDE ruling leaves out."""
     if FIXTURE and os.environ.get("MOADIX_FIXTURE_NO_PREFLIGHT"):
         return []  # a test fixture's gate only (managed/install.sh refuses a gate with _testguard.py)
     lines = []
+    ruled = ruled_broken(st, label)
+
+    def keep(check, found):
+        a = ruled.get(check)
+        if a is None or not found:
+            return found
+        if left_out is not None:
+            left_out.append("NOTE %s was ruled broken by DECIDE %s (ledger seq %s): its %d FAIL line(s) are left out "
+                            "of the preflight in phase %s" % (check, a.get("id"), a.get("seq"), len(found), label))
+        return []
     try:
         from . import contract
+        found = []
         for name, fails, _minors, _info, _unknown in contract.run(root, st, label):
-            lines += ["FAIL %s-lint: %s" % (name, x) for x in fails]
+            found += ["FAIL %s-lint: %s" % (name, x) for x in fails]
+        lines += keep(CONTRACT_CHECK % label, found)
     except Exception as e:  # noqa: BLE001 -- a lint that cannot run is a FAIL, never a pass
         lines.append("FAIL preflight: the phase's contract lints could not run (%r)" % (e,))
     if traces(label) and not (st or {}).get("feature"):
         try:
-            lines += ["FAIL traceability: %s" % x for x in static_trace(root)]
+            lines += keep(TRACE_CHECK, ["FAIL traceability: %s" % x for x in static_trace(root)])
         except Exception as e:  # noqa: BLE001
             lines.append("FAIL preflight: static traceability could not run (%r)" % (e,))
     try:
