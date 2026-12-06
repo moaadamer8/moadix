@@ -21,6 +21,10 @@ docs/DESIGN-stack-control.md with the operator's four answers. Written before th
            was made on, and the PostToolUse hook records the bytes after it
   clean    /moadix:clean removes the agent's own untracked files (any phase) and restores the agent's own uncommitted
            edits of tracked files to HEAD (answer 3); it refuses everything else, each with its reason
+  once     MF-92: one operator message is judged once: a recorded command replies recorded, and a second check of
+           the same message (Claude Code may run the prompt hook twice) is a no-op, never "NOT recorded"
+  testsonly MF-93: check-live-verification's TESTS-ONLY verdict ("verified by automated tests, not observed live"),
+           counted when it cites existing tests and a DECIDE answer of phase 10a that accepts it
   docs     the command files, the manifest, the managed hook, INSTALL, the report, the README, the plan, the version
 
 Fixtures only: throwaway repos under $TMPDIR, the docker shim, a fake dotenvx and a fake `security`.
@@ -663,6 +667,143 @@ def test_clean():
     record(G, "CLEAN with no path is refused, naming the form", d == "deny" and "/moadix:clean <path>" in why, why)
 
 
+# ------------------------------------------------------------------ once (MF-92)
+def inbox_item(p, name, phase):
+    doc = {"phase": phase, "kind": "business", "what": "the BRD does not say whether archived tasks count "
+           "(sdlc/00-brd.md:3)", "evidence": ["sdlc/00-brd.md:3"], "choice": "archived tasks are not counted",
+           "options": [{"key": "narrow", "effect": "strict", "text": "do not count them"},
+                       {"key": "wide", "effect": "wider-reading", "text": "count them"}],
+           "recommendation": "narrow", "why": "nothing in the BRD asks for it", "blocks": "nothing"}
+    lines = []
+    for k, v in doc.items():
+        if isinstance(v, list) and v and isinstance(v[0], dict):
+            lines.append("%s:" % k)
+            for d in v:
+                lines.append("  - " + "\n    ".join("%s: %s" % (kk, json.dumps(vv)) for kk, vv in d.items()))
+        else:
+            lines.append("%s: %s" % (k, json.dumps(v)))
+    E.write(p, ".sdlc-proposals/inbox/%s.yaml" % name, "\n".join(lines) + "\n")
+    E.stop(p)
+    for _ in range(60):
+        if not os.path.exists(os.path.join(p, ".sdlc-proposals", "inbox", "%s.yaml" % name)):
+            break
+        time.sleep(0.25)
+
+
+def test_once():
+    G = "once"
+    p = E.repo("once", docs=("00-brd.md", "01-research.md"))
+    E.init(p, "oncefx")
+    approve_until(p, "oncefx", "1")
+    inbox_item(p, "a", "1")
+    n0 = ledger_n(p)
+    msg = "DECIDE %s\nD-1 wide" % E.fresh()
+    ctx1 = E.prompt(p, msg)
+    record(G, "a recorded DECIDE replies recorded, once", ctx1.count(" recorded (ledger seq %d)" % (n0 + 1)) == 1 and
+           "NOT recorded" not in ctx1 and ledger_n(p) == n0 + 1, ctx1[-400:])
+    ctx2 = E.prompt(p, msg)
+    record(G, "a second check of the same message is a no-op: no line, no refusal, the same reply",
+           ledger_n(p) == n0 + 1 and "NOT recorded" not in ctx2 and " recorded (ledger seq %d)" % (n0 + 1) in ctx2,
+           ctx2[-400:])
+    pend = open(os.path.join(p, SD, "DECISIONS-PENDING.md")).read()
+    record(G, "DECISIONS-PENDING.md no longer lists the answered item", "## D-1 " not in pend, pend[-400:])
+    st, problems = state.current_state(p)
+    record(G, "the state verifies after the second check", not problems, problems)
+    inbox_item(p, "b", "1")
+    n1 = ledger_n(p)
+    msg = "DECIDE %s\nD-2 narrow" % E.fresh()
+    import threading
+    outs = []
+
+    def one():
+        outs.append(E.prompt(p, msg))
+    ts = [threading.Thread(target=one) for _ in range(2)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    record(G, "two evaluations at the same time record one line, and neither says NOT recorded",
+           ledger_n(p) == n1 + 1 and len(outs) == 2 and all(
+               " recorded (ledger seq %d)" % (n1 + 1) in o and "NOT recorded" not in o for o in outs), outs)
+    E.write(p, ".sdlc-proposals/product.yaml", "size: S\n")
+    n2 = ledger_n(p)
+    msg = "ADOPT %s" % E.fresh()
+    a1, a2 = E.prompt(p, msg), E.prompt(p, msg)
+    record(G, "any recorded command, not only DECIDE: a second ADOPT check is a no-op (not 'nothing to adopt')",
+           ledger_n(p) == n2 + 1 and "NOT recorded" not in a2 and " recorded (ledger seq %d)" % (n2 + 1) in a2,
+           (a1[-200:], a2[-300:]))
+    ctx = E.prompt(p, "DECIDE %s\nD-2 narrow" % E.fresh())
+    record(G, "control: the same answer under a new code is a new message, judged afresh (already answered)",
+           "NOT recorded" in ctx and "already answered" in ctx and ledger_n(p) == n2 + 1, ctx[-300:])
+    bad = "DECIDE %s\nD-9 wide" % E.fresh()
+    r1, r2 = E.prompt(p, bad), E.prompt(p, bad)
+    record(G, "control: a refused message is not remembered as recorded (both checks refuse it)",
+           "NOT recorded" in r1 and "NOT recorded" in r2 and ledger_n(p) == n2 + 1, (r1[-200:], r2[-200:]))
+
+
+# ------------------------------------------------------------------ testsonly (MF-93)
+LV_PRD = ("# PRD\n\n## Stories\n\n### US-1 Sign in\n\nFrom BR-1.\n\n### US-2 Announce\n\nFrom BR-1.\n")
+
+
+def lv_report(us2):
+    return ("# Live verification\n\n- **Target URL:** http://localhost:3000\n\n### US-1\n\n- **Verdict:** PASS\n"
+            "- **Evidence:** evidence/live/us1.json\n\n### US-2\n\n" + us2 + "\n\n"
+            "| Check | Verdict | Evidence |\n|---|---|---|\n"
+            "| negative-inputs | PASS | evidence/live/us1.json |\n| double-submit | PASS | evidence/live/us1.json |\n"
+            "| back-button | PASS | evidence/live/us1.json |\n| refresh-mid-flow | PASS | evidence/live/us1.json |\n"
+            "| unauthorized-access | PASS | evidence/live/us1.json |\n"
+            "| mobile-viewport | TESTS-ONLY | evidence/live/us1.json |\n")
+
+
+def live_check(p):
+    r = fixtures.sh([fixtures.PY, "-I", os.path.join(E.home, "gate", "v1", "check_live_verification.py")], cwd=p,
+                    env=E.env(MOADIX_PRODUCT_ROOT=p))
+    return r.returncode, r.stdout + r.stderr
+
+
+def us2_lines(out):
+    return [ln for ln in out.splitlines() if "US-2" in ln]
+
+
+def test_testsonly():
+    G = "testsonly"
+    p = product("to", "10a", files={"sdlc/02-prd.md": LV_PRD, "evidence/live/us1.json": "{\"ok\": true}\n",
+                                    "tests/us2.test.ts": "test('announces', () => {});\n"})
+    stub_line(p, "tofx", "DECIDE D-1=accept-tests D-2=keep-blocked D-3=accept-tests", {"answers": [
+        {"id": "D-1", "key": "accept-tests", "effect": "other", "phase": "10a", "kind": "evidence"},
+        {"id": "D-2", "key": "keep-blocked", "effect": "strict", "phase": "10a", "kind": "evidence"},
+        {"id": "D-3", "key": "accept-tests", "effect": "other", "phase": "9", "kind": "evidence"}],
+        "source_commit": head(p)})
+    ok = ("- **Verdict:** TESTS-ONLY\n- **Tests:** tests/us2.test.ts\n- **Decision:** D-1\n"
+          "- **Why:** the screen-reader announcement is verified by automated tests, not observed live")
+    E.write(p, "sdlc/10a-live-verification.md", lv_report(ok))
+    rc, out = live_check(p)
+    fails = [ln for ln in us2_lines(out) if "FAIL" in ln]
+    record(G, "TESTS-ONLY with its tests and an accepting DECIDE answer is not a failure", not fails, out[-1500:])
+    record(G, "...and the note says verified by automated tests, not observed live, by D-1 (ledger seq), owed live",
+           any("TESTS-ONLY" in ln and "not observed live" in ln and "D-1" in ln and "ledger seq" in ln and
+               "owed" in ln for ln in us2_lines(out)), us2_lines(out))
+    record(G, "a mandatory row cannot be TESTS-ONLY (stories only)", any(
+        "mobile-viewport" in ln and "FAIL" in ln for ln in out.splitlines()), out[-800:])
+    bad = [
+        ("no Decision line", ok.replace("- **Decision:** D-1\n", ""), "Decision"),
+        ("a D-n never answered", ok.replace("D-1", "D-9"), "D-9"),
+        ("an answer that keeps it failing (effect strict)", ok.replace("D-1", "D-2"), "strict"),
+        ("an answer given in another phase", ok.replace("D-1", "D-3"), "10a"),
+        ("no Tests line", ok.replace("- **Tests:** tests/us2.test.ts\n", ""), "Tests"),
+        ("a test file that is not there", ok.replace("tests/us2.test.ts", "tests/missing.test.ts"), "does not exist"),
+    ]
+    for what, text, want in bad:
+        E.write(p, "sdlc/10a-live-verification.md", lv_report(text))
+        rc, out = live_check(p)
+        record(G, "TESTS-ONLY with %s fails on US-2, saying so" % what, rc != 0 and any(
+            "FAIL" in ln and want in ln for ln in us2_lines(out)), us2_lines(out))
+    E.write(p, "sdlc/10a-live-verification.md", lv_report("- **Verdict:** BLOCKED\n- **Evidence:** none"))
+    rc, out = live_check(p)
+    record(G, "control: BLOCKED without a waiver still fails", any("US-2 is BLOCKED" in ln for ln in out.splitlines()),
+           us2_lines(out))
+
+
 # ------------------------------------------------------------------ docs
 def test_docs():
     G = "docs"
@@ -695,7 +836,7 @@ def test_docs():
 def main():
     try:
         for t in (test_adopt, test_run, test_withheld, test_refuse, test_record, test_doors, test_doctor, test_wlog,
-                  test_clean, test_docs):
+                  test_clean, test_once, test_testsonly, test_docs):
             try:
                 t()
             except Exception as e:  # noqa: BLE001 (a crash is a failure, and the rest still runs)
