@@ -30,7 +30,7 @@ GF-7 keeps the code spent (the operator agreed on 2026-12-06). The request also 
    - **The list:** `product-tools.yaml` `lighthouse: urls: [...]`, adopted by ADOPT. It holds at most 10 app-relative paths, each once, and ADOPT refuses a malformed list. With none, the page is `/` as before.
    - **One report per page:** each report is matched to its page by `requestedUrl`. A declared page with no report fails.
    - **Redirects:** a report whose final page differs from the requested one (`/` redirected to `/login`) is a failure that says the page was not measured. It is never scored.
-   - **No sign-in step.** It is not built: Lighthouse CI's `puppeteerScript` needs `puppeteer`, which the pinned lhci tool set (`gate/config/locks/lhci`) does not hold. Adding it means changing a pinned tool lock, which is the operator's call.
+   - **No sign-in step.** It is not built: Lighthouse CI's `puppeteerScript` needs `puppeteer`, which the pinned lhci tool set (`gate/config/locks/lhci`) does not hold. Adding it means changing a pinned tool lock, which is the operator's call. **Accepted 2026-12-06:** the page list only; puppeteer is not added for now.
 4. **GF-5: the empty storage state.**
    - **The statement:** the line `- **Live verifier account:** signs up` in a `sdlc/06b-*.md` document, read from the commit phase 6b was approved at. A line added after the approval does not count.
    - **What the gate writes:** at the live verifier's launch it writes `{"cookies": [], "origins": []}` to `.auth/storage-state.json` if no file is there. It also writes `.auth/.gitignore` (`*`), so the tree stays clean for the next launch's commit check. It never overwrites a file.
@@ -59,7 +59,7 @@ GF-7 keeps the code spent (the operator agreed on 2026-12-06). The request also 
 
    The code stays spent: the operator's GF-7 ruling, that a code in the conversation is exposed, applies here too. An empty ADOPT is refused before its code is checked, so the reply is the same whether or not the code was valid.
 9. **DEF-1, generalised: operator texts.** `gate/optexts.py` decides what counts.
-   - **Operator texts:** text files (`.md`, `.mdx`, `.txt`, `.html`, `.json`, `.yaml`) committed under `design/copy/` or `content/`, or named for terms, privacy, cookies, imprint, legal, disclaimer, acceptable use, refund, DPA or GDPR anywhere. Files in `sdlc/`, `docs/`, tests and fixtures, `templates/` and `node_modules/` don't count. Source files (`.ts`, `.tsx`) are not read, because brackets are code there.
+   - **Operator texts:** text files (`.md`, `.mdx`, `.txt`, `.html`, `.json`, `.yaml`) committed under `design/copy/` or `content/`, or named for terms, privacy, cookies, imprint, legal, disclaimer, acceptable use, refund, DPA or GDPR anywhere. Files in `sdlc/`, `docs/`, tests and fixtures, `templates/` and `node_modules/` don't count. Source files (`.ts`, `.tsx`) are not read, because brackets are code there. **Accepted 2026-12-06:** text files only; a legal text written in a component is not caught.
    - **Placeholders:** a bracketed phrase that starts with a letter, or `[...]`/`[…]`. These are not placeholders: Markdown links and references, checkboxes, footnotes, JSON arrays and `[sic]`.
    - **check-operator-texts-6b:** each operator text that holds a placeholder at HEAD must be named, by its path, in a `sdlc/06b-*.md` document. Listed, it passes, with its placeholders shown; unlisted, it fails.
    - **check-operator-texts-10a and -11:** every placeholder fails, path:line.
@@ -168,4 +168,4 @@ GF-7 keeps the code spent (the operator agreed on 2026-12-06). The request also 
 
 ## Status
 
-Built on branch `release-0.9.15` from `release-0.9.14`. Not pushed, not installed.
+Built on branch `release-0.9.15` from `release-0.9.14`. Not pushed, not installed. Both decisions accepted by the operator on 2026-12-06 (plan section 5, ruling 13). 0.9.10 to 0.9.15 are installed together after task-tracker finishes 10a.
