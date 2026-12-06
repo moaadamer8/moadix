@@ -33,6 +33,7 @@ import os
 import re
 import shutil
 import subprocess
+import time
 
 from . import adopt, pathmap, state, validation
 
@@ -1417,7 +1418,75 @@ def onboarding_mode(root):
 
 # ---------------------------------------------------------------- handle
 
+ONCE_FILE = "last-command.json"  # 0.9.17 (task-tracker MF-92): the last recorded operator message
+ONCE_WINDOW = 600  # seconds in which a second check of the same message is the same command, not a new one
+NOT_RECORDING = (None, "STATUS", "REVIEW", "MALFORMED", "INIT")
+
+
+def _once_paths(root):
+    d = os.path.join(root, state.SDLC, "cache")
+    return os.path.join(d, ONCE_FILE), os.path.join(d, "operator-command.lock")
+
+
+def _once_seen(root, digest, name):
+    """The reply the gate gave when it recorded this exact message, or None. 0.9.17 (MF-92): Claude Code may run
+    the prompt hook twice for one prompt; the second check must not refuse what the first recorded."""
+    path, _lk = _once_paths(root)
+    try:
+        with open(path) as f:
+            last = json.load(f)
+        seq, out = int(last["seq"]), last["reply"]
+    except (OSError, ValueError, KeyError, TypeError):
+        return None
+    if last.get("sha256") != digest or last.get("name") != name or time.time() - float(last.get("at") or 0) > \
+            ONCE_WINDOW:
+        return None
+    lines = state.read_ledger(root)
+    if len(lines) < seq:
+        return None
+    try:
+        action = json.loads(lines[seq - 1]["body"])["action"]
+    except (ValueError, KeyError, TypeError):
+        return None
+    return out if str(action).split(" ", 1)[0] == name else None
+
+
 def handle(hook_input):
+    """0.9.17 (task-tracker MF-92): one operator message is judged once. A command that records takes a per-product
+    lock, so two checks of one prompt never run at once; the first records and remembers the message's sha256, the
+    ledger seq and its reply; a second check of the same message within ONCE_WINDOW gets that reply again and
+    changes nothing (no line, no refusal, no code spent). A message that was refused is not remembered: a second
+    check judges it afresh, and is refused again."""
+    message = hook_input.get("prompt") or ""
+    name, _g = parse(message)
+    root = state.find_root(hook_input.get("cwd")) if name not in NOT_RECORDING else None
+    if not root or not os.path.isdir(os.path.join(root, state.SDLC)):
+        return _handle(hook_input)
+    import fcntl
+    path, lock = _once_paths(root)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    digest = hashlib.sha256(message.strip().encode()).hexdigest()
+    with open(lock, "a") as lk:
+        fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
+        try:
+            seen = _once_seen(root, digest, name)
+            if seen is not None:
+                return seen
+            n = len(state.read_ledger(root))
+            out = _handle(hook_input)
+            lines = state.read_ledger(root)
+            if len(lines) > n:
+                with contextlib.suppress(OSError, TypeError, ValueError):
+                    with open(path + ".tmp", "w") as f:
+                        json.dump({"sha256": digest, "name": name, "seq": len(lines), "at": time.time(),
+                                   "reply": out}, f)
+                    os.replace(path + ".tmp", path)
+            return out
+        finally:
+            fcntl.flock(lk.fileno(), fcntl.LOCK_UN)
+
+
+def _handle(hook_input):
     message = hook_input.get("prompt") or ""
     name, g = parse(message)
     cwd = hook_input.get("cwd")

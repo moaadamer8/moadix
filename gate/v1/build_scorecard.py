@@ -1285,6 +1285,9 @@ def main():
     L += ["", "## Live verification (10a)", "", "| Story | Verdict |", "|---|---|"]
     for sid in stories:
         L.append("| %s | %s |" % (sid, (live.get(sid) or "—").upper()))
+    owed = [sid for sid in stories if (live.get(sid) or "").upper() == "TESTS-ONLY"]
+    if owed:  # 0.9.17 (task-tracker MF-93): verified by automated tests on the operator's DECIDE, not observed live
+        L += ["", "- live observations owed (TESTS-ONLY, verified by automated tests): %s" % ", ".join(owed)]
     L += ["", "## Regression suite (10b)", "",
           "- regression gate: **%s**" % ("PASS" if rc_rg == 0 else "FAIL"), ""]
     L += ["## Lighthouse", ""]

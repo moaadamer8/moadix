@@ -23,6 +23,11 @@ A FAIL verdict is allowed only with a waiver in phase.yaml (rule
 `live-verification`) carrying a reason and an approver. BLOCKED needs one too:
 "we could not test it" is not a pass.
 
+0.9.17 (task-tracker MF-93): a story may be TESTS-ONLY, "verified by automated
+tests, not observed live", when it names the tests (- **Tests:**) and the
+operator's DECIDE answer of phase 10a that accepts it (- **Decision:** D-n).
+It passes for that story and is noted as a live observation still owed.
+
 Exit 0 = pass, non-zero = fail.
 """
 
@@ -38,6 +43,11 @@ sys.path.insert(0, HERE)
 import hlib  # noqa: E402
 
 VERDICTS = {"PASS", "FAIL", "BLOCKED", "NA", "N/A"}
+# 0.9.17 (task-tracker MF-93): a story verified by automated tests, not observed live, which the operator accepted
+# with a DECIDE answer. Stories only: a mandatory checklist row is still observed live or waived.
+TESTS_ONLY = "TESTS-ONLY"
+STORY_VERDICTS = VERDICTS | {TESTS_ONLY}
+TEST_FILE = re.compile(r"^[\w./@-]+\.[A-Za-z0-9]+$")
 
 # Checked for every product, whatever the stories say.
 MANDATORY = [
@@ -272,6 +282,53 @@ def citations(root, groot, d, text=None):
     return out
 
 
+def decisions(root):
+    """({D-n: answer} from the verified ledger, the live-verification phase's label). Fail closed: {} on any error."""
+    try:
+        sys.path.insert(0, os.path.dirname(os.path.dirname(HERE)))
+        from gate import pathmap, state
+        live = next(lab for _i, lab, name, _p in pathmap.PHASES if name == "Live Verification")
+        st, problems = state.current_state(root)
+        return ({} if problems else dict(st.get("_decisions") or {})), live
+    except Exception:  # noqa: BLE001 (no answer counts: TESTS-ONLY keeps failing)
+        return {}, None
+
+
+def tests_only(root, sid, blk, answers, live, errs, notes):
+    """0.9.17 (MF-93): a TESTS-ONLY verdict passes for its story when it names test files that exist (- **Tests:**)
+    and an operator DECIDE answer of the live-verification phase that accepts it (- **Decision:** D-n, any effect
+    but strict). The note says the live observation is still owed."""
+    bad = len(errs)
+    tests = [t.strip().strip("`'\"()[]") for t in re.split(r"[,\s]+", field(blk, "Tests") or "")]
+    tests = [t for t in tests if t and TEST_FILE.match(t)]
+    if not tests:
+        errs.append("%s is TESTS-ONLY but names no tests: add `- **Tests:** <test file>, ...`, the automated tests "
+                    "that verify it." % sid)
+    for rel in tests:
+        why = verify_file(root, rel)
+        if why:
+            errs.append("%s is TESTS-ONLY, and its test %s %s." % (sid, rel, why))
+    m = re.search(r"\bD-\d{1,4}\b", field(blk, "Decision") or "")
+    if not m:
+        errs.append("%s is TESTS-ONLY with no `- **Decision:** D-n`: verified by tests instead of live is the "
+                    "operator's decision, recorded by a DECIDE answer that accepts it." % sid)
+    else:
+        did = m.group(0)
+        a = answers.get(did)
+        if a is None:
+            errs.append("%s is TESTS-ONLY citing %s, which no DECIDE in the ledger answers." % (sid, did))
+        elif str(a.get("effect")) == "strict":
+            errs.append("%s is TESTS-ONLY citing %s, but %s was answered `%s` (effect strict), which keeps it "
+                        "failing." % (sid, did, did, a.get("key")))
+        elif live is None or str(a.get("phase")) != live:
+            errs.append("%s is TESTS-ONLY citing %s, answered in phase %s; the answer must be one of phase %s's." % (
+                sid, did, a.get("phase"), live or "(unknown)"))
+        elif len(errs) == bad:
+            notes.append("%s TESTS-ONLY: verified by automated tests (%s), not observed live; accepted by %s `%s` "
+                         "(ledger seq %s). Its live observation is owed." % (sid, ", ".join(tests), did, a.get("key"),
+                                                                            a.get("seq")))
+
+
 def main():
     ap = argparse.ArgumentParser(prog="check-live-verification.sh", description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -289,6 +346,7 @@ def main():
 
     errs, warns, notes = [], [], []
     wv = waivers(root)
+    answers, live = None, None  # 0.9.17: the ledger's DECIDE answers, read when a TESTS-ONLY verdict needs them
 
     prd_path = os.path.join(d, "02-prd.md")
     stories = prd_story_ids(prd_path)
@@ -328,9 +386,14 @@ def main():
                         "a story is a failure, not a pass." % sid)
             continue
         verdict = (field(blk, "Verdict") or "").strip().upper()
-        if verdict not in VERDICTS:
+        if verdict not in STORY_VERDICTS:
             errs.append("%s: Verdict %r is not one of %s." % (sid, verdict or "(missing)",
-                                                              sorted(VERDICTS)))
+                                                              sorted(STORY_VERDICTS)))
+            continue
+        if verdict == TESTS_ONLY:  # 0.9.17 (MF-93)
+            if answers is None:
+                answers, live = decisions(root)
+            tests_only(root, sid, blk, answers, live, errs, notes)
             continue
         ev = field(blk, "Evidence") or ""
         paths = evidence_paths(ev)

@@ -322,6 +322,13 @@ Findings about the gate itself (GF-n), raised by the operator during round 0.9, 
     - a gate `/moadix:clean` that removes only untracked files the gate recorded the agent creating, unchanged since, outside the protected classes.
   - **Built in 0.9.17** (`docs/release-0.9.17-report.md`): `gate/stack.py` (`/moadix:stack`, `stack:` in product.yaml checked against the approved 6b runbook, the dotenvx key read from the Keychain into the child's environment only, output holding it withheld, the hook's side doors), `gate/writelog.py` (the write log, with a PostToolUse hook) and `gate/clean.py` (`/moadix:clean`: removes the agent's own untracked files and restores its own uncommitted edits of tracked files to HEAD, never an operator's). STACK and CLEAN are journal lines countersigned by the next operator code.
   - **Test:** `tests/rel0917`.
+- **MF-92: the gate records a DECIDE, then replies "NOT recorded" to the same message** (task-tracker, 10a, 2026-12-06). **High priority. Built in 0.9.17** (`docs/release-0.9.17-report.md`).
+  - **Finding:** Claude Code ran the prompt hook twice for one prompt; the first check recorded the DECIDE (once, a STAMP), the second refused it as already answered, and the operator resent, spending codes.
+  - **Built:** `gate/opcmd.py` judges one message once: a per-product lock, and the last recorded message's sha256, seq and reply; a second check of the same message within 10 minutes repeats the reply and changes nothing. A refused message is not remembered.
+  - **Test:** `tests/rel0917` once.
+- **MF-93: no verdict for a story verified by automated tests on the operator's decision** (task-tracker, 10a, 2026-12-06). **Built in 0.9.17** (`docs/release-0.9.17-report.md`).
+  - **Built:** check-live-verification's story verdict TESTS-ONLY ("verified by automated tests, not observed live"), counted when it names existing tests and a DECIDE answer of phase 10a that is not strict; noted as a live observation owed, and listed so on the release scorecard. Not built: STATUS's line and the gap critic closing a finding on the same D-n.
+  - **Test:** `tests/rel0917` testsonly.
 
 The rest of Amendment 5 follows its own build order (section 10). Fix-first and AUTO-REOPEN (part 2) are row 18 above. The revised section 6 (ruling R11, 2026-12-05) is not in this round: the position brief, the spike, sequential builders, suspect links and the measurement on onlineMarket clones. Its precondition: task-tracker passes phases 10a to 12 on 0.9 first. Parallel builders are no longer in the build order (Amendment 5, 6.10).
 
@@ -353,6 +360,6 @@ Given at 0.9.5, after the status of rows 6 to 9 was checked against the code.
 12. **Added to 0.9.15 (2026-12-06, from task-tracker):** MF-86 (docs-only commits are not lane commits), GF-8 (an empty ADOPT says there was nothing to adopt; the code stays spent, as GF-7) and DEF-1 generalised (operator texts checked for placeholders in 6b, at the live verifier's launch, at 10a and at 11).
 13. **0.9.15's two decisions accepted (2026-12-06):** (a) GF-3 stays the page list only: no sign-in step, and puppeteer is not added to the pinned lhci tool set for now. (b) The operator-text placeholder check reads text files only, not `.ts` or `.tsx` source; a legal text written in a component is not caught. 0.9.10 to 0.9.15 are installed together after task-tracker finishes 10a.
 14. **0.9.16 (2026-12-06, task-tracker waiting in 10a):** MF-87 to MF-90, GF-11 (the preflight honours DECIDE rulings, only for that check and phase) and GF-12 (STAMP, the operator's stamp on evidence the operator made), on their own branch from release-0.9.15; 0.9.10 to 0.9.16 installed together as soon as it is ready. GF-10 (stack control and CLEAN) is designed for review, not built.
-15. **0.9.17 (2026-12-06):** GF-10 (operator-free stack control and CLEAN, with the operator's four answers), built test-first on its own branch from master after 0.9.16 was installed, pushed and tagged. Not pushed or installed.
+15. **0.9.17 (2026-12-06):** GF-10 (operator-free stack control and CLEAN, with the operator's four answers), built test-first on its own branch from master after 0.9.16 was installed, pushed and tagged; with task-tracker's MF-92 (one operator message judged once) and MF-93 (TESTS-ONLY). Not pushed or installed.
 
 Still open: Amendment 4 proposal 10; rows 14 to 17.

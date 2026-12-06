@@ -1,4 +1,9 @@
-# MOADIX 0.9.17: operator-free stack control and CLEAN (GF-10)
+# MOADIX 0.9.17: operator-free stack control and CLEAN (GF-10), one operator message judged once (MF-92), TESTS-ONLY (MF-93)
+
+0.9.17 also carries two findings from task-tracker's 10a (`docs/moadix-findings.md` there), added after GF-10 was built, each test-first (943a155: 11 of 142 checks failed before the fix):
+
+- **MF-92, a recorded command told "NOT recorded".** Claude Code can run the prompt hook twice for one prompt. The first check recorded the DECIDE (once, a STAMP), and the second refused the same message, as already answered or as having nothing left to adopt or stamp. The operator was shown the refusal and resent, spending codes. The finding's typed second sighting rules out the paste wrapper; a paste fix was planned and dropped.
+- **MF-93, no verdict for evidence an operator decision accepts.** A story verified by automated tests, on the operator's DECIDE, could only be a false PASS or a BLOCKED that needed a whole check ruled broken.
 
 Built on branch `release-0.9.17` from master (0.9.16 installed, pushed and tagged), test-first: `tests/rel0917` was written before the build and committed red (c9efb15: 92 of 105 checks failed on 0.9.16; the 13 that passed are controls). The design is `docs/DESIGN-stack-control.md`, with the operator's four answers of 2026-12-06:
 
@@ -48,6 +53,20 @@ Built on branch `release-0.9.17` from master (0.9.16 installed, pushed and tagge
     - `.git` is protected besides the path map's classes;
     - a directory is removed only when CLEAN emptied it, the log shows the agent creating it, and git tracks nothing under it.
 11. **The record.** `STACK <verb>` and `CLEAN` are gate actions in the journal (`gate/auto.py`), countersigned like FIX-LANE. Replay keeps them as records (`_gate_records`) and changes no phase with them. `decisions.md` lists them under "Gate actions: STACK and CLEAN". It is rendered when they are written and again when the next operator code countersigns them.
+12. **MF-92: one operator message is judged once.**
+    - Every command that can record (all but STATUS, REVIEW and INIT) is handled under one lock per product (`.sdlc/cache/operator-command.lock`), so two checks of one prompt never run at the same time.
+    - When the command records a ledger line, the gate remembers the message's sha256, the seq and its reply (`.sdlc/cache/last-command.json`).
+    - A second check of the same message within 10 minutes, while that ledger line names the same verb, gets the same reply and changes nothing: no line, no refusal, no code spent.
+    - A refused message is not remembered, so a second check refuses it again. The same answer under a new code is a new message, judged as before ("already answered").
+    - This covers every recording command, not only DECIDE: the second check of an ADOPT or a STAMP no longer says there was nothing to adopt or stamp.
+    - DECISIONS-PENDING.md was already re-rendered by a recorded DECIDE; the test checks that the answered item leaves it.
+    - Why Claude Code checked the prompt twice is not known. The hook is registered once, in the managed policy.
+13. **MF-93: TESTS-ONLY, "verified by automated tests, not observed live".**
+    - A story's verdict in `sdlc/10a-live-verification.md` may be `TESTS-ONLY`. It needs `- **Tests:**` naming test files that exist, and `- **Decision:** D-n`, a DECIDE answer of phase 10a in the verified ledger with any effect but strict.
+    - check-live-verification then counts the story and notes "verified by automated tests (...), not observed live; accepted by D-n (ledger seq n). Its live observation is owed." Otherwise it fails on that story and names what is missing.
+    - It applies to stories only. A mandatory checklist row is still observed live or waived.
+    - The release scorecard's 10a table shows TESTS-ONLY and lists the live observations owed.
+    - The name is the operator's (the finding suggested VERIFIED-BY-TEST).
 
 ## The changes
 
@@ -66,10 +85,14 @@ Built on branch `release-0.9.17` from master (0.9.16 installed, pushed and tagge
 | `managed/managed-settings.json` | the PostToolUse hook (Write, Edit, MultiEdit, NotebookEdit, Bash) |
 | `gate/config/phase-manifest.yaml` | `stack` and `clean` in every phase |
 | `commands/stack.md`, `commands/clean.md` (new) | what the agent reads when it calls them |
+| `gate/opcmd.py` | MF-92: `handle` judges one message once (the lock, `last-command.json`); the old body is `_handle` |
+| `gate/v1/check_live_verification.py` | MF-93: the TESTS-ONLY story verdict, read against the ledger's DECIDE answers |
+| `gate/v1/build_scorecard.py` | MF-93: the live observations owed, under the 10a table |
+| `gate/contract.py`, `commands/coverage.md` | the 0.9.17 paragraph of the guide (the stack, CLEAN, TESTS-ONLY, MF-92) |
 
 ## Tests
 
-`tests/rel0917`, ten groups, with a fake dotenvx (it records its argv, the names of its environment variables and the sha256 of the key, never the key) and a fake `security` (a fixture gate reads it through `MOADIX_TEST_SECURITY`):
+`tests/rel0917`, twelve groups, with a fake dotenvx (it records its argv, the names of its environment variables and the sha256 of the key, never the key) and a fake `security` (a fixture gate reads it through `MOADIX_TEST_SECURITY`):
 
 - **adopt:**
   - ADOPT refuses a command the runbook lacks, `exec`, `config`, `down -v`, a shell, an untrusted program, a gate test project, another project, two secrets, a non-dotenvx secret, and a ready URL off this machine;
@@ -121,6 +144,18 @@ Built on branch `release-0.9.17` from master (0.9.16 installed, pushed and tagge
   - the journal line;
   - integrity;
   - no path.
+- **once (MF-92):**
+  - a recorded DECIDE replies recorded, once;
+  - a second check of the same message adds no line and repeats the reply, with no refusal;
+  - DECISIONS-PENDING.md drops the answered item, and the state verifies;
+  - two checks at the same time record one line, and neither says NOT recorded;
+  - a second ADOPT check is the same no-op;
+  - controls: the same answer under a new code is judged afresh, and a refused message is refused on both checks.
+- **testsonly (MF-93):**
+  - TESTS-ONLY with existing tests and an accepting 10a answer passes for the story, with the "not observed live ... owed" note;
+  - it fails, naming the gap, with no Decision line, an unanswered D-n, a strict answer, an answer of another phase, no Tests line, or a missing test file;
+  - a mandatory row cannot be TESTS-ONLY;
+  - control: BLOCKED with no waiver still fails.
 - **docs:** the command files, the manifest, the PostToolUse hook, INSTALL, this report, the README, the plan, the version, run-all and the design's status.
 
 The full fixture run is in "Status" below.
@@ -132,8 +167,10 @@ The full fixture run is in "Status" below.
 - **The runbook comparison is exact.** A command must appear token for token, in inline code or a fenced block of `sdlc/06b-*.md`. The comparison ignores only the `-fk .../.env.keys` pair.
 - **The trusted directories** are PARK's (`gate/config/trusted-bin.yaml`). `/opt/homebrew/bin`, where dotenvx and node are installed here, is writable by the admin group, as it is for PARK's docker.
 - **The Keychain.** The gate reads the item with `/usr/bin/security`, the program that created it, so macOS should not ask. If it does show an access prompt the first time, allow `security` once.
+- **MF-92's window is 10 minutes.** A second check that comes later is judged afresh, and refused as already answered, as in 0.9.16. Claude Code's two checks of one prompt come within seconds.
+- **TESTS-ONLY is not yet shown in STATUS,** and the gap critic does not yet close a finding on the same D-n, as MF-93 also suggested. The scorecard lists the owed observations at release.
 - **Not run here (Terminal-only, docs/INSTALL.md step 7):** one real start, status and stop of task-tracker's stack with the key in the Keychain. The suites use fixtures only and never touch a real product, Keychain or engine.
 
 ## Status
 
-Built on branch `release-0.9.17` from master. Full fixture run (`tests/run-all.sh --fixtures`): 44 suites, 43 passed, 3049 checks (1998 s); the one failure was gate2's check-static, on two ruff findings in `gate/stack.py` (SIM102, S112), fixed after that run started. Re-run on the final tree: gate2 300 of 300 and rel0917 124 of 124 pass. Not pushed, not installed.
+Built on branch `release-0.9.17` from master. Full fixture run (`tests/run-all.sh --fixtures`) on the final tree: 44 suites, 44 passed, 3067 checks (1971 s); rel0917 142 of 142. Not pushed, not installed.

@@ -275,7 +275,7 @@ Steps:
 
 ## Updating from 0.9.16 to 0.9.17
 
-0.9.17 builds GF-10, operator-free stack control and CLEAN, as designed in `docs/DESIGN-stack-control.md` with your four answers (report: `docs/release-0.9.17-report.md`):
+0.9.17 builds GF-10, operator-free stack control and CLEAN, and fixes two of task-tracker's 10a findings (MF-92, MF-93). GF-10 is as designed in `docs/DESIGN-stack-control.md` with your four answers (report: `docs/release-0.9.17-report.md`):
 
 - **`/moadix:stack start|stop|restart|status` (answer 1: no code).** The agent calls it; the gate runs the stack's start, stop or status command and writes the result to `.sdlc/cache/stack.json`. Restart is stop, then start.
   - **The commands** are `stack:` in `.sdlc/product.yaml`, which the agent proposes and you ADOPT. ADOPT takes each command only when:
@@ -301,6 +301,8 @@ Steps:
   - It restores a tracked file to HEAD when the log shows the agent's writes since the current commit, starting from the committed bytes and ending in the file's current bytes. An edit of yours, before or after the agent's, is never undone.
   - It refuses everything else, saying why. Where you may do it yourself, it names your command (`rm --` or `git restore --`).
   - Each CLEAN that changed something is a journal line with the paths and digests.
+- **One operator message is judged once (task-tracker's MF-92, high priority).** Claude Code can check one prompt twice. Before, the first check recorded your DECIDE (once, a STAMP) and the second replied "NOT recorded ... already answered", so you resent and spent codes. Now the second check of the same message repeats the first reply ("recorded (ledger seq n)") and changes nothing. A message that was refused is still refused; the same answer under a new code is a new message.
+- **TESTS-ONLY in 10a (task-tracker's MF-93).** A story verified by automated tests and not observed live may have `- **Verdict:** TESTS-ONLY` with `- **Tests:** <test files>` and `- **Decision:** D-n`, where D-n is your DECIDE answer in phase 10a accepting it (any option but the strict one). check-live-verification counts it and notes the live observation as owed; the release scorecard lists them. Without the tests, or without your answer, it fails on that story. It replaces a BLOCKED that needed a whole check ruled broken.
 
 It adds:
 
@@ -312,7 +314,8 @@ It changes:
 
 - `gate/pretool.py` (the two commands, the side doors and the write log) and the hook entry point (`posttool`);
 - `gate/bashcls.py`, `gate/adopt.py` (`stack:`) and `gate/state.py` (STACK and CLEAN are recorded gate actions);
-- `gate/opcmd.py` (STATUS) and `gate/inbox.py` (`decisions.md`);
+- `gate/opcmd.py` (STATUS; one message judged once) and `gate/inbox.py` (`decisions.md`);
+- `gate/v1/check_live_verification.py` and `gate/v1/build_scorecard.py` (TESTS-ONLY), and `commands/coverage.md` (the 0.9.17 guide paragraph);
 - `gate/doctor.py` and `managed/doctor.sh` (the stack's Keychain item);
 - `gate/config/phase-manifest.yaml` (`stack` and `clean` in every phase);
 - **the managed policy:** `managed/managed-settings.json` gains the PostToolUse hook, so this update needs the reinstall in step 4.

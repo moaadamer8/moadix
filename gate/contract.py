@@ -1869,6 +1869,19 @@ def coverage_doc():
          "the gap critic's launch or request-review in that phase: the preflight leaves out its lines and "
          "`contract.py preflight` names the ruling.",
          "",
+         "**The live stack, CLEAN and TESTS-ONLY (0.9.17).** Once the operator has adopted `stack:`, start, stop, "
+         "restart or ask the status of the live stack with `/moadix:stack <verb>` and read `.sdlc/cache/stack.json`; "
+         "never reach its containers or env files another way (the hook refuses docker inspect, exec, cp, export and "
+         "commit on them, compose exec, config and cp on its project, and dotenvx run, get and decrypt with its "
+         "files). `/moadix:clean <path>...` removes files you created and restores your own uncommitted edits of "
+         "tracked files to HEAD, from the gate's record of your writes; read `.sdlc/cache/clean.json`, and give the "
+         "operator the `operator_command` of each refusal. In sdlc/10a-live-verification.md a story verified by "
+         "automated tests and not observed live is `- **Verdict:** TESTS-ONLY`, with `- **Tests:** <test files>` and "
+         "`- **Decision:** D-n`, the operator's DECIDE answer of phase 10a that accepts it (any effect but strict); "
+         "check-live-verification counts it and notes the live observation as owed (MF-93). Never write PASS for a "
+         "story you did not observe live. A command the operator sent is judged once: when Claude Code checks the "
+         "same message twice, the gate's second reply repeats the first (MF-92).",
+         "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "
          "`.sdlc-proposals/standing.md` for the operator to ADOPT.",
