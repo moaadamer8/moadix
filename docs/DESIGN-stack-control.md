@@ -1,6 +1,6 @@
 # Design: operator-free stack control (STACK) and CLEAN
 
-Status: **decided 2026-12-06, to build as 0.9.17 (test-first) after 0.9.16 is installed** (operator, high priority). The operator's answers are at the end. Plan entry: `docs/ROUND-0.9-PLAN.md` section 3, GF-10.
+Status: **decided 2026-12-06; built in 0.9.17** (test-first, `tests/rel0917`; report `docs/release-0.9.17-report.md`, which lists where the build is stricter than this design or differs from it) (operator, high priority). The operator's answers are at the end. Plan entry: `docs/ROUND-0.9-PLAN.md` section 3, GF-10.
 
 ## Why
 

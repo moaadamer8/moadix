@@ -80,6 +80,18 @@
           }
         ]
       }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "/usr/bin/python3 -I '__MOADIX_HOME__/gate/hook.py' posttool",
+            "timeout": 15
+          }
+        ]
+      }
     ]
   },
   "permissions": {

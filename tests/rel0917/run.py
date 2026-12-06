@@ -144,7 +144,7 @@ def stack_yaml(start=None, stop=None, status=None, project=PROJ, secrets=None, r
     status = status or cmdline("ps --status running --services", project)
     secrets = secrets if secrets is not None else [("DOTENV_PRIVATE_KEY_LOCAL", "moadix-stack")]
     out = "stack:\n  project: %s\n  start: %s\n  stop: %s\n  status: %s\n  secrets:\n" % (
-        project, fl(start) if isinstance(start, str) else start, fl(stop), fl(status))
+        project, start if start.startswith("[") else fl(start), fl(stop), fl(status))
     for env, kc in secrets:
         out += "    - env: %s\n      keychain: %s\n" % (env, kc)
     if ready:
@@ -291,7 +291,8 @@ def test_run():
     sc = calls("security-calls.log")
     record(G, "the gate read the key with security find-generic-password -s moadix-stack -a <product> -w",
            sc and sc[-1]["argv"] == ["find-generic-password", "-s", "moadix-stack", "-a", "stfx", "-w"], sc)
-    os.unlink(os.path.join(E.shim, "dotenvx-calls.log"))
+    with open(os.path.join(E.shim, "dotenvx-calls.log"), "w"):
+        pass
     stack(p, "restart")
     doc = result(p)
     subs = [[a for a in x["argv"] if a in ("up", "stop")] for x in calls("dotenvx-calls.log")]
@@ -440,6 +441,7 @@ def test_doors():
         "dotenvx get -f env/local.env",
         "dotenvx decrypt -f env/local.env",
         "dotenvx run -f ./env/local.env --no-native -- printenv",
+        'sh -c "docker inspect %s-app-1"' % PROJ,
     ]
     for cmd in deny:
         d, why = E.pretool(p, "Bash", {"command": cmd})
@@ -450,6 +452,7 @@ def test_doors():
         "docker compose -p %s ps" % PROJ,
         "dotenvx run -f env/test.env -- npm test",
         "docker ps",
+        'sh -c "ls %s/src && echo %s"' % (p, PROJ),
     ]
     for cmd in allow:
         d, why = E.pretool(p, "Bash", {"command": cmd})
@@ -640,6 +643,14 @@ def test_clean():
     d, why, doc = clean(p, "src/d2")
     record(G, "a directory holding an operator's file is kept, the file refused", os.path.exists(
         os.path.join(p, "src/d2/op.txt")) and refused(doc, "src/d2/op.txt"), doc)
+    os.makedirs(os.path.join(E.base, "outside"), exist_ok=True)
+    E.write(E.base, "outside/x.txt", "not the product's\n")
+    os.symlink(os.path.join(E.base, "outside"), os.path.join(p, "src", "out"))
+    d, why, doc = clean(p, "src/out/x.txt")
+    record(G, "a path through a link to a directory outside the product is refused as outside", refused(
+        doc, "src/out/x.txt") and "outside" in refused(doc, "src/out/x.txt")["reason"] and os.path.exists(
+        os.path.join(E.base, "outside", "x.txt")), doc)
+    os.unlink(os.path.join(p, "src", "out"))
     j = [x for x in journal(p) if str(x.get("action", "")).startswith("CLEAN")]
     pls = [x["payload"] for x in j]
     entries = [e for pl in pls for e in (pl.get("removed") or []) + (pl.get("restored") or [])]

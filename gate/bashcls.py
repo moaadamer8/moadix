@@ -526,7 +526,7 @@ def analyse(cmd, cwd=None):
     cmd = strip_heredocs(cmd, live)
     env = leading_assignments(cmd)
     res = {"writes": [], "links": [], "git": [], "opaque": False, "opaque_why": "", "computed": False,
-           "computed_why": "", "words": [], "verbs": [], "exec_text": [], "stripped": cmd, "resolved": dict(env)}
+           "computed_why": "", "words": [], "verbs": [], "commands": [], "exec_text": [], "stripped": cmd, "resolved": dict(env)}
 
     def opaque(why):
         if not res["opaque"]:
@@ -577,6 +577,7 @@ def analyse(cmd, cwd=None):
             verb = toks[0].rsplit("/", 1)[-1]
             res["verbs"].append(verb)
             args = toks[1:]
+            res["commands"].append((verb, list(args), cur))  # 0.9.17 (GF-10): each command, for the stack's side doors
             ops = _operands(args)
             if COMPUTED.search(toks[0]):
                 opaque("the command name %r is only known at run time" % toks[0])  # 0.7.1: `X=rm; $X ...`

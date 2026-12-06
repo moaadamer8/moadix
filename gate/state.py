@@ -158,7 +158,9 @@ DECIDED = ("APPROVED", "PROCEED-PAST", "AUTO-CLOSED")
 AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE", "POLICY-ACCEPT",  # 0.9.1: POLICY-ACCEPT (Amendment 5 12.1)
               "FIX-LANE",  # 0.9.2: a proven fix-lane commit (gate/lane.py)
               "AUTO-REOPEN",  # 0.9.10: the agent's code-free reopen of an earlier phase (gate/reopen.py, A5 3.2)
-              "RECLASSIFY")  # 0.9.11: a broken XS claim reclassifies the feature to S (gate/xs.py, A4 section 2)
+              "RECLASSIFY",  # 0.9.11: a broken XS claim reclassifies the feature to S (gate/xs.py, A4 section 2)
+              "STACK", "CLEAN")  # 0.9.17 (GF-10): the agent's stack commands and CLEANs, recorded; they change no phase
+RECORD_VERBS = ("STACK", "CLEAN")  # 0.9.17: journal lines that only record what the gate did (gate/stack.py, clean.py)
 AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B", "HF"})  # 0.9.11: HF, the hotfix's one approval
 PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE")
 
@@ -276,6 +278,7 @@ def replay(product_id, entries, pending=(), signed=None):
                     c.update(status="closed", closed_seq=e["seq"], closed_by=pl.get("phase"))
 
     rejected = []
+    records = []  # 0.9.17 (GF-10): STACK and CLEAN lines, signed or pending
     decisions, cycles, accepts, lanes = {}, {}, [], []  # 0.9.1: DECIDE answers, AUTO-REOPEN cycles per issue (R6), POLICY-ACCEPT
     # 0.9.10 (A5 3.2, 3.2.1): each reopen's history per issue, the open AUTO-REOPEN per scope, and the commit each
     # phase was closed on before its last reopen (phase 4's threat model is compared with it when it closes again)
@@ -298,6 +301,10 @@ def replay(product_id, entries, pending=(), signed=None):
     for e in _expand(entries, pending, signed):
         verb = e["action"].split(" ", 1)[0]
         pl = decode_payload(e)
+        if verb in RECORD_VERBS:  # 0.9.17: a record of what the gate ran or removed for the agent; no phase changes
+            records.append({"seq": e["seq"], "auto": e.get("_auto"), "ts": e.get("ts"), "action": e["action"],
+                            "payload": pl})
+            continue
         if verb in AUTO_VERBS:
             fid0 = pl.get("feature")
             sc = features[fid0]["phases"] if fid0 and fid0 in features else product
@@ -540,6 +547,7 @@ def replay(product_id, entries, pending=(), signed=None):
         "_prior_commits": prior.get(active or "product") or {},
         "_policy_accepts": accepts,
         "_fix_lane": lanes,
+        "_gate_records": records,  # 0.9.17 (GF-10)
         # 0.9.12: the hotfix pause (ruling of 2026-12-05)
         "_last_release": last_release,
         "_follow_ups": [x for x in order if features[x]["status"] == "follow-up"],

@@ -25,6 +25,8 @@ always:
     - baseline     # increment 6: commands/baseline.md (onboarding phase B)
     - coverage     # increment 7: commands/coverage.md (the cross-phase contract, every phase)
     - run-tests    # 0.9.9 (row 9): commands/run-tests.md; gate/testrun.py refuses it before phase 7 (and B)
+    - stack        # 0.9.17 (GF-10): commands/stack.md; gate/stack.py refuses start before phase 7 and without stack:
+    - clean        # 0.9.17 (GF-10): commands/clean.md; gate/clean.py acts only on the agent's own logged writes
 phases:
   - label: "0"
     name: BRD

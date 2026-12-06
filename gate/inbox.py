@@ -515,6 +515,24 @@ def render(root, st=None):
                     ", ".join(h.get("paths") or []) or "none named", (h.get("source_commit") or "?")[:12],
                     h.get("by")))
         reg.append("")
+    recs = st.get("_gate_records") or []
+    if recs:  # 0.9.17 (GF-10): the agent's stack commands and CLEANs, as the journal and the ledger hold them
+        reg += ["## Gate actions: STACK and CLEAN", ""]
+        for r in recs:
+            pl = r.get("payload") or {}
+            if str(r.get("action")).startswith("STACK"):
+                what = "exit %s%s%s" % (pl.get("exit"), "; services %s" % ", ".join(pl["services"]) if pl.get(
+                    "services") else "", "; output withheld" if pl.get("withheld") else "")
+                if pl.get("error"):
+                    what = pl["error"]
+            else:
+                parts = ["%s %s" % (k, ", ".join(x["path"] for x in pl[k])) for k in ("removed", "restored")
+                         if pl.get(k)]
+                what = "; ".join(parts) or "nothing"
+            reg.append("- **%s** (%s, %s): commit %s; %s" % (
+                r.get("action"), r.get("ts"), "ledger seq %s" % r["seq"] if r.get("seq") else
+                "awaiting countersignature", (pl.get("commit") or "?")[:12], what))
+        reg.append("")
     d = os.path.join(root, state.SDLC)
     for name, lines in ((PENDING_MD, pend), (REGISTRY_MD, reg)):
         tmp = os.path.join(d, name + ".tmp")

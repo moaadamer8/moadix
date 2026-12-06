@@ -1,7 +1,8 @@
 #!/usr/bin/python3
 """MOADIX hook entry point: `hook.py prompt` (UserPromptSubmit), `hook.py pretool`,
-`hook.py stop` (Stop: starts the current phase's validators, never blocks) or
-`hook.py session` (SessionStart: reports plugin drift, never blocks).
+`hook.py stop` (Stop: starts the current phase's validators, never blocks),
+`hook.py session` (SessionStart: reports plugin drift, never blocks) or
+`hook.py posttool` (PostToolUse, 0.9.17: records the bytes after an allowed write, never blocks).
 
 Run by /usr/bin/python3 (SIP-protected), from MOADIX_HOME, the root-owned copy
 the installer makes. Exit codes:
@@ -40,6 +41,13 @@ def main():
         if out:
             sys.stdout.write(json.dumps(out))
         return 0
+    if mode == "posttool":
+        # 0.9.17 (GF-10, answer 3): logs the bytes after a write the PreToolUse hook allowed (gate/writelog.py).
+        # Never answers and never fails: a missing record only makes CLEAN refuse that file.
+        with contextlib.suppress(Exception):
+            from gate import writelog
+            writelog.done(json.load(sys.stdin))
+        return 0
     data = json.load(sys.stdin)
     if mode == "pretool":
         try:
@@ -54,7 +62,7 @@ def main():
             with contextlib.suppress(Exception):  # best effort: the reply above already says nothing was recorded
                 opcmd._burn_all(data.get("prompt") or "")
     else:
-        sys.stderr.write("usage: hook.py prompt|pretool|stop|session\n")
+        sys.stderr.write("usage: hook.py prompt|pretool|posttool|stop|session\n")
         return 1
     if out:
         sys.stdout.write(json.dumps(out))

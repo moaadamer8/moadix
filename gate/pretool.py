@@ -160,6 +160,7 @@ def _names_read_protected(a, cwd):
 
 def check_bash(cmd, cwd, cache):
     a = bashcls.analyse(cmd, os.path.realpath(cwd) if cwd else None)
+    cache["_bash"] = a  # 0.9.17: decide() logs the writes of an allowed command (gate/writelog.py)
     verbs = [v.rsplit("/", 1)[-1] for v in a["verbs"]]
     if {"sudo", "doas", "su"} & set(verbs) or re.search(r"(^|[\s;&|(])sudo\s", cmd):
         return "sudo is denied (invariant 4)"
@@ -187,6 +188,10 @@ def check_bash(cmd, cwd, cache):
         for j, t in enumerate(toks):
             if t.rsplit("/", 1)[-1] == "security" and j + 1 < len(toks) and SECURITY_SUBS.match(toks[j + 1]):
                 return "Keychain commands are denied: the Keychain holds MOADIX's approval secrets (invariant 3)"
+    from . import stack  # 0.9.17 (GF-10, answer 4): with `stack:` adopted, no side door to the live stack's secrets
+    why = stack.side_door(a, cwd, cmd)
+    if why:
+        return why
     if a["opaque"]:
         for rx, what in PROTECTED_WORDS:
             if rx.search(cmd):
@@ -281,7 +286,12 @@ def decide(hook_input):
         if not p:
             return deny("%s without a path" % tool)
         why = check_path(p, cwd, cache)
-        return deny(why) if why else None
+        if why:
+            return deny(why)
+        if cache["_session"]:  # 0.9.17 (GF-10, answer 3): the write log CLEAN reads
+            from . import writelog
+            writelog.intent(cache["_session"], [pathmap.resolve(p, cwd)], tool, hook_input, parents=True)
+        return None
     if tool in READ_TOOLS:
         p = ti.get(READ_TOOLS[tool])
         if p and pathmap.resolve(p, cwd).startswith(TRANSCRIPTS):
@@ -292,6 +302,21 @@ def decide(hook_input):
         return None
     if tool == "Bash":
         why = check_bash(ti.get("command") or "", cwd, cache)
+        if why:
+            return deny(why)
+        a = cache.get("_bash") or {}
+        if cache["_session"] and a.get("writes"):  # 0.9.17 (GF-10, answer 3): the write log CLEAN reads
+            from . import writelog
+            writelog.intent(cache["_session"], [pathmap.resolve(t, w) for t, w in a["writes"]], tool, hook_input)
+        return None
+    from . import clean, stack
+    args = stack.command_args(tool, ti, "stack")
+    if args is not None:  # 0.9.17 (GF-10): the gate runs the adopted stack command, with no operator code
+        why = stack.start(cwd, args)
+        return deny(why) if why else None
+    args = stack.command_args(tool, ti, "clean")
+    if args is not None:  # 0.9.17 (GF-10, answer 3): the agent's own files and edits, removed or restored
+        why = clean.run(cwd, args)
         return deny(why) if why else None
     from . import testrun
     if testrun.is_run_tests(tool, ti):  # 0.9.9 (row 9; MF-38, MF-39, MF-40): the gate runs the tests, confined

@@ -7,7 +7,7 @@ The agent may not write .sdlc/. It writes PROPOSALS instead, under
        <name> is one of the product config files the validators read
        (gate/v1/hlib.PRODUCT_CONFIG: product-surface, product-tests, ...)
   .sdlc-proposals/product.yaml         -> merged into .sdlc/product.yaml,
-       top-level keys platform, size, app_run, test_targets, park only
+       top-level keys platform, size, app_run, test_targets, park, stack only (0.9.17: stack, gate/stack.py)
        (the product id, created and path_map are never proposable)
 
 The operator types `ADOPT <code>`. The gate validates every proposal (allowed
@@ -27,7 +27,7 @@ import re
 from . import state
 
 DIR = ".sdlc-proposals"
-PRODUCT_KEYS = ("platform", "size", "app_run", "test_targets", "park")
+PRODUCT_KEYS = ("platform", "size", "app_run", "test_targets", "park", "stack")  # 0.9.17: stack (GF-10)
 MAX_FILES = 20
 MAX_BYTES = 65536
 INLINE_LIMIT = 6000  # proposal text is stored in the ledger line when all of it fits
@@ -245,6 +245,12 @@ def _plan_one(root, d, rel, hlib, lint=False):
                 ", ".join(PRODUCT_KEYS), ", ".join(bad)))
         if "park" in doc:
             _validate_park(doc["park"])
+        if "stack" in doc:  # 0.9.17 (GF-10): the 6b runbook's commands, checked against 6b's approved commit
+            from . import stack
+            try:
+                stack.validate(doc["stack"], root)
+            except stack.SpecError as e:
+                raise ProposalError("product.yaml: %s" % e) from None
         target = state.paths(root)["product"]
         with open(target, encoding="utf-8") as f:
             current = f.read()

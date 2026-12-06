@@ -13,6 +13,9 @@ installed MOADIX (a home with an install-record).
                       checker (MOADIX_PIN) and runs this home's hooks
   plugin version      Claude Code's installed moadix@moadix (installed_plugins.json) is the version installed here
   Claude Code version the running (or, in Terminal, PATH's) Claude Code is in the verified list (gate/ccversion.py)
+  stack Keychain item 0.9.17 (GF-10): for each product root given after the home, when it has `stack:`, the dotenvx
+                      key's Keychain item is there; asked without -w, so its value is never read (STATUS shows the
+                      same line for its own product)
 """
 import json
 import os
@@ -133,6 +136,13 @@ def check_claude(version_how=None, path=None, terminal=False):
     return (why is None), "Claude Code version", ("%s, verified" % vh[0]) if why is None else why
 
 
+def check_stack(root):
+    """0.9.17 (GF-10): None for a product without `stack:`, else (ok, name, detail); never reads the item's value."""
+    from gate import stack
+    r = stack.keychain_line(root)
+    return None if r is None else (r[0], "stack Keychain item", r[1])
+
+
 def checks(home=None, terminal=False, **kw):
     home = home or MOADIX_HOME
     rec = install_record(home)
@@ -166,7 +176,12 @@ def status_text(home=None):
 
 def main(argv):
     home = argv[0] if argv else MOADIX_HOME
-    out = lines(checks(home, terminal=True))
+    res = checks(home, terminal=True)
+    for root in argv[1:]:  # 0.9.17: doctor.py <home> <product root>... adds each product's stack Keychain item
+        r = check_stack(os.path.realpath(root))
+        if r:
+            res.append(r)
+    out = lines(res)
     print("\n".join(out))
     return 0 if out[-1].endswith(" 0 FAIL") else 1
 

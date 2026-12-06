@@ -273,6 +273,101 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.16 to 0.9.17
+
+0.9.17 builds GF-10, operator-free stack control and CLEAN, as designed in `docs/DESIGN-stack-control.md` with your four answers (report: `docs/release-0.9.17-report.md`):
+
+- **`/moadix:stack start|stop|restart|status` (answer 1: no code).** The agent calls it; the gate runs the stack's start, stop or status command and writes the result to `.sdlc/cache/stack.json`. Restart is stop, then start.
+  - **The commands** are `stack:` in `.sdlc/product.yaml`, which the agent proposes and you ADOPT. ADOPT takes each command only when:
+    - it is in the approved 6b runbook (compared after removing `-fk env/.env.keys`);
+    - it runs `docker` or `dotenvx` from the gate's trusted directories, never through a shell;
+    - its Compose subcommand is up, stop, start, restart, down (never with `-v`) or ps;
+    - it names the stack's own project (never `moadix-*` or `*-test`).
+  - **The secret (answer 2: only the dotenvx key).** The gate reads it from your login Keychain and puts it in the command's environment only. It is never in argv, a file, the journal, evidence or the agent's reply. Output that contains it (raw, base64 or hex) is withheld; other output comes back as a redacted 40-line tail.
+  - **Before a start:**
+    - a clean, committed tree (the gate names the commit);
+    - phase 6b approved and passed;
+    - one stack command at a time;
+    - at most 30 starts an hour.
+  - **The record:** each run is a journal line `STACK <verb>` with the commit and exit code, countersigned by your next code. STATUS shows the last one and whether the Keychain item is there. `.sdlc/decisions.md` lists them.
+- **The side doors (answer 4).** Once `stack:` is adopted, the hook refuses:
+  - `docker inspect`, `exec`, `cp`, `export` and `commit` on the stack's containers, and on any container named by ID or only at run time;
+  - `docker compose exec`, `config` and `cp` against its project, or without `-p`;
+  - `dotenvx run`, `get` and `decrypt` with its env files.
+
+  A test stack under another project name is not affected.
+- **`/moadix:clean <path>...` (answer 3).** The gate now keeps a write log, `.sdlc/cache/writes.jsonl`: every write it lets the agent make, with the commit it was made on and the file's bytes before and after. A new PostToolUse hook records the after.
+  - CLEAN removes an untracked file when the log shows the agent creating it and nobody else changing it since, in any phase.
+  - It restores a tracked file to HEAD when the log shows the agent's writes since the current commit, starting from the committed bytes and ending in the file's current bytes. An edit of yours, before or after the agent's, is never undone.
+  - It refuses everything else, saying why. Where you may do it yourself, it names your command (`rm --` or `git restore --`).
+  - Each CLEAN that changed something is a journal line with the paths and digests.
+
+It adds:
+
+- `gate/stack.py`, `gate/writelog.py` and `gate/clean.py`;
+- `commands/stack.md` and `commands/clean.md`;
+- `tests/rel0917`, with `tests/lib/fake_dotenvx.py` and `tests/lib/fake_security.py`.
+
+It changes:
+
+- `gate/pretool.py` (the two commands, the side doors and the write log) and the hook entry point (`posttool`);
+- `gate/bashcls.py`, `gate/adopt.py` (`stack:`) and `gate/state.py` (STACK and CLEAN are recorded gate actions);
+- `gate/opcmd.py` (STATUS) and `gate/inbox.py` (`decisions.md`);
+- `gate/doctor.py` and `managed/doctor.sh` (the stack's Keychain item);
+- `gate/config/phase-manifest.yaml` (`stack` and `clean` in every phase);
+- **the managed policy:** `managed/managed-settings.json` gains the PostToolUse hook, so this update needs the reinstall in step 4.
+
+Nothing changes in the checker or its Keychain items.
+
+**In a product already running:** nothing changes until you adopt `stack:`. The write log starts with the first write after the update, so CLEAN refuses files the agent made before it.
+
+Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.17 && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.17"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.17
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh`. The last line is `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.17**.
+
+**6. Tag.** `cd ~/moadix && git tag -a v0.9.17 -m "MOADIX 0.9.17" && git push origin v0.9.17`.
+
+**7. Set up task-tracker's stack (once).**
+1. **Store the key in the Keychain.** Copy the value of the key line in `env/.env.keys`. Its name is the one dotenvx uses for `env/local.env` (`DOTENV_PRIVATE_KEY_...`). Then run `security add-generic-password -s moadix-stack -a task-tracker -w`. It prompts for the value, so the value is never on a command line or in your shell history.
+2. **Have the agent propose two files** (in Claude Code):
+   - `.sdlc-proposals/product.yaml` with a `stack:` section:
+     - `project: task-tracker`;
+     - `start`, `stop` and `status` as argv lists of the runbook's commands, without `-fk env/.env.keys`. For status, use the readiness check's `ps --status running --services`, so the reply lists the services;
+     - `secrets` with one entry: `env: <the key's name>` and `keychain: moadix-stack`;
+     - `ready: http://localhost:3000/`.
+   - `.sdlc-proposals/standing.md` with SI-3 revised: "the agent never reads a live credential; it starts and stops the live stack only through `/moadix:stack`."
+3. **Type `ADOPT <code>`.** A refusal names the command and the rule it breaks.
+4. **Check it.**
+   - `cd ~/moadix && managed/doctor.sh ~/task-tracker` shows six lines starting `OK`. The last is `stack Keychain item: Keychain item moadix-stack/task-tracker present (its value is not read here)`.
+   - Have the agent call `/moadix:stack status`, then `restart`, then `status` again, reading `.sdlc/cache/stack.json` each time. Expect `exit` 0, `services` `db` and `app`, and `ready` with `http_status` 200.
+   - `STATUS` shows `Stack: last /moadix:stack status`.
+5. **Then move `env/.env.keys` off the disk.** The password manager's copy is the backup. From now on nothing on disk decrypts `env/local.env`.
+6. **The readiness check.** At the next change of 6b, have the agent put `/moadix:stack status` in the readiness check in place of the runbook's status command.
+
+**8. Try CLEAN once (in Claude Code).**
+1. Have the agent create a scratch file with Write (for example `notes-scratch.md` at the root).
+2. Have it call `/moadix:clean notes-scratch.md`. `.sdlc/cache/clean.json` lists the file under `removed`.
+3. Have it call `/moadix:clean README.md` without editing it. It is refused: the log shows no agent write to it.
+
 ## Updating from 0.9.15 to 0.9.16
 
 0.9.16 builds what task-tracker found in phase 10a (MF-87 to MF-90 in its `docs/moadix-findings.md`), the preflight honouring your DECIDE rulings, and your stamp on evidence you made (report: `docs/release-0.9.16-report.md`):

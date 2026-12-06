@@ -1507,6 +1507,9 @@ def handle(hook_input):
                 val += hotfix.pause_text(root, st)  # 0.9.12: the paused feature, a merge owed, follow-ups due
             from . import operate  # 0.9.12: phase 13 (Amendment 4 section 3), read when STATUS is sent
             val += operate.status_text(root, st)
+            with contextlib.suppress(Exception):  # STATUS always answers
+                from . import stack  # 0.9.17 (GF-10): the last stack command and the Keychain item
+                val += stack.status_text(root)
             stopped, stext = inbox.stop(root, st)
             if stopped:
                 val += " " + stext
@@ -1817,6 +1820,10 @@ def handle(hook_input):
     if advanced:
         st2, _p = state.current_state(root)
     seq = json.loads(json.loads(out)["body"])["seq"]
+    if st2.get("_gate_records"):  # 0.9.17 (GF-10): decisions.md lists the STACK and CLEAN lines, now countersigned
+        with contextlib.suppress(Exception):
+            from . import inbox as _ibr
+            _ibr.render(root, st2)
     nxt = ""
     if name == "APPROVE":
         nxt = " It rests on validator result %s." % payload["validation"]["digest"][:19]
