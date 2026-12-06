@@ -289,6 +289,12 @@ Findings about the gate itself (GF-n), raised by the operator during round 0.9, 
   - **Finding:** task-tracker's DEF-1, a template placeholder left in a shipped legal text, was found only by the live verifier in 10a.
   - **Built:** `gate/optexts.py` and check-operator-texts. Operator texts are the terms, privacy and other legal files, and every text file under `design/copy/` or `content/`; a placeholder is a bracketed phrase such as `[Company name]` or `[...]`. In 6b each operator text that still holds one must be named in an `sdlc/06b-*.md` document (an item the operator fills); at 10a and 11 none may hold one, and the live verifier's launch is refused while one does.
   - **Test:** `tests/rel0915` optexts.
+- **GF-9: the live verifier drives only Chromium** (operator, from task-tracker, 2026-12-06, after 0.9.15). **Backlog; not built.**
+  - **Finding:** the pinned Playwright MCP (`.claude-plugin/plugin.json`, `@playwright/mcp` 0.0.83) is started with no `--browser`, so the live verifier drives Chromium only. An acceptance criterion that names Firefox or Safari cannot be exercised in 10a, and the operator has to check it by hand.
+  - **Options** (to choose when built):
+    - **(a) Firefox for the live verifier:** pin Firefox in the Playwright browser set and let the live verifier drive it too, for example a second pinned MCP server started with `--browser firefox`, with its own storage state and evidence folder. Safari stays manual: Playwright's WebKit is not Safari.
+    - **(b) Warn in phase 2:** a preflight on the phase 2 documents flags each criterion that names a browser the live verifier can't drive, so it is planned as a manual 10a item, not found in 10a.
+  - **Test:** when built.
 
 The rest of Amendment 5 follows its own build order (section 10). Fix-first and AUTO-REOPEN (part 2) are row 18 above. The revised section 6 (ruling R11, 2026-12-05) is not in this round: the position brief, the spike, sequential builders, suspect links and the measurement on onlineMarket clones. Its precondition: task-tracker passes phases 10a to 12 on 0.9 first. Parallel builders are no longer in the build order (Amendment 5, 6.10).
 
