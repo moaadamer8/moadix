@@ -1218,6 +1218,35 @@ components:
     args:
       - --phase
       - 10c
+# 0.9.15 (task-tracker DEF-1, generalised): the shipped operator texts (terms, privacy, design/copy/, content/):
+# listed in 6b while they hold a placeholder; none left at 10a and at release (gate/optexts.py)
+  - id: check-operator-texts-6b
+    kind: validator
+    scope: both
+    phase: 6b
+    status: active
+    module: check_operator_texts
+    args:
+      - --phase
+      - 6b
+  - id: check-operator-texts-10a
+    kind: validator
+    scope: both
+    phase: 10a
+    status: active
+    module: check_operator_texts
+    args:
+      - --phase
+      - 10a
+  - id: check-operator-texts-11
+    kind: validator
+    scope: both
+    phase: 11
+    status: active
+    module: check_operator_texts
+    args:
+      - --phase
+      - 11
 # 0.9.11 (Amendment 4 section 1): the hotfix lane. A hotfix (HOTFIX <id> <code>) runs only the validators of scope
 # hotfix: phase HF (HF1 to HF6: the brief, the failing test, the limits, the tests and regression, the security
 # delta on the whole tree, phase 7's reviewers), its release (HF7, as phase 11) and its follow-up (HF8, phase 12).

@@ -11,7 +11,9 @@ worker in the background. It runs the committed tree (HEAD) in the same confined
   - no network but the install step's proxy, no host path, no secret.
 
 The result is .sdlc/cache/testrun.json (the agent reads it): status, commit, each target's counts, the failures, the
-images used, and the run log's path under .sdlc/evidence/dev/. It changes no gate state and is never evidence for
+images used, and the run log's path under .sdlc/evidence/dev/. 0.9.15 (task-tracker MF-84): `kept` names each target's
+JUnit file and each service container's log (the test database's), copied to .sdlc/cache/testrun/<run>/ before the
+run is removed; the last KEEP_RUNS runs are kept. It changes no gate state and is never evidence for
 APPROVE: the phase's own validators run the tests again.
 
     python3 -I gate/testrun.py <root>          the worker (started by start())
@@ -33,6 +35,27 @@ RUN_TESTS = r"^/?(?:moadix:)?run-tests\b"
 
 def cache_path(root):
     return os.path.join(root, ".sdlc", "cache", "testrun.json")
+
+
+KEEP_RUNS = 5  # 0.9.15 (MF-84): the runs whose JUnit files and service logs are kept
+
+
+def runs_dir(root):
+    """0.9.15 (task-tracker MF-84): .sdlc/cache/testrun/<run>/ holds each run's JUnit files and service logs."""
+    return os.path.join(root, ".sdlc", "cache", "testrun")
+
+
+def prune(root, keep=KEEP_RUNS):
+    """Remove all but the newest `keep` run folders (their names start with the run's UTC time)."""
+    import shutil
+    d = runs_dir(root)
+    try:
+        runs = sorted(x for x in os.listdir(d) if os.path.isdir(os.path.join(d, x)) and not os.path.islink(
+            os.path.join(d, x)))
+    except OSError:
+        return
+    for x in runs[:-keep] if keep else runs:
+        shutil.rmtree(os.path.join(d, x), ignore_errors=True)
 
 
 def _write(root, doc):
@@ -122,15 +145,19 @@ def work(root):
     _write(root, doc)
     try:
         targets, tnotes = check_exec.dev_targets(root, check_exec._pt(root))
-        f, n, data, _dest = check_exec.run_gate(root, st, "dev-tests", "dev")
+        keep = os.path.join(runs_dir(root), "%s-%s-%d" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), head[:7],
+                                                          os.getpid()))
+        f, n, data, _dest = check_exec.run_gate(root, st, "dev-tests", "dev", keep=keep)
         doc.update(status="fail" if f else "pass", failures=f, notes=tnotes + list(n),
-                   targets=(data or {}).get("targets") or [], declared=[t[0] for t in targets])
+                   targets=(data or {}).get("targets") or [], declared=[t[0] for t in targets],
+                   kept=[os.path.relpath(x, root) for x in (data or {}).get("kept") or []])
     except confined.Unavailable as e:
         doc.update(status="unknown", failures=["the tests could not run confined: %s" % e])
     except confined.Refused as e:
         doc.update(status="fail", failures=[str(e)])
     except Exception as e:  # noqa: BLE001 (never a pass)
         doc.update(status="unknown", failures=["%s: %s" % (type(e).__name__, e)])
+    prune(root)
     doc.update(finished=_now(), pid=None)
     doc["images"] = [x for x in doc.get("notes") or [] if " ran on " in x]
     log = next((x[len("run log "):] for x in doc.get("notes") or [] if x.startswith("run log ")), None)

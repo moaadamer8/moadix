@@ -103,7 +103,10 @@ services:
     alias: postgres.moadix.test
     env_url: DATABASE_URL
     user: "999:999"
+    # 0.9.15 (MF-83): the volume goes where the image keeps its data: its PGDATA (data_env), else its one VOLUME;
+    # this path is the fallback only (PostgreSQL 17's)
     data: /var/lib/postgresql/data
+    data_env: PGDATA
     tmpfs: [/var/run/postgresql]
     # 0.7.5: the image's entrypoint finds initdb and postgres on PATH (they are in /usr/lib/postgresql/17/bin).
     # 0.8.0: every run keeps its image's own PATH (confined.run_path), so this is no longer needed; these

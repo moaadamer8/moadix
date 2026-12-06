@@ -142,6 +142,19 @@ DEFAULT_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"  #
 # (no label) for each one no --mount covers; `docker rm --volumes` (-v), or a `run --rm` ending, removes it; `rm`
 # without it leaves it.
 IMAGE_VOLUMES = {"postgres": ["/var/lib/postgresql/data"]}
+# 0.9.15 (MF-83): the image config the gate reads to find a service's data directory: the official postgres 17 image
+# sets PGDATA=/var/lib/postgresql/data and declares that VOLUME. MOADIX_DOUBLE_IMAGE_CONFIG ({image key: {"Env": [...],
+# "Volumes": {...} or null}}) replaces it for a test (PostgreSQL 18's /var/lib/postgresql/18/docker, say).
+IMAGE_CONFIG = {"postgres": {"Env": ["PGDATA=/var/lib/postgresql/data"], "Volumes": {"/var/lib/postgresql/data": {}}}}
+
+
+def image_config(ref, s=None):
+    key = image_key(ref, s) or ""
+    over = json.loads(os.environ.get("MOADIX_DOUBLE_IMAGE_CONFIG") or "{}")
+    cfg = over.get(key) or IMAGE_CONFIG.get(key) or {}
+    return {"Env": list(cfg.get("Env") or []), "Volumes": cfg.get("Volumes")}
+
+
 KEYWORDS = ("do", "then", "else", "until", "while", "if", "!", "{", "exec", "time")
 
 
@@ -413,9 +426,13 @@ def main():
         sys.stdout.buffer.flush()
         with open(os.path.join(BASE, "saves.log"), "a") as f:
             f.write(json.dumps({"tag": img["tag"], "id": img["id"]}) + "\n")
+    elif cmd == "image" and a[1] == "inspect" and ".Config.Volumes" in (opt(a, "--format") or [""])[0]:
+        # 0.9.15 (MF-83): the volumes the image declares (VOLUME), as the engine's {{json .Config.Volumes}} gives them
+        print(json.dumps(image_config(a[-1], s)["Volumes"]))
     elif cmd == "image" and a[1] == "inspect":
-        # 0.8.0: the image's own environment (the runner keeps its PATH); --format '{{json .Config.Env}}' only
-        print(json.dumps(["PATH=%s" % image_path(a[-1], s)]))
+        # 0.8.0: the image's own environment (the runner keeps its PATH); --format '{{json .Config.Env}}' only.
+        # 0.9.15 (MF-83): with the image's other variables (postgres's PGDATA)
+        print(json.dumps(["PATH=%s" % image_path(a[-1], s)] + image_config(a[-1], s)["Env"]))
     elif cmd == "logs":
         # 0.8.0: a service container's output (stdout, then stderr), the last --tail lines of each
         c = s["containers"].get(a[-1])

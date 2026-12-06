@@ -62,6 +62,7 @@ sys.path.insert(0, os.path.dirname(GATE))
 sys.path.insert(0, os.path.join(GATE, "v1"))
 
 from gate import confined, contract, state  # noqa: E402
+import lhci_plan  # noqa: E402
 import st_refusal  # noqa: E402
 import testimages  # noqa: E402
 import toolrun  # noqa: E402
@@ -291,6 +292,49 @@ def parse_lhr(text, budgets=None):
     return fails, ["lighthouse %s: %s" % (data.get("lighthouseVersion"), ", ".join("%s %.3g" % (k, float(v)) for k, v in got.items()
                                                                                     if v is not None))], {"metrics": got, "budgets": b,
                                                                                                "url": data.get("finalDisplayedUrl") or data.get("finalUrl")}
+
+
+def _page_of(url):
+    """The app-relative page (path and query) of a URL, or None."""
+    m = re.match(r"^[a-z]+://[^/?#]+(/[^#]*)?", str(url or ""))
+    return (m.group(1) or "/") if m else None
+
+
+def parse_lhrs(texts, pages, budgets=None):
+    """0.9.15 (GF-3): the verdict over one LHR per declared page. A report whose final URL is another page than the one
+    requested (the app redirected it, to its sign-in page say) is a failure that says so, never a score; a declared
+    page with no report fails. With one page the messages are as before 0.9.15."""
+    fails, notes, data = [], [], {"pages": []}
+    left = list(pages)
+    docs = []
+    for t in texts:
+        doc = json.loads(t)
+        req = _page_of(doc.get("requestedUrl"))
+        page = req if req in left else (left[0] if left and req is None else req)
+        if page in left:
+            left.remove(page)
+        docs.append((page, doc))
+    one = len(pages) == 1
+    for page, doc in docs:
+        final = _page_of(doc.get("finalDisplayedUrl") or doc.get("finalUrl"))
+        if page is not None and final is not None and final.split("?")[0] != page.split("?")[0]:
+            fails.append("lighthouse: %s redirected to %s, so Lighthouse measured %s, not the page asked for; the "
+                         "result is not counted. Declare the pages users reach without a session in "
+                         "product-tools.yaml lighthouse.urls (ADOPT)" % (page, final, final))
+            data["pages"].append({"page": page, "redirected_to": final})
+            continue
+        f, n, dd = parse_lhr(json.dumps(doc), budgets)
+        if not one:
+            f = [x.replace("lighthouse:", "lighthouse page %s:" % page, 1) for x in f]
+            n = [x.replace(":", " page %s:" % page, 1) for x in n]
+        fails += f
+        notes += n
+        data["pages"].append(dict(dd, page=page))
+        for k in ("metrics", "budgets", "url"):
+            data.setdefault(k, dd.get(k))
+    for page in left:
+        fails.append("lighthouse: no report for %s (product-tools.yaml lighthouse.urls)" % page)
+    return fails, notes, data
 
 
 def _path_of(url):
@@ -567,11 +611,13 @@ def zap_origin_options(port):
             % (o, o, o, o, o, o, confined.app_origin(port)))
 
 
-def lhci_config(port):
+def lhci_config(port, paths=None):
     """lighthouserc.json for the lhci gate (0.7.7): the app under .localhost and Chromium's resolver rule. A config
-    file, because the rule holds spaces: Lighthouse parses chromeFlags with quoting, the shell would not."""
+    file, because the rule holds spaces: Lighthouse parses chromeFlags with quoting, the shell would not. 0.9.15
+    (GF-3): `paths`, the pages to measure (product-tools.yaml lighthouse.urls, gate/v1/lhci_plan.py); `/` by default."""
     flags = "--no-sandbox --headless=new --host-resolver-rules=\"%s\"" % confined.BROWSER_RULE
-    return {"ci": {"collect": {"url": [browser_url(port) + "/"], "numberOfRuns": 1, "settings": {"chromeFlags": flags}}}}
+    return {"ci": {"collect": {"url": [browser_url(port) + p for p in (paths or ["/"])], "numberOfRuns": 1,
+                               "settings": {"chromeFlags": flags}}}}
 
 
 def live_script(gate, port, spec_rel, paths, memory_mb=2048, refusals=None):
@@ -823,9 +869,13 @@ def start_services(r, pt, net, export=None, tmp=None, notes=None, used=None):
         suser = user_over or svc.get("user")
         mounts = []
         if svc.get("data"):
+            # 0.9.15 (task-tracker MF-83): where the image itself keeps its data, not a path fixed for PostgreSQL 17
+            ddir, why = r.data_dir(img, svc["data"], str(svc.get("data_env") or "PGDATA"))
             dv = r.volume("svc-%s" % re.sub(r"[^a-z0-9]", "", str(name)))
             r.own(dv, img, uid=int(str(suser or str(confined.config().get("uid") or 65534)).split(":")[0]))
-            mounts.append((dv, svc["data"], False))
+            mounts.append((dv, ddir, False))
+            if notes is not None:
+                notes.append("service %s keeps its data at %s (%s)" % (name, ddir, why))
         r.execute(img, [], "L", mounts, network=net, env=senv, user=suser, aliases=[svc["alias"]],
                   name="moadix-%s-svc-%s" % (r.id, name), detach=True, tmpfs=svc.get("tmpfs") or [],
                   path=None if b else svc.get("path"))
@@ -1130,9 +1180,41 @@ def keep_logs(root, label, gate, dest, rc, so, se, services=None):
     return rel, line
 
 
-def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
+JUNIT_FILE = re.compile(r"^junit[A-Za-z0-9._-]*\.xml$")
+KEEP_BYTES = 5 << 20
+
+
+def keep_files(dest, services, keep_dir):
+    """0.9.15 (task-tracker MF-84): copy a test run's JUnit files (from its /out) and each service container's output
+    into `keep_dir`, before the run's directory and containers are removed. Each is redacted as the evidence is; a
+    service log is bounded as the run log is. Returns the files written (absolute paths)."""
+    os.makedirs(keep_dir, exist_ok=True)
+    out = []
+    for fn in sorted(os.listdir(dest)) if dest and os.path.isdir(dest) else []:
+        full = os.path.join(dest, fn)
+        if not JUNIT_FILE.match(fn) or os.path.islink(full) or not os.path.isfile(full):
+            continue
+        if os.path.getsize(full) > KEEP_BYTES:
+            continue
+        with open(full, encoding="utf-8", errors="replace") as fh:
+            text = redact(fh.read())
+        out.append(os.path.join(keep_dir, fn))
+        with open(out[-1], "w") as fh:
+            fh.write(text)
+    for name, sstate, sso, sse in services or ():
+        svc = re.sub(r"-\d+$", "", name)  # the runner's container names may carry a uniqueness suffix (Run.unique)
+        out.append(os.path.join(keep_dir, "service-%s.log" % re.sub(r"[^A-Za-z0-9_-]", "", svc)))
+        with open(out[-1], "w") as fh:
+            fh.write("service %s (%s)\n--- stdout (last %d lines at most)\n%s\n--- stderr (last %d lines at most)\n%s\n" % (
+                name, sstate, LOG_LINES, bounded(sso or ""), LOG_LINES, bounded(sse or "")))
+    return out
+
+
+def run_gate(root, st, gate, label, run_id=None, treeish="HEAD", keep=None):
     """(fails, notes, data, dest). `run_id` lets the engine suite label the run with its own prefix. 0.9.2:
-    `treeish` is what is exported (the fix lane runs the tests on its parent with the fix's tests, gate/lane.py)."""
+    `treeish` is what is exported (the fix lane runs the tests on its parent with the fix's tests, gate/lane.py).
+    0.9.15 (MF-84): `keep`, a directory where the run's JUnit files and service logs are copied (keep_files); the
+    data then holds `kept`, the files written."""
     g, pt = GATES.get(gate) or DEV_GATES[gate], _pt(root)
     run_id = run_id or "x" + secrets.token_hex(5)
     tmp = toolrun.mkdtemp("moadix-exec-")
@@ -1220,7 +1302,7 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
             finally:
                 r.end_step(*istep)  # 0.7.6 (MF-54), 0.7.9: the install step's way out ends with the install step
             mounts.append((deps, "/deps", True))
-        net, env = "none", {}
+        net, env, svc_started = "none", {}, False
         if g.get("live"):
             net = r.network("live")
             try:
@@ -1242,7 +1324,10 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
                 elif gate == "schemathesis":
                     files = {"st_config.py": _rb(os.path.join(EXEC, "st_config.py"))}
                 else:
-                    files = {"lighthouserc.json": json.dumps(lhci_config(port)).encode()}
+                    lpaths, lprobs = lhci_plan.from_tools(pt)
+                    if lprobs:
+                        raise confined.Refused("product-tools.yaml %s" % "; ".join(lprobs))
+                    files = {"lighthouserc.json": json.dumps(lhci_config(port, lpaths)).encode()}
                 gx = r.volume("gx")
                 r.load(gx, _write(tmp, "gx.tar", _tar_of(files)), img)
                 mounts.append((gx, "/gx", True))
@@ -1252,6 +1337,7 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
             if gate in SERVICE_GATES and (pt.get("tests") or {}).get("services"):
                 net = r.network("svc")
                 env.update(start_services(r, pt, net, export, tmp, pre_notes, used))
+                svc_started = True
             if gate in SERVICE_GATES:
                 pre_notes.extend(testimages.version_warnings(shipped_majors(export), used))
             env["MOADIX_JUNIT"] = "/out/junit.xml"
@@ -1275,6 +1361,10 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
             # 0.8.0 (task-tracker MF-56): the wait for the app gave up; keep why, from the stack's own containers (the
             # app's configuration error, a database that never started), before close() removes them
             services = r.service_output(LOG_LINES)
+        elif svc_started:
+            # 0.9.15 (task-tracker MF-84): the test database's log, kept with the run's log before close() removes it
+            services = r.service_output(LOG_LINES)
+        kept = keep_files(dest, services, keep) if keep else []
         rel, line = keep_logs(root, label, gate, dest, rc, so, se, services)
         if probs:
             return ["%s: the run's output was refused: %s (%s; log %s)" % (gate, "; ".join(probs), line, rel)], [], {}, None
@@ -1284,6 +1374,8 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD"):
             raise confined.Refused("%s; %s; the run's log is kept at %s" % (e, line, rel)) from None
         if f:
             f = list(f) + ["%s: %s (the run's log is kept at %s)" % (gate, line, rel)]
+        if keep:
+            data = dict(data or {}, kept=kept)
         return f, pre_notes + list(n) + ["run log %s" % rel], data, dest
     finally:
         if r is not None:
@@ -1365,7 +1457,10 @@ def verdict(gate, d, pt, root, st):
             reports = sorted(x for x in os.listdir(d) if re.match(r"^lhr-\d+\.json$", x))
             if not reports:
                 raise confined.Refused("lighthouse wrote no LHR report")
-            return parse_lhr(_read(d, reports[0]), pt.get("budgets") or {})
+            pages, lprobs = lhci_plan.from_tools(pt)
+            if lprobs:
+                return ["product-tools.yaml %s" % x for x in lprobs], [], {}
+            return parse_lhrs([_read(d, x) for x in reports], pages, pt.get("budgets") or {})
         if gate == "axe":
             return parse_axe(_read(d, "axe.json"))
     except ValueError as e:

@@ -166,12 +166,30 @@ def _git_head(root):
     return out if rc == 0 and out else None
 
 
+ANSWER_LIKE = re.compile(r"^[ \t]*(D-\d{1,4})[ \t]+(\S+)[ \t]*$", re.I)
+
+
+def _embedded(msg):
+    """0.9.15 (round 0.9 small fix GF-7): the parts of a message that holds a command line and other text: {"verb",
+    "line" (its code masked), "answers" (the D-n lines read), "other" (how many other lines)}, or None. A command line
+    is a line that starts with a verb and holds a six-digit code (`DECIDE <code>` for DECIDE)."""
+    lines = [ln.strip() for ln in msg.split("\n") if ln.strip()]
+    cmd = next((ln for ln in lines if ln.split(" ", 1)[0] in VERBS and CODE_TOKEN.search(ln)), None)
+    if cmd is None:
+        return None
+    answers = [[m.group(1).upper(), m.group(2)] for m in (ANSWER_LIKE.match(ln) for ln in lines) if m]
+    other = len(lines) - 1 - len(answers)
+    return {"verb": cmd.split(" ", 1)[0], "line": CODE_TOKEN.sub("<code>", cmd)[:200], "answers": answers[:DECIDE_MAX],
+            "other": other}
+
+
 def parse(message):
     msg = message.strip().replace("\r\n", "\n")
     if msg.split(None, 1)[:1] == ["DECIDE"]:
         m = DECIDE_RX.match(msg)
         if not m:
-            return "MALFORMED", {"verb": "DECIDE"}
+            e = _embedded(msg)
+            return "MALFORMED", (e if e and e["other"] > 0 else {"verb": "DECIDE"})
         answers = [DECIDE_LINE.match(ln).groups() for ln in m.group("lines").split("\n") if ln.strip()]
         return "DECIDE", {"code": m.group("code"), "answers": answers}
     for name, rx in COMMANDS:
@@ -181,6 +199,9 @@ def parse(message):
     first = msg.split(" ", 1)[0] if msg else ""
     if first in VERBS and "\n" not in msg:
         return "MALFORMED", {"verb": first}
+    e = _embedded(msg)  # 0.9.15 (GF-7): a command inside other text is refused out loud, never in silence
+    if e:
+        return "MALFORMED", e
     return None, None
 
 
@@ -1406,6 +1427,18 @@ def handle(hook_input):
         return _init(message, g, cwd)
     if name == "MALFORMED":
         _burn_all(message)
+        if g.get("line") and not state.find_root(cwd):
+            return None  # outside a MOADIX product the gate stays passive about chat that mentions a command
+        if g.get("line"):  # 0.9.15 (GF-7): the command was sent with other text in the same message
+            ans = ""
+            if g["verb"] == "DECIDE":
+                ans = (" The D-n lines read: %s; resend them unchanged under a new code." % (
+                    "; ".join("%s %s" % tuple(a) for a in g["answers"]) or "none"))
+            return _ctx("%s NOT recorded: the message held other text besides the command (%d other line(s)), so it "
+                        "was not taken as a command. Nothing was recorded, and the code in it is now spent. The line "
+                        "that looked like the command: `%s`.%s Tell the operator to send the command alone, with a new "
+                        "code, as: %s. Relay this to the operator verbatim." % (
+                            g["verb"], g["other"], g["line"], ans, USAGE.get(g["verb"], g["verb"])))
         return _ctx("'%s' was not recognised as an exact operator command, so nothing was recorded and any code in it "
                     "is now spent. Tell the operator to send the command alone, as: %s" % (
                         g["verb"], USAGE.get(g["verb"], g["verb"])))
@@ -1655,6 +1688,11 @@ def handle(hook_input):
         try:
             adoption = adopt.plan(root)
             payload.update(adopt.payload(root, adoption))
+        except adopt.NothingToAdopt as e:  # 0.9.15: say first that there was nothing to adopt
+            _burn_all(message)
+            return _ctx("ADOPT NOT recorded: there was nothing to adopt. %s Nothing changed. The code is spent, as on "
+                        "every refusal: have the agent write the proposal first (.sdlc-proposals/<file>), then send "
+                        "ADOPT with a new code. Relay this to the operator verbatim." % e)
         except (adopt.ProposalError, OSError) as e:
             why = "the proposal was refused: %s" % e
     park = None

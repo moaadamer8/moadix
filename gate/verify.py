@@ -36,6 +36,7 @@ Gate-owned files per role (the verifier cannot write them):
   .sdlc/cache/verify/<phase>/<role>/schedule.json  base, head, brief/receipt sha256
 """
 import hashlib
+import contextlib
 import json
 import os
 import re
@@ -1061,6 +1062,56 @@ def buttons(root, hd, role):
     return [("BTN-%d" % (i + 1), lab, p, ln) for i, (p, ln, lab) in enumerate(out)]
 
 
+# 0.9.15 (round 0.9 small fix GF-5): the approved 6b says the live verifier signs up its own account
+SIGNS_UP = re.compile(r"(?mi)^\s*[-*]?\s*\*\*Live verifier account:\*\*\s*signs up\b")
+STORAGE = os.path.join(".auth", "storage-state.json")
+EMPTY_STORAGE: dict = {"cookies": [], "origins": []}
+
+
+def live_signs_up(root, st):
+    """True when phase 6b's approved documents (as committed when 6b was approved) say `- **Live verifier account:**
+    signs up`. A statement added after the approval is not read."""
+    import fnmatch
+    from . import pathmap
+    # the provisioning phase and its documents, from pathmap.PHASES (never written out: check-hardcoded-state)
+    label, docs = next(((lab, paths[0]) for _i, lab, n, paths in pathmap.PHASES if n == "Provisioning"), (None, None))
+    ph = next((x for x in st.get("phases") or [] if x["label"] == label), None)
+    if not ph or ph.get("status") not in state.DECIDED or not ph.get("commit"):
+        return False
+    try:
+        names = _git(root, "ls-tree", "-r", "--name-only", ph["commit"], "--", "sdlc").split("\n")
+        for rel in names:
+            if fnmatch.fnmatchcase(rel, docs) and "/" not in rel[len("sdlc/"):] and \
+                    SIGNS_UP.search(_git(root, "show", "%s:%s" % (ph["commit"], rel))):
+                return True
+    except (VerifyError, OSError, subprocess.SubprocessError):
+        return False
+    return False
+
+
+def live_storage(root, st):
+    """At the live verifier's launch: when the approved 6b says it signs up its own account and the operator made no
+    storage state, write an empty one, so the pinned Playwright MCP (--storage-state .auth/storage-state.json) starts
+    with no session and no operator step. Never overwrites a file; .auth/ ignores itself in git. Returns True when the
+    verifier signs up."""
+    if not live_signs_up(root, st):
+        return False
+    d = os.path.join(root, ".auth")
+    if os.path.islink(d) or (os.path.exists(d) and not os.path.isdir(d)):
+        return True
+    os.makedirs(d, exist_ok=True)
+    ign = os.path.join(d, ".gitignore")
+    if not os.path.lexists(ign):
+        with open(ign, "w") as f:
+            f.write("# written by the MOADIX gate: a browser session never enters git\n*\n")
+    f = os.path.join(root, STORAGE)
+    if not os.path.lexists(f):
+        with open(f + ".tmp", "w") as fh:
+            json.dump(EMPTY_STORAGE, fh)
+        os.replace(f + ".tmp", f)
+    return True
+
+
 def live_base_url(root):
     from .v1 import hlib
     try:
@@ -1157,7 +1208,17 @@ def build_brief(root, st, name, role, base, hd, required):
               "base_url: %s" % (url or "(not declared: live.base_url in .sdlc/config/product-tools.yaml)"),
               "Use only this local test instance (loopback). Never open a production URL; the browser is limited "
               "to loopback origins.",
-              "", "## Every button to exercise",
+              "", "## The session"]
+        if live_signs_up(root, st):  # 0.9.15 (GF-5)
+            L += ["The approved 6b says the live verifier signs up its own account: the browser starts with an "
+                  "empty session (the gate wrote .auth/storage-state.json), so sign up a throwaway account through the "
+                  "app's own sign-up screen, with made-up details, then sign in with it. Never type a credential you "
+                  "find in the repository or anywhere else."]
+        else:
+            L += ["The browser loads the session the operator prepared in .auth/storage-state.json (INSTALL, phase "
+                  "10a). If it is missing, the browser cannot start: report that as a finding and stop. Never type a "
+                  "credential you find in the repository or anywhere else."]
+        L += ["", "## Every button to exercise",
               "Click each one at least once through the UI, on the screen where it appears, and record what "
               "happened. A button you could not reach is a finding, not a skip."]
         L += ["- %s %s (%s:%d)" % (b, lab, p, ln) for b, lab, p, ln in btns] or ["- (no buttons found in scope)"]
@@ -1434,6 +1495,13 @@ def on_agent_launch(tool_input, cwd):
         why = preflight.refusal(root, st, label, "the gap critic's launch")
         if why:
             return "deny", why
+    if roles()[bare].get("live"):
+        from . import optexts  # 0.9.15 (task-tracker DEF-1): no live run over a text the operator has yet to fill
+        why = optexts.launch_refusal(root)
+        if why:
+            return "deny", why
+        with contextlib.suppress(OSError):  # 0.9.15 (GF-5): no operator step when the approved 6b has it sign up
+            live_storage(root, st)
     prompt, bh = schedule_and_brief(root, st, bare)
     new = dict(tool_input)
     new["prompt"] = prompt

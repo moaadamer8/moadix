@@ -132,6 +132,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel0912/run.py      # 0.9.12: a hotfix pauses the active feature (ruling of 2026-12-05; branch hotfix/<id> from the last release, resume and merge, APPROVE 12 HF-<id>) and phase 13, Operate (row 10, release 2 of 4; Amendment 4 section 3)
 /usr/bin/python3 tests/rel0913/run.py      # 0.9.13: the Claude Code version check (verified-versions list, the installer's corpus run, refusals on other versions) and the doctor (managed/doctor.sh, in STATUS) (row 10, release 3 of 4; Amendment 4 section 9)
 /usr/bin/python3 tests/rel0914/run.py      # 0.9.14: SV18, the deep security audit (Cloudflare security-audit skill as three verifier roles; confirmed critical/high block; needs_validation triaged or waived) (row 10, release 4 of 4; Amendment 4 section 12)
+/usr/bin/python3 tests/rel0915/run.py      # 0.9.15: small fixes MF-83 (test database data at the image's PGDATA), MF-84 (run-tests keeps JUnit and database logs), GF-3 (Lighthouse pages), GF-5 (empty storage state when the verifier signs up), GF-6 (inbox proposals checked when written), GF-7 (a command with other text refused out loud)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

@@ -209,6 +209,8 @@ def validate(doc, phases, fix_all=False):
         if not isinstance(o, dict) or sorted(o) != ["effect", "key", "text"]:
             raise InboxError("option %d must have exactly key, effect and text" % (i + 1))
         k, eff = str(o["key"]), str(o["effect"])
+        if not KEY.match(k) and KEY.match(k.lower()):  # 0.9.15 (GF-6): the operator types the key in DECIDE
+            raise InboxError("option key %r must be lower-case letters, digits and '-': write %r" % (k, k.lower()))
         if not KEY.match(k) or k in keys:
             raise InboxError("option key %r must be lower-case letters, digits and '-', unique" % k)
         if eff not in EFFECTS:
@@ -219,7 +221,7 @@ def validate(doc, phases, fix_all=False):
         norm.append({"key": k, "effect": eff, "text": _text(o["text"], "option %s text" % k)})
     rec = str(doc.get("recommendation") or "")
     if rec not in keys:
-        raise InboxError("recommendation %r is not one of the option keys" % rec)
+        raise InboxError("recommendation %r is not one of the option keys (%s)" % (rec, ", ".join(sorted(keys))))
     blocks = str(doc.get("blocks") or "nothing")
     if not BLOCKS.match(blocks):
         raise InboxError("blocks must be nothing, all, or phase <label>")
@@ -350,6 +352,40 @@ def add_gate_item(root, doc, st=None):
     return item["id"]
 
 
+def lint(root, st=None):
+    """0.9.15 (round 0.9 small fix GF-6): every proposal in .sdlc-proposals/inbox/ checked as ingest() will file it,
+    so an error reaches the agent when it writes the proposal (contract.py proposals, the preflight) rather than only
+    in inbox-errors.json after the gate refused it. ["inbox/<name>.yaml: <reason>"]; changes nothing."""
+    props = proposals(root)
+    if not props:
+        return []
+    from . import policy
+    from .v1 import hlib
+    st = st or state.unverified_state(root)
+    phases = [p["label"] for p in st["phases"]]
+    try:
+        fix_all = policy.current(root)["fix_all"]
+    except Exception:  # noqa: BLE001 (an unreadable policy is reported where it is adopted)
+        fix_all = False
+    out = []
+    for p in props:
+        rel = os.path.relpath(p, root)
+        try:
+            if os.path.islink(p) or not os.path.isfile(p) or os.lstat(p).st_nlink > 1:
+                raise InboxError("not a plain file")
+            if os.path.getsize(p) > 32768:
+                raise InboxError("larger than 32 KiB")
+            with open(p, encoding="utf-8") as f:
+                doc = hlib.parse_yaml(f.read())
+            item = validate(doc, phases, fix_all)
+            for i, a in enumerate(item["attempts"]):
+                if a.get("commit") and not _is_commit(root, a["commit"]):
+                    raise InboxError("attempts %d commit %s is not a commit of this repository" % (i + 1, a["commit"]))
+        except Exception as e:  # noqa: BLE001 (as ingest: any reason is the agent's to fix)
+            out.append("%s: %s" % (rel, e))
+    return out
+
+
 def proposal_errors(root):
     try:
         with open(errors_path(root)) as f:
@@ -383,12 +419,15 @@ def _age_days(ts):
 
 def status_text(root, st):
     op = open_items(root, st)
+    errs = proposal_errors(root)  # 0.9.15 (GF-6): a proposal the gate refused is named in STATUS too
+    tail = (" Inbox proposals the gate refused (fix them): %s." % "; ".join(
+        "%s: %s" % (k, v) for k, v in sorted(errs.items())[:6])) if errs else ""
     if not op:
-        return " Decision inbox: no open item."
+        return " Decision inbox: no open item." + tail
     oldest = op[0]
     age = _age_days(oldest.get("ts"))
-    return " Decision inbox: %d open item(s); the oldest, %s (phase %s), is %s day(s) old." % (
-        len(op), oldest["id"], oldest["phase"], "?" if age is None else age)
+    return " Decision inbox: %d open item(s); the oldest, %s (phase %s), is %s day(s) old.%s" % (
+        len(op), oldest["id"], oldest["phase"], "?" if age is None else age, tail)
 
 
 def stop(root, st):

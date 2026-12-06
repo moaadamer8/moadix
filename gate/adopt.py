@@ -37,6 +37,10 @@ class ProposalError(Exception):
     pass
 
 
+class NothingToAdopt(ProposalError):
+    """0.9.15 (task-tracker, 2026-12-06): ADOPT found no adoptable proposal; opcmd says so plainly."""
+
+
 def _hlib():
     from .v1 import hlib
     return hlib
@@ -137,13 +141,41 @@ def _validate_park(park):
             raise ProposalError("product.yaml: park.counts name %r is not a plain identifier" % n)
 
 
+def nothing_text(root):
+    """0.9.15: why there is nothing to adopt: what .sdlc-proposals/ holds that ADOPT never takes, and what the last
+    ADOPT took (from the ledger), so the operator sees whether it already happened."""
+    d = proposals_dir(root)
+    held = []
+    if os.path.isfile(os.path.join(d, WAIVERS)):
+        held.append("%s (proposed waivers: APPROVE <phase> WITH-WAIVERS records them)" % WAIVERS)
+    if os.path.isfile(os.path.join(d, PINS)):
+        held.append("%s (the pin helper's proposal: the agent applies it by a commit)" % PINS)
+    for sub, what in (("inbox", "decision inbox items: the gate files them; answer with DECIDE"),
+                      ("reopen", "AUTO-REOPEN requests: the gate takes them")):
+        if os.path.isdir(os.path.join(d, sub)) and os.listdir(os.path.join(d, sub)):
+            held.append("%s/ (%s)" % (sub, what))
+    text = ("%s/ holds no proposal to adopt%s." % (DIR, (": only " + "; ".join(held)) if held else
+                                                   " (it is empty or missing)"))
+    try:
+        prod = state.load_product(root)
+        ok, _problems, entries = state.verify_ledger(root, prod["product"])
+    except Exception:  # noqa: BLE001 (the note is optional)
+        ok, entries = False, []
+    last = next((e for e in reversed(entries) if e["action"].split(" ", 1)[0] == "ADOPT"), None) if ok else None
+    if last:
+        files = [f.get("target") for f in state.decode_payload(last).get("files") or []]
+        text += " The last ADOPT was ledger seq %s (%s), which adopted %s." % (
+            last["seq"], last.get("ts") or "?", ", ".join(files) or "nothing")
+    return text
+
+
 def plan(root):
     """Validate every proposal. Returns [(rel, target_abs, new_bytes, info)] or raises ProposalError."""
     hlib = _hlib()
     d = proposals_dir(root)
     rels = pending(root)
     if not rels:
-        raise ProposalError("there is nothing to adopt: %s/ is empty or missing" % DIR)
+        raise NothingToAdopt(nothing_text(root))
     if len(rels) > MAX_FILES:
         raise ProposalError("%d files proposed; at most %d per ADOPT" % (len(rels), MAX_FILES))
     out = []
@@ -252,6 +284,8 @@ def lint(root, st=None):
             _plan_one(root, d, rel, hlib, lint=True)
         except ProposalError as e:
             out.append(str(e))
+    from . import inbox  # 0.9.15 (GF-6): inbox items are filed by the gate, not adopted, but checked as they are written
+    out += inbox.lint(root, st)
     return out
 
 
@@ -389,9 +423,10 @@ def _validate_overrides(doc):
 
 def _validate_tools(doc):
     """0.8.0 (task-tracker MF-59): the gitleaks test-fixture allowlist is checked before it is adopted."""
-    from .v1 import gitleaks_allow, st_refusal
+    from .v1 import gitleaks_allow, lhci_plan, st_refusal
     _entries, probs = gitleaks_allow.from_tools(doc)
     probs = probs + st_refusal.from_tools(doc)[1]  # 0.8.1 (task-tracker MF-60): Schemathesis refusal statuses
+    probs = probs + lhci_plan.from_tools(doc)[1]  # 0.9.15 (GF-3): the pages Lighthouse measures
     from .v1 import testimages  # 0.9.9 (MF-69, MF-45): tests.runner and tests.services build:
     from . import confined
     probs = probs + testimages.validate(doc, set(confined.config().get("services") or {}))

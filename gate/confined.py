@@ -849,6 +849,7 @@ class Run(object):
         self.uid = int(config().get("uid") or 65534)
         self._users_ok = set()
         self._paths = {}  # 0.8.0: image -> its own PATH (Run.image_path)
+        self._envs = {}  # 0.9.15: image -> its Config.Env (Run.image_env)
 
     def check_user(self, img, user):
         """0.7.3 (task-tracker MF-27): the run's uid must have a passwd entry in the image, or a tool that asks
@@ -865,11 +866,11 @@ class Run(object):
                               "the runner's uid (confinement.yaml) must exist in every pinned image" % (img, uid))
         self._users_ok.add((img, uid))
 
-    def image_path(self, img):
-        """0.8.0 (MF-57): the PATH the image declares (Config.Env), read from the engine once per image; None when the
-        image declares none. An image the engine does not have yet is pulled first, as `docker run` would."""
-        if img in self._paths:
-            return self._paths[img]
+    def image_env(self, img):
+        """0.9.15 (MF-83): the environment the image declares (Config.Env), read from the engine once per image. An
+        image the engine does not have yet is pulled first, as `docker run` would."""
+        if img in self._envs:
+            return self._envs[img]
         fmt = ["image", "inspect", "--format", "{{json .Config.Env}}", img]
         p = self._d(fmt, check=False)
         if p.returncode != 0:
@@ -879,9 +880,36 @@ class Run(object):
             env = json.loads(p.stdout.decode(errors="replace") or "null") or []
         except ValueError:
             raise Unavailable("the engine's image inspect of %s is not JSON" % img) from None
-        found = next((str(x)[len("PATH="):] for x in env if str(x).startswith("PATH=")), None)
-        self._paths[img] = found
-        return found
+        self._envs[img] = [str(x) for x in env]
+        return self._envs[img]
+
+    def image_path(self, img):
+        """0.8.0 (MF-57): the PATH the image declares (Config.Env); None when the image declares none."""
+        if img not in self._paths:
+            self._paths[img] = next((x[len("PATH="):] for x in self.image_env(img) if x.startswith("PATH=")), None)
+        return self._paths[img]
+
+    def image_volumes(self, img):
+        """0.9.15 (MF-83): the directories the image declares with VOLUME (Config.Volumes), sorted; [] for none."""
+        self.image_env(img)  # pulls the image when the engine does not have it
+        p = self._d(["image", "inspect", "--format", "{{json .Config.Volumes}}", img], check=False)
+        try:
+            vols = json.loads(p.stdout.decode(errors="replace") or "null") if p.returncode == 0 else None
+        except ValueError:
+            vols = None
+        return sorted(str(v) for v in vols) if isinstance(vols, dict) else []
+
+    def data_dir(self, img, fallback, env_name="PGDATA"):
+        """0.9.15 (task-tracker MF-83): (path, why) where a service image keeps its data: its own `env_name` (postgres's
+        PGDATA, which moved to /var/lib/postgresql/<major>/docker in PostgreSQL 18), else its one declared VOLUME, else
+        confinement.yaml's `data:` as the fallback."""
+        val = next((x.split("=", 1)[1] for x in self.image_env(img) if x.startswith(env_name + "=")), "")
+        if val.startswith("/") and "/../" not in val + "/":
+            return val, "the image's %s" % env_name
+        vols = [v for v in self.image_volumes(img) if v.startswith("/")]
+        if len(vols) == 1:
+            return vols[0], "the image's VOLUME"
+        return fallback, ("confinement.yaml's fallback: the image declares no %s and no single VOLUME" % env_name)
 
     def _version(self):
         try:

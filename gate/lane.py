@@ -65,6 +65,16 @@ def _owned_here(st, label, rel):
     return ids.get(label) in pathmap.phase_owners(rel, phases)
 
 
+def _lane_path(st, label, rel):
+    """A path that makes a commit a fix-lane commit: one phase `label` does not own. 0.9.15 (task-tracker MF-86): a
+    path no phase owns and every phase may write (pathmap.ALWAYS_ALLOW: docs/, .gitignore, README.md, CLAUDE.md) is
+    not code, so it never makes a commit a lane commit, and needs no Fix-Lane trailer."""
+    if _owned_here(st, label, rel):
+        return False
+    phases = pathmap.scope_phases(st.get("mode"), st.get("feature"))
+    return not (pathmap.any_glob(pathmap.ALWAYS_ALLOW, rel) and not pathmap.phase_owners(rel, phases))
+
+
 def entry_kind(label):
     return "security" if label == pathmap.SECURITY else "register"
 
@@ -77,14 +87,14 @@ def lane_commits(root, st, label):
     out = []
     for c in weakening.commits(root, verify.base_commit(st, label), "HEAD"):
         files = _changed(root, c)
-        if any(not _owned_here(st, label, f) for f in files):
+        if any(_lane_path(st, label, f) for f in files):
             out.append((c, files))
     return out
 
 
 def files(root, st, label):
     """Every path the phase's lane commits change (the reviewers' required paths)."""
-    return sorted({f for _c, fs in lane_commits(root, st, label) for f in fs if not _owned_here(st, label, f)})
+    return sorted({f for _c, fs in lane_commits(root, st, label) for f in fs if _lane_path(st, label, f)})
 
 
 def _numstat(root, c):
@@ -150,7 +160,7 @@ def judge(root, st, label, c, changed):
         pr.append("%d files and %d changed lines; the lane allows at most %d files and %d lines (a larger change is "
                   "REOPEN 7)" % (n, lines, MAX_FILES, MAX_LINES))
     tests = [f for f in changed if weakening.TEST_PATH.search(f)]
-    other = [f for f in changed if not weakening.TEST_PATH.search(f) and not _owned_here(st, label, f)]
+    other = [f for f in changed if not weakening.TEST_PATH.search(f) and _lane_path(st, label, f)]
     out["tests"] = tests
     if "package.json" in changed:
         before, after = _json_at(root, c + "^", "package.json"), _json_at(root, c, "package.json")

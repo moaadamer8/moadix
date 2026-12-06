@@ -147,7 +147,7 @@ Steps, in Terminal:
 3. `managed/install.sh`: password once. Expect `3b/6 Fetching the pinned gate-run tools`, ten `got …` lines and a `tools:` line.
 4. **No GitHub token now.** It is needed only once a product reaches phase 11 (see "GitHub token, at phase 11" below).
 5. Open Claude Code and run `/plugin marketplace update moadix`, `/reload-plugins`. Check `/plugin` shows `moadix` and `claude-security` enabled, and `/mcp` lists `plugin:moadix:playwright`. `plugin:moadix:github` shows as **failed** until you store the token at phase 11; that is expected.
-6. For phase 10a: the live verifier's browser loads the session from `.auth/storage-state.json` in the product (gitignored). Create it once by logging in to the local instance with Playwright's codegen: `npx playwright codegen --save-storage=.auth/storage-state.json http://127.0.0.1:<port>`.
+6. For phase 10a: the live verifier's browser loads the session from `.auth/storage-state.json` in the product (gitignored). Create it once by logging in to the local instance with Playwright's codegen: `npx playwright codegen --save-storage=.auth/storage-state.json http://127.0.0.1:<port>`. From 0.9.15 there is nothing to create when the verifier signs up its own throwaway account: the approved phase 6b document says so with the line `- **Live verifier account:** signs up`, and the gate writes an empty storage state at the verifier's launch (never over a file you made).
 7. Optional: `/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools` and then `/usr/bin/python3 tests/tools/run.py`. Run this from Terminal to include the loopback-server cases that the Claude Code sandbox skips.
 
 ### GitHub token, at phase 11 (not before)
@@ -273,6 +273,94 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.14 to 0.9.15
+
+0.9.15 builds nine small fixes from `docs/ROUND-0.9-PLAN.md` section 3 (report: `docs/release-0.9.15-report.md`):
+
+- **MF-83, the test database's data path.** The data volume now goes where the postgres image keeps its data: its `PGDATA`, else its one declared `VOLUME`. `confinement.yaml`'s `/var/lib/postgresql/data` is only the fallback. The run names the path it used, so a PostgreSQL 18 image (`/var/lib/postgresql/18/docker`) works.
+- **MF-84, run-tests keeps its files.** `/moadix:run-tests` keeps each target's JUnit file and the test database's log in `.sdlc/cache/testrun/<run>/`, for the last 5 runs. `kept` in `testrun.json` names them. The phase 8 tests gate's run log now holds the database's log too.
+- **GF-3, the Lighthouse pages.** Lighthouse measures the pages you declare in `.sdlc/config/product-tools.yaml` (ADOPT): `lighthouse:`, then `urls: ["/", "/pricing"]`. These are app-relative pages served without a session, at most 10; with none declared it measures `/`. A page that redirects, to a sign-in page say, now fails with a message that says so, instead of the sign-in page being scored. A sign-in step is **not** built: it needs puppeteer, which the pinned Lighthouse tools do not include.
+- **GF-5, the live verifier's session.** If the approved phase 6b document has the line `- **Live verifier account:** signs up`, the gate writes an empty `.auth/storage-state.json` when the live verifier launches, and its brief tells it to sign up a throwaway account. The gate never overwrites a file you made, and `.auth/` ignores itself in git. Otherwise nothing changes: you still create the file (step 6 of "Use it").
+- **GF-6, inbox proposals checked when written.** `contract.py proposals`, and the preflight before the critic's launch and request-review, check `.sdlc-proposals/inbox/*.yaml` as the gate will file them. An upper-case option key is refused, naming the lower-case form to use. STATUS lists any inbox proposal the gate refused, as REVIEW already did.
+- **GF-7, a command sent with other text.** A message with a command line and other text is refused out loud. The reply names the command line and the `D-n` lines it read, and asks you to send the command alone with a new code. The code stays spent. Before, a DECIDE after other text was spent silently. Outside a MOADIX product the gate stays silent, as before.
+- **MF-86, docs-only commits.** In phases 8 to 10c, a commit that touches only `docs/`, `.gitignore`, `README.md` or `CLAUDE.md` is no longer a fix-lane commit. It needs no `Fix-Lane` trailer and no failing test.
+- **GF-8, an ADOPT with nothing to adopt.** The reply now starts `ADOPT NOT recorded: there was nothing to adopt.` It names what `.sdlc-proposals/` holds that ADOPT never takes, and what the last ADOPT adopted. The code stays spent, as for GF-7.
+- **DEF-1, the operator texts.** Operator texts are the texts a product ships that you complete: its terms, privacy and other legal files, and every text file under `design/copy/` or `content/`. They are now checked for template placeholders such as `[Company name]` or `[...]`:
+  - in phase 6b, each one that still holds a placeholder must be listed in a `sdlc/06b-*.md` document, so you know what to fill;
+  - at 10a and at release, none may hold one (check-operator-texts-10a and -11);
+  - the live verifier's launch is refused while one does.
+
+`HOTFIX` while a feature is active (it pauses the feature) was built in 0.9.12.
+
+It adds:
+
+- `gate/v1/lhci_plan.py`;
+- `gate/optexts.py` and `gate/v1/check_operator_texts.py`, registered for phases 6b, 10a and 11 in `gate/config/registry.yaml`;
+- `tests/rel0915`.
+
+It changes:
+
+- `gate/confined.py`, `gate/v1/check_exec.py` and `gate/testrun.py`;
+- `gate/verify.py`, `gate/inbox.py`, `gate/adopt.py`, `gate/opcmd.py`, `gate/lane.py` and `gate/contract.py`;
+- `gate/config/registry.yaml` and `gate/config/profiles.yaml` (XS's collapsed 6b lists the new check);
+- `gate/config/confinement.yaml`, which gains `data_env: PGDATA`;
+- `agents/live-verifier.md`, `commands/run-tests.md` and `commands/coverage.md`;
+- the test engine double, `tests/lib/engine_double.py`, and `tests/gate2`, which counts the new validators.
+
+Nothing changes in the checker, the Keychain, the managed policy or the installer.
+
+**In a product already running** two things can now stop work that passed before:
+
+- **An inbox proposal with an upper-case key** now fails `contract.py proposals` and the preflight. Fix it, then launch the critic.
+- **A placeholder in an operator text.** A product at 6b, 10a or 11 whose operator texts hold one now fails that phase's check-operator-texts. At 10a the live verifier's launch is refused too. Fill the texts and commit them; in 6b, list them.
+
+**Installing 0.9.10 to 0.9.15 together.** `release-0.9.15` is built on `release-0.9.14`, so merging it brings all six releases. Read the 0.9.14, 0.9.13, 0.9.12, 0.9.11 and 0.9.10 sections below for what they change. Then run the steps here once.
+
+The first install of 0.9.13 or later has no verified-versions list yet. So step 4 runs the full corpus itself, and you may skip step 2 this once.
+
+Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.15 && git log --oneline -9`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.15"`.
+
+**2. Run every suite** (optional this once, see above). Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.15
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close **every** Claude Code session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh`. If this Claude Code version is not yet verified, step 1b runs the corpus first; see the 0.9.13 section. The last line is `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.15**.
+
+**6. Tag.** Tag each release on its own commit, oldest first (skip any tag already pushed):
+
+```
+cd ~/moadix && git tag -a v0.9.10 -m "MOADIX 0.9.10" release-0.9.10 && git push origin v0.9.10
+git tag -a v0.9.11 -m "MOADIX 0.9.11" release-0.9.11 && git push origin v0.9.11
+git tag -a v0.9.12 -m "MOADIX 0.9.12" release-0.9.12 && git push origin v0.9.12
+git tag -a v0.9.13 -m "MOADIX 0.9.13" release-0.9.13 && git push origin v0.9.13
+git tag -a v0.9.14 -m "MOADIX 0.9.14" release-0.9.14 && git push origin v0.9.14
+git tag -a v0.9.15 -m "MOADIX 0.9.15" && git push origin v0.9.15
+```
+
+**7. The doctor.** `cd ~/moadix && managed/doctor.sh`. Expected: five lines starting `OK`, then `doctor: 5 checks, 5 OK, 0 FAIL`.
+
+**8. The confined runs on the real engine (once).** With Docker Desktop running: `cd ~/moadix && /usr/bin/python3 tests/confined-engine/run.py`. Its last line ends `0 failed`. Then, in a product with `tests.services: [postgres]`, call `/moadix:run-tests` in Claude Code. `.sdlc/cache/testrun.json` names `service postgres keeps its data at /var/lib/postgresql/data (the image's PGDATA)`, and `kept` lists the JUnit file and `service-postgres.log`.
+
+**9. Once a product reaches the phase.**
+- **10a with a sign-up verifier:** the first launch of `moadix:live-verifier` leaves `.auth/storage-state.json` holding `{"cookies": [], "origins": []}`, and the verifier signs up through the app.
+- **10a with `lighthouse.urls`:** `REVIEW 10a` names each page measured.
+- **Phase 9 at size M:** the real audit at the end of the 0.9.14 section.
+
 ## Updating from 0.9.13 to 0.9.14
 
 0.9.14 is the last of row 10's four releases in `docs/ROUND-0.9-PLAN.md`: Amendment 4 section 12's SV18, the deep security audit (report: `docs/release-0.9.14-report.md`).
@@ -303,46 +391,9 @@ Nothing changes in the checker, the Keychain, the managed policy or the installe
 
 **In a product already past phase 9** nothing changes. A product of size M or L that **reaches** phase 9 after this update needs the three roles' evidence, and its phase-9 `COVERAGE.md` must list SV18. An onboarded product still in phase B needs BL16.
 
-**Installing 0.9.10 to 0.9.14 together.** `release-0.9.14` is built on `release-0.9.13`, so merging it brings all five releases. Read the 0.9.13, 0.9.12, 0.9.11 and 0.9.10 sections below for what they change. Then run the steps here once.
+**Installing.** `release-0.9.15` is built on this release: follow the steps of the 0.9.14 to 0.9.15 section above, once.
 
-The first install of 0.9.13 or later has no verified-versions list yet. So step 4 runs the full corpus itself, and you may skip step 2 this once.
-
-Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
-
-**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.14 && git log --oneline -7`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.14"`.
-
-**2. Run every suite** (optional this once, see above). Start Docker Desktop and stop any other container first.
-
-```
-cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
-```
-
-**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
-
-```
-cd ~/moadix && git checkout master && git merge --ff-only release-0.9.14
-git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
-git push origin master
-```
-
-**4. Reinstall.** Close **every** Claude Code session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh`. If this Claude Code version is not yet verified, step 1b runs the corpus first; see the 0.9.13 section. The last line is `MOADIX is updated.`
-
-**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.14**.
-
-**6. Tag.** Tag each release on its own commit, oldest first (skip any tag already pushed):
-
-```
-cd ~/moadix && git tag -a v0.9.10 -m "MOADIX 0.9.10" release-0.9.10 && git push origin v0.9.10
-git tag -a v0.9.11 -m "MOADIX 0.9.11" release-0.9.11 && git push origin v0.9.11
-git tag -a v0.9.12 -m "MOADIX 0.9.12" release-0.9.12 && git push origin v0.9.12
-git tag -a v0.9.13 -m "MOADIX 0.9.13" release-0.9.13 && git push origin v0.9.13
-git tag -a v0.9.14 -m "MOADIX 0.9.14" && git push origin v0.9.14
-```
-
-**7. The doctor.** `cd ~/moadix && managed/doctor.sh`. Expected: five lines starting `OK`, then `doctor: 5 checks, 5 OK, 0 FAIL`.
-
-**8. A real audit (once, when a product of size M reaches phase 9).** In Claude Code, have the agent launch `moadix:sa-hunter`, then `moadix:sa-coverage-critic`, then `moadix:sa-verifier`, and then `moadix:sf-triager` if a record is `needs_validation`. `REVIEW 9` shows each role as OK, or names what blocks.
+**A real audit (once, when a product of size M reaches phase 9).** In Claude Code, have the agent launch `moadix:sa-hunter`, then `moadix:sa-coverage-critic`, then `moadix:sa-verifier`, and then `moadix:sf-triager` if a record is `needs_validation`. `REVIEW 9` shows each role as OK, or names what blocks.
 
 ## Updating from 0.9.12 to 0.9.13
 

@@ -204,7 +204,7 @@ sizes:
         checks_not_run: [check-feature-6, check-contract-6, check-verifiers-6, check-ux-files-6, check-exec-axe-6]
       - phase: "6b"
         reason: "XS: no change in this area (verified by diff)"
-        checks_not_run: [check-env, check-feature-6b, check-contract-6b, check-verifiers-6b, check-merged-6b]
+        checks_not_run: [check-env, check-feature-6b, check-contract-6b, check-verifiers-6b, check-merged-6b, check-operator-texts-6b]
       - phase: "10c"
         reason: "XS: no change in this area (verified by diff)"
         checks_not_run: [check-load, check-feature-10c, check-contract-10c, check-verifiers-10c, check-lane-10c]

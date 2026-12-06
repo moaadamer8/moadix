@@ -287,14 +287,16 @@ def group_port():
     lane = {c["id"] for c in comps if c["module"] == "check_lane"}
     # 0.9.11 adds the hotfix lane's validators (scope hotfix: phase HF's six, check-hotfix in 11 and 12)
     hot = {c["id"] for c in comps if c.get("scope") == "hotfix"}
-    v1c = [c for c in comps if c["module"] != "check_verifiers" and c["id"] not in inc5 | inc6 | inc7 | lane | hot]
+    # 0.9.15 adds the operator texts' check in phases 6b, 10a and 11 (task-tracker DEF-1)
+    optx = {c["id"] for c in comps if c["module"] == "check_operator_texts"}
+    v1c = [c for c in comps if c["module"] != "check_verifiers" and c["id"] not in inc5 | inc6 | inc7 | lane | hot | optx]
     inc4 = [c for c in comps if c["module"] == "check_verifiers" and c["id"] not in inc5 | inc6 | inc7 | hot]
     inc7 -= hot
     n5 = len([c for c in comps if c["id"] in inc5])
     record(G, "registry carries v1's %d phase validators (plus increment 4's %d verifier checks, increment 5's %d and "
               "increment 6's %d, increment 7's %d)" % (len(v1c), len(inc4), n5, len(inc6), len(inc7)),
            len(v1c) == 21 and len(inc4) == 3 and n5 == 12 and len(inc6) == 20 and len(inc7) == 66 and len(lane) == 5
-           and len(hot) == 8,
+           and len(hot) == 8 and len(optx) == 3,
            ", ".join(sorted({c["id"] for c in comps})))
     p = E.repo("portempty", docs=())
     E.init(p, "portemptyfx")
