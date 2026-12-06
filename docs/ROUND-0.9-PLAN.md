@@ -295,6 +295,12 @@ Findings about the gate itself (GF-n), raised by the operator during round 0.9, 
     - **(a) Firefox for the live verifier:** pin Firefox in the Playwright browser set and let the live verifier drive it too, for example a second pinned MCP server started with `--browser firefox`, with its own storage state and evidence folder. Safari stays manual: Playwright's WebKit is not Safari.
     - **(b) Warn in phase 2:** a preflight on the phase 2 documents flags each criterion that names a browser the live verifier can't drive, so it is planned as a manual 10a item, not found in 10a.
   - **Test:** when built.
+- **GF-10: operator-free stack control and CLEAN** (operator, 2026-12-06, at 0.9.16). **High priority. Design for review, not built:** `docs/DESIGN-stack-control.md`.
+  - **Finding:** in 10a every restart of the live stack waits for the operator, because SI-3 forbids the agent the runbook's commands, which decrypt the live passwords. Files the agent created in a phase that is no longer current can only be removed by the operator (MF-75).
+  - **Wanted:**
+    - a gate-run `/moadix:stack start|stop|restart|status` that runs the 6b runbook's commands (adopted as `stack:` in product.yaml, checked against the approved runbook) with the secret read from the operator's Keychain into the child's environment only, so the agent restarts the stack without seeing a credential (SI-3 stays true);
+    - a gate `/moadix:clean` that removes only untracked files the gate recorded the agent creating, unchanged since, outside the protected classes.
+  - **Open:** the four questions at the end of the design.
 
 The rest of Amendment 5 follows its own build order (section 10). Fix-first and AUTO-REOPEN (part 2) are row 18 above. The revised section 6 (ruling R11, 2026-12-05) is not in this round: the position brief, the spike, sequential builders, suspect links and the measurement on onlineMarket clones. Its precondition: task-tracker passes phases 10a to 12 on 0.9 first. Parallel builders are no longer in the build order (Amendment 5, 6.10).
 
