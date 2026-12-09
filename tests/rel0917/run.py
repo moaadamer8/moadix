@@ -25,6 +25,9 @@ docs/DESIGN-stack-control.md with the operator's four answers. Written before th
            the same message (Claude Code may run the prompt hook twice) is a no-op, never "NOT recorded"
   testsonly MF-93: check-live-verification's TESTS-ONLY verdict ("verified by automated tests, not observed live"),
            counted when it cites existing tests and a DECIDE answer of phase 10a that accepts it
+  optship  MF-94: check-operator-texts and the live verifier's launch count only the texts the image ships
+           (.dockerignore, the build context) or Compose mounts; a regex character class is not a placeholder
+  lanedoc  MF-95: a fix-lane commit whose fix is in docs/ or .gitignore, with its test, is not "changes only tests"
   docs     the command files, the manifest, the managed hook, INSTALL, the report, the README, the plan, the version
 
 Fixtures only: throwaway repos under $TMPDIR, the docker shim, a fake dotenvx and a fake `security`.
@@ -804,6 +807,123 @@ def test_testsonly():
            us2_lines(out))
 
 
+# ------------------------------------------------------------------ optship (MF-94)
+DRAFT = "# Terms\n\nRun by [operator contact]. Effective [date]. Usernames use [A-Za-z0-9._-] only.\n"
+DOCKERFILE = "FROM node:22-alpine\nWORKDIR /app\nCOPY . .\nCMD [\"node\", \"dist/server.js\"]\n"
+TT_IGNORE = "env\n**/.env*\n.git\n" + SD + "\nnode_modules\ntests\nsdlc\ndocs\ndesign\n"
+TT_COMPOSE = ("services:\n  app:\n    build: .\n    environment:\n      TERMS_FILE: /app/content/terms.md\n"
+              "    volumes:\n      - ./content/terms.md:/app/content/terms.md:ro\n      - appdata:/data\n"
+              "volumes:\n  appdata: {}\n")
+
+
+def ot_rows(p, label="10a"):
+    st, _pr = state.current_state(p)
+    from gate import optexts
+    return optexts.check(p, st, label), optexts.launch_refusal(p)
+
+
+def ot_cli(p, label="10a"):
+    r = fixtures.sh([fixtures.PY, "-I", os.path.join(E.home, "gate", "v1", "check_operator_texts.py"), "--phase",
+                     label], cwd=p, env=E.env(MOADIX_PRODUCT_ROOT=p))
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_optship():
+    G = "optship"
+    from gate import optexts
+    got = [ph for _n, ph in optexts.placeholders(DRAFT)]
+    record(G, "a regex character class is not a placeholder; [operator contact] and [date] are",
+           got == ["[operator contact]", "[date]"], got)
+    got = [ph for _n, ph in optexts.placeholders("Pick [a-z] or [Company name] or [ADDRESS]")]
+    record(G, "...[a-z] is a class too, [Company name] and [ADDRESS] are still placeholders",
+           got == ["[Company name]", "[ADDRESS]"], got)
+    # task-tracker's layout (DEF-2, DEF-14): the drafts are committed in design/copy/, the image leaves design/ out,
+    # and the app reads the operator's filled copies from content/, which git ignores and Compose mounts
+    files = {"design/copy/terms.md": DRAFT, "design/copy/privacy-notice.md": DRAFT.replace("Terms", "Privacy"),
+             "Dockerfile": DOCKERFILE, ".dockerignore": TT_IGNORE, "compose.yaml": TT_COMPOSE,
+             ".gitignore": "content/\n", "src/server.ts": "export {};\n"}
+    p = product("ship", "10a", files=files)
+    E.write(p, "content/terms.md", "# Terms\n\nRun by Example Ltd.\n")
+    rows, why = ot_rows(p)
+    record(G, "drafts the image leaves out (.dockerignore) and Compose does not mount pass check-operator-texts-10a",
+           rows and all(v == "OK" for v, _t in rows), rows)
+    record(G, "...and the OK line names the texts not counted, and why",
+           any("design/copy/terms.md" in t and ".dockerignore" in t for _v, t in rows), rows)
+    record(G, "the live verifier's launch is not refused on them (no move, no REOPEN 6)", why is None, why)
+    rc, out = ot_cli(p, "11")
+    record(G, "check-operator-texts-11 passes too", rc == 0, out[-600:])
+    rows6, _w = ot_rows(p, "6b")
+    record(G, "6b does not ask to list a text the product does not ship", all(v == "OK" for v, _t in rows6), rows6)
+    cases = [
+        ("the image ships design/ (no .dockerignore line for it)", {".dockerignore": TT_IGNORE.replace("design\n", "")},
+         "design/copy/terms.md:3"),
+        ("a .dockerignore exception brings one draft back", {".dockerignore": TT_IGNORE + "!design/copy/terms.md\n"},
+         "design/copy/terms.md:3"),
+        ("Compose bind-mounts the drafts (short form)", {"compose.yaml": TT_COMPOSE.replace(
+            "./content/terms.md:/app/content/terms.md:ro", "./design/copy:/app/content:ro")}, "design/copy/terms.md:3"),
+        ("Compose bind-mounts one draft (long form)", {"compose.yaml": TT_COMPOSE.replace(
+            "      - ./content/terms.md:/app/content/terms.md:ro\n",
+            "      - type: bind\n        source: ./design/copy/privacy-notice.md\n        target: /app/p.md\n")},
+         "design/copy/privacy-notice.md:3"),
+        ("Compose mounts the whole tree", {"compose.yaml": TT_COMPOSE.replace(
+            "./content/terms.md:/app/content/terms.md:ro", ".:/app")}, "design/copy/terms.md:3"),
+    ]
+    for n, (what, change, want) in enumerate(cases):
+        q = product("ship%d" % n, "10a", files=dict(files, **change))
+        rows, why = ot_rows(q)
+        record(G, "counted when %s: FAIL naming it, and the launch is refused" % what,
+               any(v == "FAIL" and want in t for v, t in rows) and bool(why) and want.split(":")[0] in why,
+               (rows, why))
+    q = product("shipctx", "10a", files=dict(files, **{
+        ".dockerignore": "", "Dockerfile": "", "app/Dockerfile": DOCKERFILE, "app/.dockerignore": "",
+        "compose.yaml": TT_COMPOSE.replace("build: .", "build:\n      context: ./app")}))
+    rows, why = ot_rows(q)
+    record(G, "a build context of ./app does not ship design/copy/ at the root",
+           all(v == "OK" for v, _t in rows) and why is None, (rows, why))
+    q = product("shipnone", "10a", files={"design/copy/terms.md": DRAFT})
+    rows, why = ot_rows(q)
+    record(G, "control: with no Dockerfile and no Compose file, every committed text counts, as before",
+           any(v == "FAIL" and "design/copy/terms.md:3" in t for v, t in rows) and bool(why), (rows, why))
+    q = product("shipbad", "10a", files=dict(files, **{"compose.yaml": "services: [\n"}))
+    rows, why = ot_rows(q)
+    record(G, "control: a Compose file the gate cannot read counts every text (fails closed)",
+           any(v == "FAIL" for v, _t in rows) and bool(why), (rows, why))
+
+
+# ------------------------------------------------------------------ lanedoc (MF-95)
+def test_lanedoc():
+    G = "lanedoc"
+    from gate import lane
+    p = product("ld", "10a", files={"src/app.ts": "export const a = 1;\n", "tests/unit/a.test.ts": "x\n",
+                                    "sdlc/10a-live-verification.md": "# LV\n\n| DEF-5 | x |\n| DEF-15 | y |\n"})
+    E.write(p, ".gitignore", "docker-compose.override.yml\n")
+    E.write(p, "docs/operator-texts.md", "# steps\n")
+    E.write(p, "tests/unit/operator-texts.test.ts", "test('override is ignored', () => {});\n")
+    E.commit(p, "DEF-5: keep the override out of git\n\nFix-Lane: DEF-5")
+    st, _pr = state.current_state(p)
+    got = lane.lane_commits(p, st, "10a")
+    j = lane.judge(p, st, "10a", got[-1][0], got[-1][1]) if got else {"problems": ["no lane commit"]}
+    record(G, "a fix in .gitignore and docs/ with its test is not 'changes only tests' (DEF-5's cc9ffca)",
+           not any("only tests" in x for x in j["problems"]), j)
+    record(G, "...it is a test-proven fix, with no problem", j.get("kind") == "test" and not j["problems"], j)
+    E.write(p, "tests/unit/a.test.ts", "y\n")
+    E.commit(p, "DEF-15: the test expects the fixed heading\n\nFix-Lane: DEF-15")
+    st, _pr = state.current_state(p)
+    got = lane.lane_commits(p, st, "10a")
+    j = lane.judge(p, st, "10a", got[-1][0], got[-1][1])
+    record(G, "control: a commit that changes only a test still fails as 'changes only tests'",
+           any("only tests" in x for x in j["problems"]), j)
+    E.write(p, "docs/operator-texts.md", "# steps, again\n")
+    E.write(p, ".gitignore", "docker-compose.override.yml\nnode_modules/\n")
+    E.commit(p, "docs only")
+    st, _pr = state.current_state(p)
+    record(G, "control: docs and .gitignore alone are still no lane commit (MF-86)",
+           len(lane.lane_commits(p, st, "10a")) == 2, lane.lane_commits(p, st, "10a"))
+    record(G, "the lane's own paths are unchanged: docs/ and .gitignore are not the reviewers' paths",
+           ".gitignore" not in lane.files(p, st, "10a") and "docs/operator-texts.md" not in lane.files(p, st, "10a"),
+           lane.files(p, st, "10a"))
+
+
 # ------------------------------------------------------------------ docs
 def test_docs():
     G = "docs"
@@ -836,7 +956,7 @@ def test_docs():
 def main():
     try:
         for t in (test_adopt, test_run, test_withheld, test_refuse, test_record, test_doors, test_doctor, test_wlog,
-                  test_clean, test_once, test_testsonly, test_docs):
+                  test_clean, test_once, test_testsonly, test_optship, test_lanedoc, test_docs):
             try:
                 t()
             except Exception as e:  # noqa: BLE001 (a crash is a failure, and the rest still runs)
