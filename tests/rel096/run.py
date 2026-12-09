@@ -147,6 +147,26 @@ def test_run():
     rc, out = run([], root, plan2)
     record(G, "when the first part fails, the suite fails", rc == 1 and "FAIL  two" in out, out)
 
+    # 0.9.17 (the operator's run-all on 2026-12-09): the Mac went to idle sleep for 901 s while rel099 waited on the
+    # gate's test run, and the wait's budget ran out on wake. run-all keeps the Mac awake while it runs
+    rec = os.path.join(tempfile.mkdtemp(dir=BASE), "caffeinate.args")
+    stub = os.path.join(os.path.dirname(rec), "caffeinate")
+    with open(stub, "w") as f:
+        f.write("#!/bin/sh\nprintf '%%s\\n' \"$@\" > %s\n" % rec)
+    os.chmod(stub, 0o755)
+    root = fake_root({"a": (3, 0)})
+    rc, out = run([], root, plan_of("a|fixture|tests/a/run.py"), {"MOADIX_RUN_ALL_CAFFEINATE": stub})
+    args = open(rec).read().split() if os.path.exists(rec) else []
+    pid = last(out).rsplit("log ", 1)[-1].strip().rsplit("-", 1)[-1]
+    record(G, "the run holds an idle-sleep assertion (caffeinate -i) for as long as run-all runs (-w its pid)",
+           rc == 0 and "-i" in args and "-w" in args and args[args.index("-w") + 1:][:1] == [pid], (args, pid, out))
+    record(G, "it says so, and that closing the lid still sleeps the Mac",
+           "caffeinate -i" in out and "lid" in out, out)
+    rc, out = run([], root, plan_of("a|fixture|tests/a/run.py"),
+                  {"MOADIX_RUN_ALL_CAFFEINATE": os.path.join(BASE, "no-such-caffeinate")})
+    record(G, "without caffeinate the run still runs, and says the Mac may sleep",
+           rc == 0 and "1 passed" in last(out) and "may sleep" in out, out)
+
 
 # ------------------------------------------------------------------ preconditions
 def stub_docker(info_rc, containers):
