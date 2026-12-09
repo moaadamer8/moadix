@@ -159,6 +159,15 @@ T0=$(date +%s)
 total=$(printf '%s' "$PLAN" | grep -c .)
 ran=0 ok=0 bad=0 checks=0 failed_names=""
 say "run-all: $total suites ($MODE), MOADIX $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/.claude-plugin/plugin.json" 2>/dev/null | head -1) at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null), log $LOG"
+# 0.9.17: an idle sleep mid-run suspends the suites while the wall clock runs on, so a suite's waits run out on wake
+# (rel099 on 2026-12-09: 901 s asleep). caffeinate -i holds an idle-sleep assertion until this script's pid exits
+CAF="${MOADIX_RUN_ALL_CAFFEINATE:-/usr/bin/caffeinate}"
+if [ -x "$CAF" ]; then
+  "$CAF" -i -w $$ </dev/null >/dev/null 2>&1 &
+  say "run-all: keeping the Mac awake while the suites run (caffeinate -i); closing the lid still sleeps it"
+else
+  say "run-all: $CAF is not there, so the Mac may sleep during the run and a suite's waits can run out"
+fi
 while IFS='|' read -r name kind cmd; do
   [ -z "$name" ] && continue
   if [ "$bad" -gt 0 ] && [ "$KEEP" = 0 ]; then break; fi

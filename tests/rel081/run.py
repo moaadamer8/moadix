@@ -522,8 +522,8 @@ def worker_result(p, label, timeout=120):
     if os.path.exists(cf):
         os.unlink(cf)
     E.stop(p)
-    deadline = time.time() + timeout
-    while time.time() < deadline:
+    deadline = time.monotonic() + timeout  # 0.9.17: awake time, as rel099's wait_result (an idle sleep stops it)
+    while time.monotonic() < deadline:
         if os.path.exists(cf) and validation.running(p, label) is None:
             return json.load(open(cf))
         time.sleep(0.5)

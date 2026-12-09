@@ -156,6 +156,10 @@ def test_run():
     os.chmod(stub, 0o755)
     root = fake_root({"a": (3, 0)})
     rc, out = run([], root, plan_of("a|fixture|tests/a/run.py"), {"MOADIX_RUN_ALL_CAFFEINATE": stub})
+    t = time.monotonic() + 10  # the stub runs in the background, and this run takes no time
+    while not os.path.exists(rec) and time.monotonic() < t:
+        time.sleep(0.1)
+    time.sleep(0.2)
     args = open(rec).read().split() if os.path.exists(rec) else []
     pid = last(out).rsplit("log ", 1)[-1].strip().rsplit("-", 1)[-1]
     record(G, "the run holds an idle-sleep assertion (caffeinate -i) for as long as run-all runs (-w its pid)",

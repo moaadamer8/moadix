@@ -285,10 +285,12 @@ def approve_until(p, pid, target):
 
 
 def wait_result(p, budget=240):
+    # 0.9.17: the budget is awake time (time.monotonic stops while the Mac sleeps; on 2026-12-09 a 901 s idle sleep
+    # spent a wall-clock budget before the worker could run)
     f = os.path.join(p, SD, "cache", "testrun.json")
-    t = time.time() + budget
+    t = time.monotonic() + budget
     doc = {}
-    while time.time() < t:
+    while time.monotonic() < t:
         try:
             doc = json.load(open(f))
         except (OSError, ValueError):
