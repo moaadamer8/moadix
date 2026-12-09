@@ -329,6 +329,13 @@ Findings about the gate itself (GF-n), raised by the operator during round 0.9, 
 - **MF-93: no verdict for a story verified by automated tests on the operator's decision** (task-tracker, 10a, 2026-12-06). **Built in 0.9.17** (`docs/release-0.9.17-report.md`).
   - **Built:** check-live-verification's story verdict TESTS-ONLY ("verified by automated tests, not observed live"), counted when it names existing tests and a DECIDE answer of phase 10a that is not strict; noted as a live observation owed, and listed so on the release scorecard. Not built: STATUS's line and the gap critic closing a finding on the same D-n.
   - **Test:** `tests/rel0917` testsonly.
+- **MF-94: the live verifier's launch is refused on draft texts the product does not ship** (task-tracker, 10a, 2026-12-06; DEF-14 there). **Built in 0.9.17** (`docs/release-0.9.17-report.md`).
+  - **Finding:** gate/optexts.py counted every committed file under design/copy/ as shipped; task-tracker's image leaves design/ out and the app reads content/, which git ignores, so the drafts could only be cleared by REOPEN 6.
+  - **Built:** a committed operator text counts only when the image's build context holds it (less .dockerignore, by Docker's rules) or a Compose bind mount includes it; with no Dockerfile and no Compose file, or one the gate cannot read, every text counts. A regular expression's character class is not a placeholder.
+  - **Test:** `tests/rel0917` optship.
+- **MF-95: MF-86's exemption turns a fix in .gitignore and docs into a "test-only" lane commit** (task-tracker, 10a, 2026-12-06). **Built in 0.9.17** (`docs/release-0.9.17-report.md`).
+  - **Built:** the exemption applies to the ownership rule only; in a lane commit an exempt file (docs/, .gitignore, README.md, CLAUDE.md) with its test is the fix, and its test must still fail at the parent. A test-only commit still fails.
+  - **Test:** `tests/rel0917` lanedoc.
 
 The rest of Amendment 5 follows its own build order (section 10). Fix-first and AUTO-REOPEN (part 2) are row 18 above. The revised section 6 (ruling R11, 2026-12-05) is not in this round: the position brief, the spike, sequential builders, suspect links and the measurement on onlineMarket clones. Its precondition: task-tracker passes phases 10a to 12 on 0.9 first. Parallel builders are no longer in the build order (Amendment 5, 6.10).
 
@@ -360,6 +367,6 @@ Given at 0.9.5, after the status of rows 6 to 9 was checked against the code.
 12. **Added to 0.9.15 (2026-12-06, from task-tracker):** MF-86 (docs-only commits are not lane commits), GF-8 (an empty ADOPT says there was nothing to adopt; the code stays spent, as GF-7) and DEF-1 generalised (operator texts checked for placeholders in 6b, at the live verifier's launch, at 10a and at 11).
 13. **0.9.15's two decisions accepted (2026-12-06):** (a) GF-3 stays the page list only: no sign-in step, and puppeteer is not added to the pinned lhci tool set for now. (b) The operator-text placeholder check reads text files only, not `.ts` or `.tsx` source; a legal text written in a component is not caught. 0.9.10 to 0.9.15 are installed together after task-tracker finishes 10a.
 14. **0.9.16 (2026-12-06, task-tracker waiting in 10a):** MF-87 to MF-90, GF-11 (the preflight honours DECIDE rulings, only for that check and phase) and GF-12 (STAMP, the operator's stamp on evidence the operator made), on their own branch from release-0.9.15; 0.9.10 to 0.9.16 installed together as soon as it is ready. GF-10 (stack control and CLEAN) is designed for review, not built.
-15. **0.9.17 (2026-12-06):** GF-10 (operator-free stack control and CLEAN, with the operator's four answers), built test-first on its own branch from master after 0.9.16 was installed, pushed and tagged; with task-tracker's MF-92 (one operator message judged once) and MF-93 (TESTS-ONLY). Not pushed or installed.
+15. **0.9.17 (2026-12-06):** GF-10 (operator-free stack control and CLEAN, with the operator's four answers), built test-first on its own branch from master after 0.9.16 was installed, pushed and tagged; with task-tracker's MF-92 (one operator message judged once), MF-93 (TESTS-ONLY), MF-94 (operator texts the product ships) and MF-95 (the lane's exempt fixes). Not pushed or installed.
 
 Still open: Amendment 4 proposal 10; rows 14 to 17.

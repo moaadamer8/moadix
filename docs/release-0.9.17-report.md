@@ -1,9 +1,11 @@
-# MOADIX 0.9.17: operator-free stack control and CLEAN (GF-10), one operator message judged once (MF-92), TESTS-ONLY (MF-93)
+# MOADIX 0.9.17: operator-free stack control and CLEAN (GF-10), one operator message judged once (MF-92), TESTS-ONLY (MF-93), shipped operator texts (MF-94), the lane's exempt fixes (MF-95)
 
-0.9.17 also carries two findings from task-tracker's 10a (`docs/moadix-findings.md` there), added after GF-10 was built, each test-first (943a155: 11 of 142 checks failed before the fix):
+0.9.17 also carries four findings from task-tracker's 10a (`docs/moadix-findings.md` there), added after GF-10 was built, each test-first (943a155: MF-92 and MF-93, 11 of 142 checks failed before the fix; 4e20a13: MF-94 and MF-95, 10 of 162):
 
 - **MF-92, a recorded command told "NOT recorded".** Claude Code can run the prompt hook twice for one prompt. The first check recorded the DECIDE (once, a STAMP), and the second refused the same message, as already answered or as having nothing left to adopt or stamp. The operator was shown the refusal and resent, spending codes. The finding's typed second sighting rules out the paste wrapper; a paste fix was planned and dropped.
 - **MF-93, no verdict for evidence an operator decision accepts.** A story verified by automated tests, on the operator's DECIDE, could only be a false PASS or a BLOCKED that needed a whole check ruled broken.
+- **MF-94, the live verifier's launch refused on drafts the product does not ship.** gate/optexts.py (0.9.15) counted every committed file under design/copy/ as shipped. task-tracker keeps its unfilled drafts there, its image leaves design/ out (.dockerignore), and the app reads the operator's filled copies from content/, which git ignores. Moving the drafts needed REOPEN 6 (DEF-14). `[A-Za-z0-9._-]`, a character class in the terms, was also counted as a placeholder.
+- **MF-95, a fix in .gitignore and docs/ judged "changes only tests".** MF-86 (0.9.15) took docs/ and .gitignore out of the lane's ownership rule. The test-only rule then counted what was left, the test alone, so DEF-5's fix (cc9ffca), which passed before 0.9.16, failed.
 
 Built on branch `release-0.9.17` from master (0.9.16 installed, pushed and tagged), test-first: `tests/rel0917` was written before the build and committed red (c9efb15: 92 of 105 checks failed on 0.9.16; the 13 that passed are controls). The design is `docs/DESIGN-stack-control.md`, with the operator's four answers of 2026-12-06:
 
@@ -67,6 +69,16 @@ Built on branch `release-0.9.17` from master (0.9.16 installed, pushed and tagge
     - It applies to stories only. A mandatory checklist row is still observed live or waived.
     - The release scorecard's 10a table shows TESTS-ONLY and lists the live observations owed.
     - The name is the operator's (the finding suggested VERIFIED-BY-TEST).
+14. **MF-94: an operator text counts only when the product ships it.**
+    - A committed text counts when the image's build context holds it, or a Compose bind mount includes it. The build contexts are a root Dockerfile or Containerfile (the root) and each Compose `build:` context. Each context's .dockerignore is applied by Docker's rules: `**`, `!` exceptions, the last match wins, and a parent directory's match counts. The Compose files are the root's compose.yaml, docker-compose.yml and their override files, as committed; bind mounts are read in short and long form.
+    - A text the product does not ship blocks nothing: not check-operator-texts at 6b, 10a or 11, and not the live verifier's launch. The OK lines name each text not counted, and why. No file move and no REOPEN are needed.
+    - It fails closed. With no Dockerfile and no Compose file at the root, every committed text counts, as before. A Compose file the gate cannot read also makes every text count, and the check says so. A mount whose source is interpolated (`${...}`) counts as the whole tree.
+    - A regular expression's character class (`[A-Za-z0-9._-]`, `[a-z]`: ranges and single characters, at least one range) is not a placeholder.
+    - On task-tracker's committed tree, read only: design/copy/terms.md and privacy-notice.md (and the design mockups) are not counted, no placeholder is left, and the launch is not refused. The operator's ruling to move the drafts (DEF-14) is no longer needed for the gate.
+15. **MF-95: MF-86's exemption covers the ownership rule only.**
+    - docs/, .gitignore, README.md and CLAUDE.md still never make a commit a lane commit, and are still not the reviewers' lane paths.
+    - In a lane commit, a changed exempt file other than a test counts as the fix. The commit is then a test-proven fix, and its test must still fail at the parent. A file under .sdlc-proposals/ never counts as the fix.
+    - A commit that changes only a test still fails as "changes only tests" (DEF-15's 303f9aa).
 
 ## The changes
 
@@ -88,11 +100,13 @@ Built on branch `release-0.9.17` from master (0.9.16 installed, pushed and tagge
 | `gate/opcmd.py` | MF-92: `handle` judges one message once (the lock, `last-command.json`); the old body is `_handle` |
 | `gate/v1/check_live_verification.py` | MF-93: the TESTS-ONLY story verdict, read against the ledger's DECIDE answers |
 | `gate/v1/build_scorecard.py` | MF-93: the live observations owed, under the 10a table |
-| `gate/contract.py`, `commands/coverage.md` | the 0.9.17 paragraph of the guide (the stack, CLEAN, TESTS-ONLY, MF-92) |
+| `gate/optexts.py` | MF-94: `shipping`, `counted`: the texts the image ships or Compose mounts; character classes |
+| `gate/lane.py` | MF-95: an exempt file is the fix of a lane commit with its test (`_exempt`) |
+| `gate/contract.py`, `commands/coverage.md` | the 0.9.17 paragraph of the guide (the stack, CLEAN, TESTS-ONLY, MF-92, MF-94, MF-95) |
 
 ## Tests
 
-`tests/rel0917`, twelve groups, with a fake dotenvx (it records its argv, the names of its environment variables and the sha256 of the key, never the key) and a fake `security` (a fixture gate reads it through `MOADIX_TEST_SECURITY`):
+`tests/rel0917`, fourteen groups, with a fake dotenvx (it records its argv, the names of its environment variables and the sha256 of the key, never the key) and a fake `security` (a fixture gate reads it through `MOADIX_TEST_SECURITY`):
 
 - **adopt:**
   - ADOPT refuses a command the runbook lacks, `exec`, `config`, `down -v`, a shell, an untrusted program, a gate test project, another project, two secrets, a non-dotenvx secret, and a ready URL off this machine;
@@ -156,6 +170,15 @@ Built on branch `release-0.9.17` from master (0.9.16 installed, pushed and tagge
   - it fails, naming the gap, with no Decision line, an unanswered D-n, a strict answer, an answer of another phase, no Tests line, or a missing test file;
   - a mandatory row cannot be TESTS-ONLY;
   - control: BLOCKED with no waiver still fails.
+- **optship (MF-94):**
+  - a character class is not a placeholder; `[Company name]`, `[ADDRESS]`, `[operator contact]` and `[date]` are;
+  - task-tracker's layout (drafts in design/copy/, .dockerignore leaving design/ out, content/ mounted and ignored by git) passes check-operator-texts at 10a and 11, needs no 6b listing, and does not refuse the launch; the OK lines name the drafts and why;
+  - the drafts count, failing and refusing the launch, when .dockerignore keeps design/, when a `!` exception brings one back, and when Compose bind-mounts them (short form, long form, the whole tree);
+  - a build context of ./app does not ship design/copy/ at the root;
+  - controls: with no Dockerfile and no Compose file, and with a Compose file the gate cannot read, every text counts.
+- **lanedoc (MF-95):**
+  - DEF-5's shape (.gitignore, docs/ and a test) is a test-proven fix with no problem;
+  - controls: a test-only commit still fails; docs and .gitignore alone are still no lane commit, and not lane paths.
 - **docs:** the command files, the manifest, the PostToolUse hook, INSTALL, this report, the README, the plan, the version, run-all and the design's status.
 
 The full fixture run is in "Status" below.
@@ -168,9 +191,10 @@ The full fixture run is in "Status" below.
 - **The trusted directories** are PARK's (`gate/config/trusted-bin.yaml`). `/opt/homebrew/bin`, where dotenvx and node are installed here, is writable by the admin group, as it is for PARK's docker.
 - **The Keychain.** The gate reads the item with `/usr/bin/security`, the program that created it, so macOS should not ask. If it does show an access prompt the first time, allow `security` once.
 - **MF-92's window is 10 minutes.** A second check that comes later is judged afresh, and refused as already answered, as in 0.9.16. Claude Code's two checks of one prompt come within seconds.
+- **MF-94 reads the committed Dockerfile, .dockerignore and Compose files, not the running stack.** It does not read a Dockerfile-specific ignore file (`<Dockerfile>.dockerignore`), Compose `include:` or `extends:`, the `-f` files of `stack:`, or a COPY that takes less than the whole context (the context counts as shipped, which fails closed). It does not check the mounted copies themselves when git ignores them (task-tracker's content/); the app's own start check does (DEF-1, DEF-10, DEF-13).
 - **TESTS-ONLY is not yet shown in STATUS,** and the gap critic does not yet close a finding on the same D-n, as MF-93 also suggested. The scorecard lists the owed observations at release.
 - **Not run here (Terminal-only, docs/INSTALL.md step 7):** one real start, status and stop of task-tracker's stack with the key in the Keychain. The suites use fixtures only and never touch a real product, Keychain or engine.
 
 ## Status
 
-Built on branch `release-0.9.17` from master. Full fixture run (`tests/run-all.sh --fixtures`) on the final tree: 44 suites, 44 passed, 3067 checks (1971 s); rel0917 142 of 142. Not pushed, not installed.
+Built on branch `release-0.9.17` from master. Full fixture run (`tests/run-all.sh --fixtures`) on the final tree: 44 suites, 44 passed, 3087 checks (2283 s); rel0917 162 of 162. Not pushed, not installed.

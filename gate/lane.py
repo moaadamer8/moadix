@@ -43,6 +43,7 @@ SENSITIVE = re.compile(r"(?i)(?:auth|login|logout|session|passw|credential|oauth
 PACKAGE_KEYS = ("devDependencies", "overrides")
 MAX_FILES = 10
 MAX_LINES = 300
+PROPOSALS = ".sdlc-proposals/"  # an agent's proposal is never the fix (MF-95 counts docs/ and .gitignore)
 CACHE = "lane"
 GATE_STATE = re.compile(r"^\.sdlc/|^\.sdlc-proposals/")  # the gate's own state: never a lane path
 
@@ -71,8 +72,13 @@ def _lane_path(st, label, rel):
     not code, so it never makes a commit a lane commit, and needs no Fix-Lane trailer."""
     if _owned_here(st, label, rel):
         return False
+    return not _exempt(st, rel)
+
+
+def _exempt(st, rel):
+    """MF-86's exempt paths: ones no phase owns and every phase may write (docs/, .gitignore, README.md, CLAUDE.md)."""
     phases = pathmap.scope_phases(st.get("mode"), st.get("feature"))
-    return not (pathmap.any_glob(pathmap.ALWAYS_ALLOW, rel) and not pathmap.phase_owners(rel, phases))
+    return pathmap.any_glob(pathmap.ALWAYS_ALLOW, rel) and not pathmap.phase_owners(rel, phases)
 
 
 def entry_kind(label):
@@ -183,7 +189,11 @@ def judge(root, st, label, c, changed):
     cm = CHECK.search(msg)
     if other and all(SCANNER_FILES.search(f) for f in other) and cm:
         out["kind"], out["check"] = "check", cm.group(1)
-    elif not other:
+    elif not other and not [f for f in changed if not weakening.TEST_PATH.search(f) and _exempt(st, f) and
+                            not f.startswith(PROPOSALS)]:
+        # 0.9.17 (task-tracker MF-95): MF-86's exemption applies to the ownership rule only (docs/ and .gitignore never
+        # make a commit a lane commit). A lane commit whose fix is in an exempt file, with its test, is a fix: its
+        # test still has to fail at the parent.
         pr.append("it changes only tests: the lane carries the fix together with its test, never only the test")
     elif not tests:
         pr.append("it carries no test: the fix comes with a test that fails before it (or, for a dependency "

@@ -275,7 +275,7 @@ Steps:
 
 ## Updating from 0.9.16 to 0.9.17
 
-0.9.17 builds GF-10, operator-free stack control and CLEAN, and fixes two of task-tracker's 10a findings (MF-92, MF-93). GF-10 is as designed in `docs/DESIGN-stack-control.md` with your four answers (report: `docs/release-0.9.17-report.md`):
+0.9.17 builds GF-10, operator-free stack control and CLEAN, and fixes four of task-tracker's 10a findings (MF-92 to MF-95). GF-10 is as designed in `docs/DESIGN-stack-control.md` with your four answers (report: `docs/release-0.9.17-report.md`):
 
 - **`/moadix:stack start|stop|restart|status` (answer 1: no code).** The agent calls it; the gate runs the stack's start, stop or status command and writes the result to `.sdlc/cache/stack.json`. Restart is stop, then start.
   - **The commands** are `stack:` in `.sdlc/product.yaml`, which the agent proposes and you ADOPT. ADOPT takes each command only when:
@@ -303,6 +303,8 @@ Steps:
   - Each CLEAN that changed something is a journal line with the paths and digests.
 - **One operator message is judged once (task-tracker's MF-92, high priority).** Claude Code can check one prompt twice. Before, the first check recorded your DECIDE (once, a STAMP) and the second replied "NOT recorded ... already answered", so you resent and spent codes. Now the second check of the same message repeats the first reply ("recorded (ledger seq n)") and changes nothing. A message that was refused is still refused; the same answer under a new code is a new message.
 - **TESTS-ONLY in 10a (task-tracker's MF-93).** A story verified by automated tests and not observed live may have `- **Verdict:** TESTS-ONLY` with `- **Tests:** <test files>` and `- **Decision:** D-n`, where D-n is your DECIDE answer in phase 10a accepting it (any option but the strict one). check-live-verification counts it and notes the live observation as owed; the release scorecard lists them. Without the tests, or without your answer, it fails on that story. It replaces a BLOCKED that needed a whole check ruled broken.
+- **Operator texts the product ships (task-tracker's MF-94, DEF-14).** check-operator-texts and the live verifier's launch now count a committed text only when the image ships it (its build context, less `.dockerignore`) or Compose mounts it. task-tracker's drafts in `design/copy/` no longer block: you need not move them, and no REOPEN 6 is needed. Your ruling to move them can stand or be withdrawn. A product with no Dockerfile and no Compose file is checked as before. `[A-Za-z0-9._-]` and similar character classes are no longer placeholders.
+- **The lane's exempt fixes (task-tracker's MF-95).** A fix-lane commit whose fix is in `docs/` or `.gitignore`, with its test, is a fix again (DEF-5's cc9ffca passes check-lane-10a, when its test fails at the parent). A commit that changes only a test still fails (DEF-15's 303f9aa stays in D-12).
 
 It adds:
 
@@ -315,6 +317,7 @@ It changes:
 - `gate/pretool.py` (the two commands, the side doors and the write log) and the hook entry point (`posttool`);
 - `gate/bashcls.py`, `gate/adopt.py` (`stack:`) and `gate/state.py` (STACK and CLEAN are recorded gate actions);
 - `gate/opcmd.py` (STATUS; one message judged once) and `gate/inbox.py` (`decisions.md`);
+- `gate/optexts.py` (the texts the product ships) and `gate/lane.py` (exempt fixes);
 - `gate/v1/check_live_verification.py` and `gate/v1/build_scorecard.py` (TESTS-ONLY), and `commands/coverage.md` (the 0.9.17 guide paragraph);
 - `gate/doctor.py` and `managed/doctor.sh` (the stack's Keychain item);
 - `gate/config/phase-manifest.yaml` (`stack` and `clean` in every phase);

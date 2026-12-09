@@ -874,8 +874,9 @@ def test_optship():
         record(G, "counted when %s: FAIL naming it, and the launch is refused" % what,
                any(v == "FAIL" and want in t for v, t in rows) and bool(why) and want.split(":")[0] in why,
                (rows, why))
-    q = product("shipctx", "10a", files=dict(files, **{
-        ".dockerignore": "", "Dockerfile": "", "app/Dockerfile": DOCKERFILE, "app/.dockerignore": "",
+    ctx_files = {k: v for k, v in files.items() if k not in ("Dockerfile", ".dockerignore")}
+    q = product("shipctx", "10a", files=dict(ctx_files, **{
+        "app/Dockerfile": DOCKERFILE, "app/.dockerignore": "\n",
         "compose.yaml": TT_COMPOSE.replace("build: .", "build:\n      context: ./app")}))
     rows, why = ot_rows(q)
     record(G, "a build context of ./app does not ship design/copy/ at the root",

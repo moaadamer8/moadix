@@ -1880,7 +1880,10 @@ def coverage_doc():
          "`- **Decision:** D-n`, the operator's DECIDE answer of phase 10a that accepts it (any effect but strict); "
          "check-live-verification counts it and notes the live observation as owed (MF-93). Never write PASS for a "
          "story you did not observe live. A command the operator sent is judged once: when Claude Code checks the "
-         "same message twice, the gate's second reply repeats the first (MF-92).",
+         "same message twice, the gate's second reply repeats the first (MF-92). An operator text counts only when the "
+         "product ships it: the image's build context holds it (less .dockerignore) or a Compose bind mount includes "
+         "it, so a draft kept in design/copy/ that the image leaves out blocks nothing and needs no move (MF-94). A "
+         "fix-lane commit whose fix is in docs/ or .gitignore, with its test, is a fix, not \"only tests\" (MF-95).",
          "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "
