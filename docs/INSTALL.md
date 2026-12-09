@@ -374,6 +374,13 @@ git push origin master
 2. Have it call `/moadix:clean notes-scratch.md`. `.sdlc/cache/clean.json` lists the file under `removed`.
 3. Have it call `/moadix:clean README.md` without editing it. It is refused: the log shows no agent write to it.
 
+**9. Check MF-94 and MF-95 in task-tracker (in Claude Code).**
+1. Have the agent call `/moadix:request-review` for 10a. In the gate's results:
+   - check-operator-texts-10a is OK, with a line for each of `design/copy/terms.md` and `design/copy/privacy-notice.md`: "is not counted: the product does not ship it (the image's build context . leaves it out (.dockerignore), and no Compose bind mount includes it)";
+   - check-lane-10a no longer says "changes only tests" for cc9ffca (DEF-5). 303f9aa (DEF-15), which changes only a test, still does.
+2. Have the agent launch the final live verifier. The launch is no longer refused on the drafts. The drafts stay where they are: DEF-14 needs no move and no REOPEN 6.
+3. A DECIDE that refers to these results (D-12, DEF-14) may need updating. That is your call.
+
 ## Updating from 0.9.15 to 0.9.16
 
 0.9.16 builds what task-tracker found in phase 10a (MF-87 to MF-90 in its `docs/moadix-findings.md`), the preflight honouring your DECIDE rulings, and your stamp on evidence you made (report: `docs/release-0.9.16-report.md`):
