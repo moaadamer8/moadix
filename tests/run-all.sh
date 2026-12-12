@@ -22,6 +22,9 @@ set -u
 
 ROOT="${MOADIX_RUN_ALL_ROOT:-$(cd "$(dirname "$0")/.." && pwd)}"
 PY="${MOADIX_RUN_ALL_PYTHON:-/usr/bin/python3}"
+# 0.9.18 (GF-13): the suites' own Claude Code sessions (the corpus's claude -p probes) must not update Claude Code
+# mid-run: the version under test is the one the run verifies (https://code.claude.com/docs/en/setup)
+export DISABLE_AUTOUPDATER=1
 
 # name|kind|command (run from ROOT). kind: fixture; terminal or docker (Terminal-only, and what it needs); both (in
 # --fixtures it runs as a fixture suite, its sandbox-exec cases SKIPPED; otherwise as a Terminal-only one).
@@ -67,6 +70,7 @@ rel0914|fixture|tests/rel0914/run.py
 rel0915|fixture|tests/rel0915/run.py
 rel0916|fixture|tests/rel0916/run.py
 rel0917|fixture|tests/rel0917/run.py
+rel0918|fixture|tests/rel0918/run.py
 rel083|both|tests/rel083/run.py
 rel081|both|tests/rel081/run.py
 corpus|terminal|tests/corpus/run.py

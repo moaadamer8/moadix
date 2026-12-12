@@ -273,6 +273,79 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.17 to 0.9.18
+
+0.9.18 fixes GF-13: Claude Code updated itself in the background (2.1.337, 2.1.339, 2.1.341, 2.1.346 in a week). Each update left the gate on an unverified version, refusing every operator command until a 75-minute `managed/install.sh` run. Report: `docs/release-0.9.18-report.md`.
+
+- **The managed policy turns the background update off.** It sets env `DISABLE_AUTOUPDATER=1`, the setting Claude Code's docs give (https://code.claude.com/docs/en/setup, "Disable auto-updates"). That setting "only stops the background check; `claude update` and `claude install` still work", so a deliberate update is still possible. The policy does not set `DISABLE_UPDATES`, which would block every update, the installer's included.
+- **Pinning back.** On a Claude Code version MOADIX has not verified:
+  - `managed/install.sh` asks: pin back to the newest verified version (the default), verify this version by running the corpus (about 75 minutes), or quit. `--pin-claude` pins without asking.
+  - `managed/doctor.sh` offers the same pin. `managed/doctor.sh --pin` pins without asking.
+  - The pin runs the command Claude Code's docs give for one version: `curl -fsSL https://claude.ai/install.sh | bash -s <version>` for a native install, `npm install -g @anthropic-ai/claude-code@<version>` for npm. A Homebrew cask cannot be pinned, and the reply says why.
+  - The gate's refusal and STATUS name the newest verified version and both commands.
+- **Updating Claude Code is deliberate.** `managed/install.sh --update-claude` installs the latest Claude Code (or `--update-claude 2.1.350`, exactly that version), then runs the corpus on it. If every suite passes, it adds the version and installs as usual. If the corpus fails, it offers to pin back, then stops.
+- `tests/run-all.sh` sets `DISABLE_AUTOUPDATER=1`, so the suites' own Claude Code sessions cannot update Claude Code in the middle of a run.
+
+It adds `gate/ccpin.py` and `tests/rel0918`. It changes:
+
+- `managed/managed-settings.json`. **The policy changes, so this update needs the reinstall in step 4.**
+- `managed/install.sh`, `gate/doctor.py`, `managed/doctor.sh` and `gate/ccversion.py`.
+- `tests/run-all.sh`, plus `tests/rel0913`, whose doctor fixtures now turn auto-update off.
+
+Nothing changes in the checker or its Keychain items.
+
+Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
+
+**0. Get back to Claude Code 2.1.341 now.** 0.9.17's doctor cannot pin, so do it by hand, once. Close **every** Claude Code session first.
+
+```
+export DISABLE_AUTOUPDATER=1        # this Terminal's Claude Code processes stay on 2.1.341 until step 4
+curl -fsSL https://claude.ai/install.sh | bash -s 2.1.341
+claude --version                    # 2.1.341 (Claude Code)
+```
+
+Run steps 1 to 4 in this same Terminal window, and open no Claude Code session until step 4 is done. Until 0.9.18's policy is in place, a session started elsewhere can update Claude Code again. If one does, repeat step 0.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.9.18 && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.9.18"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.9.18
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Start Docker Desktop, then run `cd ~/moadix && managed/install.sh`.
+- Step 1/6 shows `Claude Code 2.1.341: verified`, so no corpus runs.
+- If it shows another version instead, answer `p` to pin back to 2.1.341.
+- The last line is `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.9.18**.
+
+**6. Check that auto-update is off.**
+- `cd ~/moadix && managed/doctor.sh` shows five lines starting `OK`:
+  - the managed-settings line includes `auto-update off`;
+  - the Claude Code line reads `2.1.341, verified`.
+- `claude doctor` shows `Auto-updates` as `disabled (set by env: DISABLE_AUTOUPDATER)`. This is the check Claude Code's docs give.
+- `STATUS` in a product shows `Claude Code 2.1.341: verified.`
+
+**7. Tag.** `cd ~/moadix && git tag -a v0.9.18 -m "MOADIX 0.9.18" && git push origin v0.9.18`.
+
+**From now on, to move to a newer Claude Code:** close every session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh --update-claude`.
+- It updates Claude Code, then runs the corpus on it (about 75 minutes).
+- If the corpus passes, the new version is verified and the install finishes as usual.
+- If it fails, answer `y` to go back to the newest verified version.
+
+If Claude Code ever changes version anyway, the gate's refusal says so. `managed/doctor.sh --pin` then puts it back.
+
 ## Updating from 0.9.16 to 0.9.17
 
 0.9.17 builds GF-10, operator-free stack control and CLEAN, and fixes four of task-tracker's 10a findings (MF-92 to MF-95). GF-10 is as designed in `docs/DESIGN-stack-control.md` with your four answers (report: `docs/release-0.9.17-report.md`):

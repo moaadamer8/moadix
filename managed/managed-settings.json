@@ -144,6 +144,7 @@
   "env": {
     "CLAUDE_CODE_DISABLE_CRON": "1",
     "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
+    "DISABLE_AUTOUPDATER": "1",
     "MOADIX_PIN": "__PIN__"
   },
   "sandbox": {

@@ -6,6 +6,15 @@
 #       Fresh install, or an update if MOADIX is already installed.
 #       Asks for your macOS password (sudo) once.
 #
+#   managed/install.sh --update-claude [version]
+#       0.9.18 (GF-13): update Claude Code deliberately (to the latest release, or to <version>), then run the
+#       full corpus on it (step 1b, about 75 minutes) and add it to the verified versions when every suite passes.
+#       If the corpus fails, it offers to pin Claude Code back to the newest verified version.
+#
+#   managed/install.sh --pin-claude
+#       0.9.18: on an unverified Claude Code, pin it back to the newest verified version without asking (without
+#       this flag the installer asks: pin back, verify by running the corpus, or quit).
+#
 #   managed/install.sh --dry-run <stand-in-dir> <test-keychain> [--plugin ...]
 #       Test mode, no sudo: <stand-in-dir> plays /Library/Application Support/ClaudeCode,
 #       <test-keychain> plays your login keychain, and the checker is a test build
@@ -27,6 +36,10 @@
 # verified-versions.json, root-owned). When this Mac's version is not in that
 # list, step 1b runs the corpus (tests/run-all.sh, every suite) before anything
 # changes, and step 3 adds the version only if every suite passed.
+# 0.9.18 (GF-13): the policy turns Claude Code's background update off (env DISABLE_AUTOUPDATER=1; "only stops the
+# background check; claude update and claude install still work", https://code.claude.com/docs/en/setup). On an
+# unverified version step 1 first offers to pin back to the newest verified one (gate/ccpin.py); --update-claude is
+# the deliberate way forward (step 1a, then the corpus in 1b).
 # Update (MOADIX already installed): steps 1-3, 5 and 6, keeping the Keychain
 # secrets and the pin. Refused if the checker binary itself changed, because
 # the Keychain only lets the exact checker build that created the secrets read
@@ -37,12 +50,17 @@ REAL_CC_DIR="/Library/Application Support/ClaudeCode"   # the ONLY place the rea
 MIN_VERSION="2.1.295"
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 
-MODE=real; CC_DIR="$REAL_CC_DIR"; TEST_KC=""; PLUGIN=""
+MODE=real; CC_DIR="$REAL_CC_DIR"; TEST_KC=""; PLUGIN=""; UPDATE_CC=""; PIN_CC=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --dry-run) MODE=dry; CC_DIR="${2:?stand-in dir}"; TEST_KC="${3:?test keychain}"; shift 3 ;;
     --plugin)  PLUGIN="${2:?owner/repo}"; shift 2 ;;
-    *) echo "usage: install.sh [--plugin owner/repo] [--dry-run <stand-in-dir> <test-keychain>]" >&2; exit 2 ;;
+    --update-claude)
+      UPDATE_CC=latest
+      if [[ "${2:-}" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ || "${2:-}" == latest || "${2:-}" == stable ]]; then UPDATE_CC="$2"; shift; fi
+      shift ;;
+    --pin-claude) PIN_CC=1; shift ;;
+    *) echo "usage: install.sh [--plugin owner/repo] [--update-claude [version]] [--pin-claude] [--dry-run <stand-in-dir> <test-keychain>]" >&2; exit 2 ;;
   esac
 done
 MOADIX_HOME="$CC_DIR/moadix"
@@ -71,33 +89,88 @@ fi
 
 # ---- 1. preconditions --------------------------------------------------------
 say "1/6 Checking this Mac ($([[ $UPDATE == 1 ]] && echo update || echo fresh install), mode: $MODE)"
-ver="$(claude --version 2>/dev/null | awk '{print $1}')" || true
+read_ver() { hash -r; claude --version 2>/dev/null | awk '{print $1}'; }
+ver="$(read_ver)" || true
 [[ -n "$ver" ]] || fail "claude not found on PATH"
+echo "Claude Code $ver"
+# 0.9.18 (GF-13): Claude Code changes version only here (the policy turns its background update off). gate/ccpin.py
+# runs the install command Claude Code's docs give (https://code.claude.com/docs/en/setup), then asks the new version.
+CCPIN=(/usr/bin/python3 -I "$HERE/gate/ccpin.py")
+CCINST=()
+[[ $MODE == dry && -n "${MOADIX_TEST_CLAUDE_INSTALLER:-}" ]] && CCINST=(--installer "$MOADIX_TEST_CLAUDE_INSTALLER")
+cc_install() {   # <version|latest|stable>: install it and set $ver
+  if [[ $MODE == dry && ${#CCINST[@]} == 0 ]]; then echo "(dry run: no Claude Code installer stand-in named; Claude Code is not changed)"; return 1; fi
+  local rc=0
+  "${CCPIN[@]}" install "$1" ${CCINST[@]+"${CCINST[@]}"} || rc=$?
+  ver="$(read_ver)" || true
+  return $rc
+}
+if [[ -n "$UPDATE_CC" ]]; then
+  say "1a/6 Updating Claude Code $ver to $UPDATE_CC (a deliberate update: the corpus runs on it next)"
+  echo "command: $("${CCPIN[@]}" plan "$UPDATE_CC" 2>/dev/null || echo '(see above)')"
+  cc_install "$UPDATE_CC" || fail "Claude Code could not be updated to $UPDATE_CC (output above); it is now ${ver:-unknown}"
+  echo "Claude Code $ver"
+fi
 /usr/bin/python3 -c 'import sys; v=lambda s: tuple(int(x) for x in s.split(".")); sys.exit(v(sys.argv[1]) < v(sys.argv[2]))' "$ver" "$MIN_VERSION" \
   || fail "Claude Code $ver is older than $MIN_VERSION"
-echo "Claude Code $ver"
 VLIST="$MOADIX_HOME/verified-versions.json"
+NEWEST="$("${CCPIN[@]}" newest "$VLIST" 2>/dev/null || true)"
 NEWVER=""; cline=""
-if /usr/bin/python3 -I "$HERE/managed/verified_versions.py" has "$VLIST" "$ver"; then
-  echo "Claude Code $ver: verified (MOADIX's full corpus has passed on it)"
-elif [[ $MODE == dry && -z "${MOADIX_TEST_CORPUS:-}" ]]; then
-  echo "(dry run: no corpus stand-in named, so no verified-versions list is written and the gate does not check)"
-else
-  say "1b/6 Claude Code $ver is not in MOADIX's verified versions: running the full corpus first (tests/run-all.sh, every suite; about 30 minutes; Docker Desktop must be running)"
+pin_back() {   # back to $NEWEST, the newest verified version
+  echo "Pinning Claude Code back to $NEWEST: $("${CCPIN[@]}" plan "$NEWEST" 2>/dev/null || echo '(see below)')"
+  cc_install "$NEWEST" && echo "Claude Code $ver: verified (pinned back to the newest verified version)"
+}
+corpus_failed() {   # <why>: offer the way back, then stop
+  local why="$1" a=""
+  if [[ -n "$NEWEST" && "$NEWEST" != "$ver" ]]; then
+    if [[ $PIN_CC == 1 ]]; then a=y; else read -r -p "Pin Claude Code back to $NEWEST, the newest verified version? [Y/n] " a || a=""; fi
+    case "$a" in
+      ""|y|Y|yes)
+        if pin_back; then why="$why. Claude Code is back on $NEWEST (verified), so operator commands are recorded again"
+        else why="$why. Pinning back to $NEWEST failed too (output above)"; fi ;;
+      *) why="$why. Claude Code stays on $ver, where operator commands are not recorded; go back with: managed/install.sh --pin-claude" ;;
+    esac
+  fi
+  fail "$why"
+}
+run_corpus() {
+  say "1b/6 Claude Code $ver is not in MOADIX's verified versions: running the full corpus first (tests/run-all.sh, every suite; about 75 minutes; Docker Desktop must be running)"
   if [[ $MODE == real ]]; then corpus=(/bin/bash "$HERE/tests/run-all.sh"); else read -r -a corpus <<<"${MOADIX_TEST_CORPUS:-/usr/bin/true}"; fi
   clog="$(mktemp "${TMPDIR:-/tmp}/moadix-corpus.XXXXXX")"
-  set +e; "${corpus[@]}" 2>&1 | tee "$clog"; crc=${PIPESTATUS[0]}; set -e
+  set +e; DISABLE_AUTOUPDATER=1 "${corpus[@]}" 2>&1 | tee "$clog"; crc=${PIPESTATUS[0]}; set -e
   cline="$(grep -E '^run-all: [0-9]+ suites, ' "$clog" | tail -1 || true)"
   rm -f "$clog"
-  [[ $crc == 0 ]] || fail "the corpus did not pass on Claude Code $ver (${cline:-exit $crc}); MOADIX records operator commands only on a version it has passed on. Fix what failed, or return to a verified version"
+  [[ $crc == 0 ]] || corpus_failed "the corpus did not pass on Claude Code $ver (${cline:-exit $crc}); MOADIX records operator commands only on a version it has passed on"
   if [[ $MODE == real ]]; then
-    [[ "$cline" =~ \ 0\ failed,\ 0\ not\ run\; ]] || fail "the corpus's last line is not a full pass ($cline)"
+    [[ "$cline" =~ \ 0\ failed,\ 0\ not\ run\; ]] || corpus_failed "the corpus's last line is not a full pass ($cline)"
   else
     cline="${cline:-dry run: corpus stand-in ${corpus[*]} exited 0}"
   fi
   echo "corpus passed on Claude Code $ver: $cline"
   NEWVER=1
+}
+if /usr/bin/python3 -I "$HERE/managed/verified_versions.py" has "$VLIST" "$ver"; then
+  echo "Claude Code $ver: verified (MOADIX's full corpus has passed on it)"
+elif [[ -z "$UPDATE_CC" && -n "$NEWEST" ]]; then
+  # 0.9.18: an unverified version nobody chose (before 0.9.18, a background update): offer the way back first
+  if [[ $PIN_CC == 1 ]]; then choice=p; else
+    echo "Claude Code $ver is not a version MOADIX has verified; the newest verified is $NEWEST."
+    echo "  p  pin Claude Code back to $NEWEST (the default; a minute)"
+    echo "  v  verify $ver: run the full corpus on it (about 75 minutes)"
+    echo "  q  quit, changing nothing"
+    read -r -p "Pin back, verify or quit? [P/v/q] " choice || choice=""
+  fi
+  case "$choice" in
+    ""|p|P) pin_back || fail "Claude Code could not be pinned back to $NEWEST (output above); it is now ${ver:-unknown}" ;;
+    v|V) run_corpus ;;
+    *) fail "Claude Code $ver is not verified and you chose to quit; nothing was changed" ;;
+  esac
+elif [[ $MODE == dry && -z "${MOADIX_TEST_CORPUS:-}" ]]; then
+  echo "(dry run: no corpus stand-in named, so no verified-versions list is written and the gate does not check)"
+else
+  run_corpus
 fi
+if [[ $MODE == dry && -n "${MOADIX_TEST_STOP_AFTER_STEP1:-}" ]]; then echo "(dry run: stopped after step 1 on Claude Code $ver)"; exit 0; fi
 if defaults read "/Library/Managed Preferences/com.anthropic.claudecode" >/dev/null 2>&1 \
    || defaults read "/Library/Managed Preferences/$USER/com.anthropic.claudecode" >/dev/null 2>&1 \
    || profiles list 2>/dev/null | grep -qi anthropic; then

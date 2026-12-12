@@ -108,7 +108,7 @@ def test_policy():
            "DISABLE_UPDATES" not in env, env)
     r = subprocess.run(["/usr/bin/python3", os.path.join(REPO, "managed", "render_policy.py"),
                         os.path.join(REPO, "managed", "managed-settings.json"), "/x/ClaudeCode", "/x/ClaudeCode/moadix",
-                        "p" * 32, "none"], capture_output=True, text=True)
+                        "a" * 32, "none"], capture_output=True, text=True)
     try:
         out = json.loads(r.stdout)
     except ValueError:

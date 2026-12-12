@@ -13,6 +13,9 @@ installed MOADIX (a home with an install-record).
                       checker (MOADIX_PIN) and runs this home's hooks
   plugin version      Claude Code's installed moadix@moadix (installed_plugins.json) is the version installed here
   Claude Code version the running (or, in Terminal, PATH's) Claude Code is in the verified list (gate/ccversion.py)
+  0.9.18 (GF-13): the managed-settings check also needs Claude Code's auto-update off (env DISABLE_AUTOUPDATER=1),
+  and on an unverified Claude Code the doctor offers to pin it back to the newest verified version (asked in a
+  terminal; `--pin` without asking; gate/ccpin.py). That pin is the only change the doctor makes.
   stack Keychain item 0.9.17 (GF-10): for each product root given after the home, when it has `stack:`, the dotenvx
                       key's Keychain item is there; asked without -w, so its value is never read (STATUS shows the
                       same line for its own product)
@@ -97,10 +100,14 @@ def check_policy(home, uid_of=None, env=None):
         return False, "managed settings", "%s sets no MOADIX_PIN" % path
     if env.get("MOADIX_PIN") and env["MOADIX_PIN"] != pin:
         return False, "managed settings", "this session's MOADIX_PIN is not the policy's"
+    if str(((doc.get("env") or {}) if isinstance(doc, dict) else {}).get("DISABLE_AUTOUPDATER")) != "1":
+        # 0.9.18 (GF-13): a background update leaves the gate on an unverified version, refusing every command
+        return False, "managed settings", "%s leaves Claude Code's auto-update on (env DISABLE_AUTOUPDATER is not " \
+                                          "\"1\"; re-run managed/install.sh)" % path
     hook = os.path.join(home, "gate", "hook.py")
     if hook not in json.dumps(doc.get("hooks") or {}).replace("\\/", "/"):
         return False, "managed settings", "%s does not run this home's hooks (%s)" % (path, hook)
-    return True, "managed settings", "%s in place (root-owned, pin set, hooks %s)" % (path, hook)
+    return True, "managed settings", "%s in place (root-owned, pin set, auto-update off, hooks %s)" % (path, hook)
 
 
 def plugin_version(installed=None):
@@ -174,7 +181,40 @@ def status_text(home=None):
         len(bad), len(res), "; ".join("%s: %s" % (n, d) for _ok, n, d in bad))
 
 
+def offer_pin(results, list_path=None, ask=input, install=None, yes=False, tty=None):
+    """0.9.18 (GF-13): on an unverified Claude Code, offer to pin back to the newest verified version.
+
+    Asks on a terminal (yes pins), pins without asking with --pin (yes=True), and otherwise only says how. Returns
+    the lines to print; [] when the Claude Code check passed or no version was ever verified."""
+    from gate import ccpin
+    if all(ok for ok, name, _d in results if name == "Claude Code version"):
+        return []
+    nw = ccversion.newest(list_path)
+    if not nw:
+        return []
+    tty = (sys.stdin.isatty() and sys.stdout.isatty()) if tty is None else tty
+    cmd = ccpin.plan(ccpin.method(ccpin.find_claude()), nw)[0]
+    later = "Pin later with: managed/doctor.sh --pin (installs Claude Code %s: %s)" % (
+        nw, ccpin.show(cmd) if cmd else "see " + ccpin.DOC)
+    if not yes:
+        if not tty:
+            return [later]
+        try:
+            a = ask("Claude Code is not a verified version. Pin it back to %s, the newest verified version? [y/N] "
+                    % nw)
+        except EOFError:
+            a = ""
+        if str(a).strip().lower() not in ("y", "yes"):
+            return ["Nothing changed. " + later]
+    ok, _after, msg = (install or ccpin.install)(nw)
+    if ok:
+        return ["OK   pinned: %s. Operator commands are recorded again; open a new Claude Code session." % msg]
+    return ["FAIL pin: %s" % msg]
+
+
 def main(argv):
+    yes = "--pin" in argv
+    argv = [a for a in argv if a != "--pin"]
     home = argv[0] if argv else MOADIX_HOME
     res = checks(home, terminal=True)
     for root in argv[1:]:  # 0.9.17: doctor.py <home> <product root>... adds each product's stack Keychain item
@@ -183,6 +223,11 @@ def main(argv):
             res.append(r)
     out = lines(res)
     print("\n".join(out))
+    extra = offer_pin(res, os.path.join(home, "verified-versions.json"), yes=yes)
+    if extra:
+        print("\n".join(extra))
+        if extra[-1].startswith("OK   pinned"):  # the pin fixed the only failing check
+            return 0 if sum(1 for r in res if not r[0]) == 1 else 1
     return 0 if out[-1].endswith(" 0 FAIL") else 1
 
 

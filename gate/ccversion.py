@@ -11,6 +11,10 @@ Which Claude Code runs the hook: the hook's ancestor processes (ps), up to MAX_D
 npm install runs node on @anthropic-ai/claude-code/cli.js (the version is its package.json's). When none is found,
 the version is unknown, and an unknown version is not a verified one. Outside Claude Code (the doctor in Terminal)
 `claude --version` on PATH is asked instead.
+
+0.9.18 (GF-13): the managed policy turns Claude Code's background update off, so the version changes only when the
+operator chooses. The refusal and STATUS name the way back (managed/doctor.sh pins back to the newest verified
+version, gate/ccpin.py) and the deliberate way forward (managed/install.sh --update-claude, which runs the corpus).
 """
 import json
 import os
@@ -125,6 +129,22 @@ def running(terminal=False):
     return v, how
 
 
+def newest(path=None):
+    """0.9.18 (GF-13): the newest verified version, by number (2.1.341 over 2.1.99), or None."""
+    names = [x["version"] for x in verified(path) or []]
+    return max(names, key=lambda v: tuple(int(n) for n in v.split("."))) if names else None
+
+
+def _ways(path, v):
+    """0.9.18 (GF-13): the way back (pin to the newest verified version) and the deliberate way forward."""
+    nw = newest(path)
+    back = ("In Terminal, managed/doctor.sh offers to pin Claude Code back to %s, the newest verified version "
+            "(managed/doctor.sh --pin does it without asking). " % nw) if nw else ""
+    return back + ("To move to %s deliberately, managed/install.sh --update-claude%s updates Claude Code and runs the "
+                   "corpus on it (about 75 minutes), adding it when every suite passes" % (
+                       v or "a new version", " " + v if v else ""))
+
+
 def problem(version_how=None, path=None):
     """Why operator commands are not recorded on this Claude Code, or None (verified, or no list here)."""
     vs = verified(path)
@@ -134,13 +154,12 @@ def problem(version_how=None, path=None):
     names = [x["version"] for x in vs]
     if v is None:
         return ("MOADIX could not tell which Claude Code version runs this session (%s), and it records operator "
-                "commands only on a version its full corpus has passed on (%s). Re-run managed/install.sh in "
-                "Terminal" % (how, ", ".join(names) or "none yet"))
+                "commands only on a version its full corpus has passed on (%s). %s" % (
+                    how, ", ".join(names) or "none yet", _ways(path, None)))
     if v in names:
         return None
     return ("Claude Code %s is not a version MOADIX has verified (its full corpus has passed on: %s), so operator "
-            "commands are not recorded on it. Re-run managed/install.sh in Terminal: it runs the corpus on %s and "
-            "adds it when every suite passes (or return to a verified version)" % (v, ", ".join(names) or "none yet", v))
+            "commands are not recorded on it. %s" % (v, ", ".join(names) or "none yet", _ways(path, v)))
 
 
 def describe(version_how=None, path=None):
@@ -150,8 +169,12 @@ def describe(version_how=None, path=None):
         return ""
     v, how = version_how or running()
     ok = v is not None and v in [x["version"] for x in vs]
-    return " Claude Code %s: %s." % (v or "unknown", "verified" if ok else "NOT verified, so operator commands are "
-                                     "not recorded (re-run managed/install.sh)")
+    if ok:
+        return " Claude Code %s: verified." % v
+    nw = newest(path)
+    return " Claude Code %s: NOT verified, so operator commands are not recorded (%s)." % (
+        v or "unknown", ("managed/doctor.sh in Terminal pins back to %s, the newest verified; or managed/install.sh "
+                         "--update-claude verifies this one" % nw) if nw else "re-run managed/install.sh")
 
 
 def add(path, version, corpus, at):

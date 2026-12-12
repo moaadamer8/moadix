@@ -175,7 +175,7 @@ def fake_home(name, version="0.9.13"):
     write(os.path.join(home, "bin", "moadix-checker"), "#!/bin/sh\necho 'OK secrets match the pin'\n", 0o755)
     write(os.path.join(home, "install-record"), "created_cc_dir=0\ninstalled=x\nsource=abc\nversion=%s\n"
                                                 "checker_cdhash=%s\n" % (version, "ab" * 20))
-    pol = {"env": {"MOADIX_PIN": "p" * 32}, "hooks": {"UserPromptSubmit": [{"hooks": [{
+    pol = {"env": {"MOADIX_PIN": "p" * 32, "DISABLE_AUTOUPDATER": "1"}, "hooks": {"UserPromptSubmit": [{"hooks": [{
         "type": "command", "command": "/usr/bin/python3 -I '%s/gate/hook.py' prompt" % home}]}]}}
     write(os.path.join(cc, "managed-settings.json"), json.dumps(pol))
     os.chmod(os.path.join(cc, "managed-settings.json"), 0o644)
@@ -227,7 +227,7 @@ def test_doctor():
            len(bad) == 1 and bad[0][1] == "plugin version" and "0.9.11" in bad[0][2] and "0.9.12" in bad[0][2], bad)
     pol = os.path.join(os.path.dirname(home2), "managed-settings.json")
     with open(pol, "w") as f:
-        json.dump({"env": {"MOADIX_PIN": "p" * 32}, "hooks": {}}, f)
+        json.dump({"env": {"MOADIX_PIN": "p" * 32, "DISABLE_AUTOUPDATER": "1"}, "hooks": {}}, f)
     r = doctor.checks(home2, **dict(kw, installed=inst2, list_path=lst2))
     record(G, "FAIL: a policy that does not run this home's hooks", any(
         not x[0] and "does not run this home's hooks" in x[2] for x in r), r)
