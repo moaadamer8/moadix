@@ -6,6 +6,10 @@ Groups (one per design item; each is added red before its fix):
   format   item 10: commands forgive cosmetic formatting; placeholders and wrong-length codes get a reply naming
            the line to resend; the burn rule is unchanged
   metrics  STATUS counts codes per phase (gate, other, refused, format) and non-gate codes per day
+  weaken   item 11 (MF-96): files under evidence/ are not check settings; a scope key whose value narrows nothing
+           is not flagged
+  lane     item 9: a fix-lane commit must also pass every unit target of product-tests.yaml at the commit
+  redact   item 9 (MF-100): kept JUnit files are redacted field by field, stay well-formed and keep every case
 
 Fixtures only: throwaway repos under $TMPDIR, the engine double, the stub checker.
 """
@@ -28,11 +32,19 @@ sys.path.insert(0, os.path.join(E.home, "gate", "v1"))
 sys.path.insert(0, E.home)
 os.environ.update(MOADIX_GUARD_ROOT=E.base, MOADIX_GUARD_REPO=REPO, MOADIX_GUARD_SHIM=E.shim)
 import _testguard  # noqa: E402,F401
-from gate import inbox, opcmd, pathmap, state  # noqa: E402
+import check_exec as X  # noqa: E402
+from gate import inbox, lane, opcmd, pathmap, state, weakening  # noqa: E402
 
 RESULTS = []
 T0 = time.time()
 SD = "." + "sdlc"
+PASS = os.path.join(REPO, "tests", "exec", "double", "pass")
+DBL = os.path.join(E.base, "engine-double")
+PASSING_JUNIT = open(os.path.join(PASS, "tests", "junit.xml")).read()
+FAILING_JUNIT = PASSING_JUNIT.replace(
+    '<testcase name="refuses empty" time="0.000168" classname="test" file="/work/test/notes.test.js"/>',
+    '<testcase name="refuses empty" time="0.000168" classname="test" file="/work/test/notes.test.js">'
+    '<failure message="expected a refusal"/></testcase>')
 
 
 def record(group, name, ok, evidence=""):
@@ -202,7 +214,165 @@ def test_metrics():
     record(G, "STATUS and plain chat add no line", len(codes_file(p)) == n, codes_file(p))
 
 
-GROUPS = (("format", test_format), ("metrics", test_metrics))
+# ------------------------------------------------------------------ weaken (item 11, MF-96)
+def flags_of(p, files):
+    for rel, text in files.items():
+        E.write(p, rel, text)
+    E.commit(p, "change")
+    return weakening.commit_flags(p, head(p))
+
+
+def test_weaken():
+    G = "weaken"
+    p = E.repo("wk")
+    lh = ('{\n  "configSettings": {\n    "skipAudits": null,\n    "skipAboutBlank": false,\n'
+          '    "skipSumming": [\n      "first-contentful-paint"\n    ],\n    "ignoreStatusCode": false\n  }\n}\n')
+    f = flags_of(p, {"evidence/live/lighthouse/signin-lighthouse.json": lh})
+    record(G, "a Lighthouse report committed under evidence/ raises no flag", f == [], f)
+    f = flags_of(p, {"evidence/live/operator/browsers/results.json":
+                     '{"config": {"testIgnore": [], "ignoreSnapshots": false}, "stats": {"skipped": 0}}\n'})
+    record(G, "a Playwright results file under evidence/ raises no flag", f == [], f)
+    f = flags_of(p, {".eslintrc.json": '{\n  "ignorePatterns": ["src/**"]\n}\n'})
+    record(G, "an eslint ignorePatterns entry still raises scope-narrowed",
+           [x["kind"] for x in f] == ["scope-narrowed"], f)
+    f = flags_of(p, {"vitest.config.json": '{\n  "exclude": [],\n  "skipFull": false,\n  "ignoreX": null\n}\n'})
+    record(G, "a scope key set to [], false or null narrows nothing and raises no flag", f == [], f)
+    f = flags_of(p, {"knip.yaml": "ignore:\n  - src/legacy/**\n"})
+    record(G, "a YAML scope key whose list follows still raises a flag", [x["kind"] for x in f] == ["scope-narrowed"], f)
+    f = flags_of(p, {"tests/a.test.js": "it.skip('x', () => {});\n", "evidence/a.test.js": "it.skip('y', () => {});\n"})
+    record(G, "a skipped test outside evidence/ is still flagged",
+           [(x["path"], x["kind"]) for x in f] == [("tests/a.test.js", "test-skipped")], f)
+
+
+# ------------------------------------------------------------------ lane (item 9)
+LANE_FILES = {
+    "package.json": json.dumps({"name": "lanefx", "version": "1.0.0", "scripts": {"test": "node --test"},
+                                "devDependencies": {"vitest": "1.0.0"}}, indent=1) + "\n",
+    "package-lock.json": json.dumps({"name": "lanefx", "lockfileVersion": 3, "packages": {}}) + "\n",
+    "src/notes.js": "exports.store = (s) => s;\n",
+    "tsconfig.json": "{\"compilerOptions\": {\"strict\": true, \"noEmit\": true}}\n",
+    ".dependency-cruiser.json": "{\"forbidden\": []}\n",
+    "src/.double-tests/junit.xml": FAILING_JUNIT,
+    "src/.double-tests/run.rc": "1\n",
+    "tests/notes.test.js": "it('stores', () => { expect(store('a')).toBe('a'); });\n",
+}
+LANE_FIX = {"src/notes.js": "exports.store = (s) => { if (!s) throw new Error('empty'); return s; };\n",
+            "tests/notes.test.js": "it('stores', () => { expect(store('a')).toBe('a'); });\n"
+                                   "it('refuses empty', () => { expect(() => store('')).toThrow(); });\n",
+            "src/.double-tests/junit.xml": PASSING_JUNIT, "src/.double-tests/run.rc": "0\n"}
+PTESTS = "targets:\n  - id: unit\n    level: unit\n    runner: custom\n    command: [npx, vitest, run]\n"
+
+
+def lane_product(name, devtests=None):
+    p = E.repo(name, docs=("00-brd.md",))
+    with open(os.path.join(p, ".git", "info", "exclude"), "a") as f:
+        f.write(SD + "/\n")
+    E.init(p, name + "fx")
+    for rel, text in LANE_FILES.items():
+        E.write(p, rel, text)
+    E.write(p, "sdlc/08-testing.md", "# Testing\n\n## Defect register\n\n### DEF-1 — store accepts an empty note\n")
+    E.commit(p, "product files")
+    E.write(p, SD + "/config/product-tools.yaml", "tests:\n  command: [npm, test]\n")
+    E.write(p, SD + "/config/product-tests.yaml", PTESTS)
+    approve_until(p, name + "fx", "8")
+    fix = dict(LANE_FIX)
+    if devtests is not None:
+        fix["src/.double-devtests/junit.xml"] = devtests
+        fix["src/.double-devtests/rc-unit"] = "0\n" if devtests == PASSING_JUNIT else "1\n"
+    for rel, text in fix.items():
+        E.write(p, rel, text)
+    E.commit(p, "refuse empty notes\n\nFix-Lane: DEF-1")
+    return p, head(p)
+
+
+def check_lane(p, label="8"):
+    import shutil
+    shutil.rmtree(DBL, ignore_errors=True)
+    r = fixtures.sh([fixtures.PY, "-I", os.path.join(E.home, "gate", "v1", "_launch.py"),
+                     os.path.join(E.home, "gate", "v1", "check_lane.py"), "--phase", label], cwd=p,
+                    env=E.env(MOADIX_PRODUCT_ROOT=p, MOADIX_GATE_RUN="yes", MOADIX_DOUBLE_OUTPUTS=PASS), timeout=600)
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_lane():
+    G = "lane"
+    p, c = lane_product("ln1", devtests=FAILING_JUNIT)
+    rc, out = check_lane(p)
+    record(G, "tests.command passes at the commit but the unit target fails: check-lane fails, naming the target",
+           rc == 1 and "target unit" in out and "refuses empty" in out, out[-900:])
+    cached = json.load(open(lane.cache_path(p, c))) if os.path.exists(lane.cache_path(p, c)) else {}
+    record(G, "... and the cached proof says so", cached.get("ok") is False and "unit" in cached.get("detail", ""),
+           cached)
+    q, c2 = lane_product("ln2", devtests=PASSING_JUNIT)
+    rc, out = check_lane(q)
+    record(G, "a commit that passes tests.command and every unit target is proven", rc == 0 and
+           "OK fix lane %s (DEF-1)" % c2[:12] in out, out[-900:])
+    cached = json.load(open(lane.cache_path(q, c2))) if os.path.exists(lane.cache_path(q, c2)) else {}
+    record(G, "... and the proof names the full suite", "unit target" in cached.get("detail", ""), cached)
+
+
+# ------------------------------------------------------------------ redact (item 9, MF-100)
+JUNIT_AUTH = ('<?xml version="1.0" encoding="utf-8"?>\n<testsuites>\n'
+              '  <testsuite name="LLD Endpoint authorization map" tests="3">\n'
+              '    <testcase name="LLD Endpoint authorization map (AC-66, AC-67)" time="0.01" classname="a"/>\n'
+              '    <testcase name="the authorization map covers every route" time="0.02" classname="a"/>\n'
+              '    <testcase name="changePassword: the request&apos;s session already ended" time="0.03" '
+              'classname="b">\n'
+              '      <failure message="sent Authorization: Bearer abcdefgh12345678 and password=hunter2"/>\n'
+              '    </testcase>\n  </testsuite>\n</testsuites>\n')
+
+
+def keep(text, name="junit.xml"):
+    import tempfile
+    d = tempfile.mkdtemp(dir=E.base)
+    k = tempfile.mkdtemp(dir=E.base)
+    with open(os.path.join(d, name), "w") as f:
+        f.write(text)
+    got = X.keep_files(d, [], k)
+    paths, probs = got if isinstance(got, tuple) else (got, [])
+    files = {os.path.basename(x): open(x).read() for x in paths}
+    return files, probs
+
+
+def test_redact():
+    G = "redact"
+    import xml.dom.minidom
+    files, probs = keep(JUNIT_AUTH)
+    out = files.get("junit.xml", "")
+    try:
+        xml.dom.minidom.parseString(out)
+        ok = True
+    except Exception as e:  # noqa: BLE001
+        ok = e
+    record(G, "a JUnit file whose test names say 'authorization' stays well-formed", ok is True, (ok, out))
+    try:
+        n = X.junit_counts(out)["tests"]
+    except Exception as e:  # noqa: BLE001 - MF-100: the redacted copy does not parse
+        n = e
+    record(G, "... with all 3 cases", n == 3, (n, out))
+    record(G, "... and the test names keep their words", "LLD Endpoint authorization map (AC-66, AC-67)" in out and
+           "the authorization map covers every route" in out, out)
+    record(G, "'changePassword: the request's session' keeps its words", "changePassword: the request" in out, out)
+    record(G, "a bearer token in a failure message is redacted", "abcdefgh12345678" not in out, out)
+    record(G, "password=hunter2 in a failure message is redacted", "hunter2" not in out, out)
+    record(G, "no problem is reported for a clean keep", probs == [], probs)
+    files, probs = keep("<testsuites><testcase name='a'", "junit.xml")
+    record(G, "a kept file that does not parse is kept as .unparsed and named as a problem",
+           "junit.xml.unparsed" in files and probs and "junit.xml" in probs[0], (list(files), probs))
+    pr = X.kept_problems("junit.xml", JUNIT_AUTH, JUNIT_AUTH.replace(
+        '    <testcase name="the authorization map covers every route" time="0.02" classname="a"/>\n', "")) \
+        if hasattr(X, "kept_problems") else None
+    record(G, "a redacted copy that lost a case is a problem naming the file and both counts",
+           pr and "junit.xml" in pr[0] and "3" in pr[0] and "2" in pr[0], pr)
+    for secret in ("-----BEGIN RSA PRIVATE KEY-----\nMIIB\n-----END RSA PRIVATE KEY-----",
+                   "token=ghp_" + "a" * 30, "postgres://u:pw@db/x", "Authorization: Basic dXNlcjpwYXNz"):
+        record(G, "logs still redact %r" % secret[:24], "[redacted" in X.redact(secret), X.redact(secret))
+    record(G, "logs still redact 'password: hunter2' (with a space)", "hunter2" not in X.redact("password: hunter2"),
+           X.redact("password: hunter2"))
+
+
+GROUPS = (("format", test_format), ("metrics", test_metrics), ("weaken", test_weaken), ("lane", test_lane),
+          ("redact", test_redact))
 
 
 def main():

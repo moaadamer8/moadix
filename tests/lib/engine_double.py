@@ -531,9 +531,12 @@ def _own_outputs(src_vol, suffix):
     if suffix not in ("tests", "devtests") or not src_vol:
         return None
     base = vol_dir(src_vol)
+    # 0.10: the unit targets (devtests) may carry outputs of their own, so tests.command and a unit target can differ
+    names = (".double-devtests", ".double-tests") if suffix == "devtests" else (".double-tests",)
     for dp, dns, _fns in os.walk(base):
-        if ".double-tests" in dns:
-            return os.path.join(dp, ".double-tests")
+        for name in names:
+            if name in dns:
+                return os.path.join(dp, name)
         if dp.count(os.sep) - base.count(os.sep) >= 2:
             dns[:] = []
     return None
