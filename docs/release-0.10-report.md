@@ -1,0 +1,100 @@
+# MOADIX 0.10: operator load
+
+The goal of 0.10: outside the 7 mandatory gates (0, 2, 6, 11, 11b, 12 and B), the operator types at most one code a day. STATUS and REVIEW now count codes per phase and non-gate codes per day (`gate/metrics.py`), so the goal can be measured on task-tracker's next phases.
+
+Built on branch `release-0.10` from master (0.9.18). The design is `docs/DESIGN-0.10-operator-load.md`, approved with D1 to D8 as recommended and these changes:
+- 000000 is a valid code, not a placeholder;
+- an out-of-scope finding keeps its severity;
+- one migration item covers waivers that expired before install;
+- the burn rule stays (replacing D7).
+
+Each step has a "Decisions made while building" section in the design. Every step was built test-first, in `tests/rel0100` (a new suite of 14 groups and 182 checks), with each group run red before its fix. The red counts are in the commit messages, or in the step's commit when the red tests shared a commit with the previous step's fix.
+
+## What changed, by item
+
+1. **Severity routing.** Severity is required on finding and broken-check items. MINOR, low and info proposals never reach the inbox: each becomes an `AUTO-CARRY` journal entry, with a class and target phase the gate computes, and is listed in `.sdlc/carried.md`. A closed phase's validator MINOR lines are carried from 0.10's first run on. A carry in a protected class (security, privacy, tenant isolation) is an open carry for phase 9.
+2. **Critic convergence.**
+   - From run 2, the gap critic sees only the sections that changed.
+   - A finding outside that scope keeps its severity. A MINOR goes to the MINOR file. A non-security MAJOR is auto-carried as a MAJOR to its target phase. A BLOCKER still blocks.
+   - At the cap, the non-security findings below BLOCKER are carried. The BLOCKERs and security findings go to the inbox as one critic-cap item.
+3. **Run caps.** `critic.max_runs` sits in the ledger-adopted autonomy settings: default 3, per-phase values from 1 to 6. A DECIDE answer with the `extra-run` effect grants one more run. A reopened phase gets one scoped run.
+4. **Risk appetite.**
+   - The level is none, low or medium. It is set at INIT (`INIT <id> <code> risk=low real-data=no`) and changed by ADOPT.
+   - Within fixed limits, the gate accepts a residual as `POLICY-ACCEPT`, plus an fyi item that offers `revoke`. The limits: never a blocker, high or critical finding; never a mandatory phase; never a security finding on real users' data; never a MAJOR under fix-all.
+   - APPROVE 11 is refused until REVIEW 11 has shown the security residuals.
+5. **Batching.**
+   - The Stop hook blocks the first stop of a turn while work is left, which is either:
+     - a refused proposal, or
+     - a fresh failing validator that no open item covers.
+   - The second stop of a turn is always allowed. Every stop is logged in `.sdlc/metrics/stops.jsonl`.
+   - When an allowed stop leaves open items, the operator sees one DECIDE message, with a `D-n <recommendation>` line per item. DECIDE takes 60 lines.
+6. **REOPEN.**
+   - `REOPEN <ph>` alone is a free preview of the price: the phases it would hold, their closures, and whether each can be affected. A coded REOPEN needs that preview (D5).
+   - The later closed phases are HELD, not reset. When the target closes again, the gate compares the target's two closure commits through the trace-ID index. In order, it then:
+     - restores each unaffected phase (`RESTORE`);
+     - re-runs an affected non-mandatory phase's validators (`SUSPECT`, then `RESTORE` on a pass or `RESET` on a fail);
+     - returns a directly affected mandatory gate to draft.
+   - Phase 9 is never restored without its validators while anything changed. AUTO-REOPEN holds and restores too. A RECLASSIFY from XS to S still resets.
+7. **Waivers.**
+   - A waiver within its expiry no longer holds auto-close. An fyi item appears 3 days before expiry. An expired waiver that a closed phase relied on files one gate item, with options strict and renew.
+   - Waivers that had already expired when 0.10 is installed file one migration item listing them all, with options renew-all and strict. Nothing is reopened until it is answered.
+8. **Pins.**
+   - Packages follow the image: in a stage whose FROM is pinned by digest, a package may be named without a version. An upgrade, another repository or a changed package source is still refused.
+   - preflight-pins checks that each FROM digest still resolves in its registry.
+   - MF-101: a pin the cached index lacks is checked against a fresh fetch before it is reported. The TTL is 1 hour, and each line names the index's fetch time. A build that fails with `unable to select packages` fetches the index again in the same run.
+   - Each gate build records its image's package list in the run's evidence.
+9. **Fix lane and MF-100.** A fix-lane commit must pass every unit target at the commit. Kept JUnit files are redacted field by field. A copy that does not parse or has lost a test case fails the run.
+10. **Formatting.** Commands forgive cosmetic formatting. A placeholder or a wrong-length code gets a resend line. The burn rule stays: every 6-digit token that did not become a recorded action is spent.
+11. **MF-96.** Files under evidence/ are not check settings, and empty scope values narrow nothing.
+12. **Prompt hygiene.**
+    - Release tags, amendment and section references, ruling ids and finding ids were removed from the rules in `commands/`, `agents/`, the briefs and the hook messages. `coverage.md`'s release-tagged heads became subject heads.
+    - The batching rule is stated once, in request-review.
+    - `contract.py prompt-lint <root>` keeps it so. It runs in rel0100.
+13. **The monthly pin proposal.** It was not accepted in this round (see "Not done in Claude Code").
+
+## Prompt fixes (item 12), before and after
+
+| Where | Before | After |
+|---|---|---|
+| coverage.md heads | `**Phases that close themselves (0.9.0, Amendment 5).**` and nine more heads tagged the same way | `**Phases that close themselves.**` |
+| coverage.md | `**AUTO-REOPEN (0.9.10, sections 3.2 and 3.2.1, rulings R6 and R7).**` | `**AUTO-REOPEN.**` |
+| coverage.md | `**Small fixes (0.9.8).**`, `**Small fixes (0.9.15).**` | `**Review requests, env files and phase 7's files.**`, `**Test services, JUnit files and Lighthouse.**` |
+| coverage.md | 17 finding ids in parentheses, such as `(MF-72)`, `(task-tracker SI-4)` and `(MF-38, MF-39, MF-40)` | removed |
+| coverage.md | `**Fix before escalating (0.9.10, section 3.1):**` | `**Fix before escalating:**` |
+| coverage.md | "check-lhci-10a, which now also judges ...; check-live-verification no longer asks for a report under evidence/live/, and reads one only if it is there" | "which also judges ...; check-live-verification reads a report under evidence/live/ only if one is there" |
+| coverage-topics.yaml | `(SR- is shared resources, ruling 1 on increment 7)`, and `0.9.14` in two titles | `(SR- is shared resources)`, and the titles without the tag |
+| hotfix.md, operate.md, stack.md | `**During a feature (0.9.12).**`, `(Amendment 4 section 3)`, `(SI-3)` | removed |
+| request-review.md | "Tell the operator exactly this, then stop and wait", followed later by a rule to keep working | the work-left rule first, then "When no work is left, tell the operator exactly this, then stop and wait" |
+| verify.py briefs | `audit: SV18, the deep security audit (Amendment 4 section 12)`, `## Changes that loosen a check (Amendment 5 section 4)`, `(0.8.1: the gate cuts a longer one)`, `(task-tracker MF-73)` twice | the same text without the references |
+| critic.py brief lines | `(§10.3)`, and `(§10.4)` twice | removed |
+
+There were no boosters ("make sure", "you must", "crucial") and no upper-case shouting in any prompt in scope.
+
+## Changes to existing suites
+
+Each change has a comment citing its 0.10 ruling:
+- rel072 and rel093: the frozen-rule expectations follow item 2;
+- rel091 and rel0910: items default to severity major, and a fix-all MINOR is now carried;
+- rel0910: an AUTO-REOPEN holds phases 4 to 6b;
+- rel090: a waiver no longer holds auto-close;
+- inc7 and inc8: extra-run grants and revised lines for the caps and scope;
+- rel094: npm dates are relative to today, which removes a time bomb;
+- rel083: the unpinned-install lint uses a FROM without a digest;
+- rel098: the coverage guide is checked by its text;
+- `tests/lib/fixtures.py`: a coded REOPEN is preceded by the free preview.
+
+## Not done in Claude Code
+
+- **Item 13, the pin proposal.** `managed/propose_pins.py` ran on 2026-12-21. 20 of 22 registries failed through the sandbox's proxy (`IncompleteRead`, as on 2026-12-20). The two that answered propose semgrep 1.182.0 → 1.188.0 and pytm 1.4.0 → 1.4.1; node has no release older than 14 days. On 2026-12-20 these also answered: playwright-mcp 0.0.83 → 0.0.86, squawk 2.71.0 → 2.74.0, knip 6.44.1 → 6.53.0, schemathesis 4.32.7 → 4.35.0 and lhci 0.15.1 → 0.16.1. Accepting a bump means fetching tools, checksums and lockfiles (`fetch_tools.py`), the tool and engine suites, and for playwright-mcp the live-verifier fixture run. All of that needs the network and Docker, so no pin changes in 0.10: every tool is deferred: INSTALL step 2b runs the proposal in Terminal, and the accepted bumps follow as the next update.
+- **The corpus suite** cannot unlink its codesigned impostor binary inside the sandbox. It runs in Terminal (INSTALL step 2).
+- **Measured operator load.** The metric is in place; the first figures come from task-tracker's phases after the update.
+
+## Test results in Claude Code
+
+Recorded at the final fixture run (INSTALL step 2 repeats it in Terminal, with the corpus and the engine suite):
+
+- `tests/run-all.sh --fixtures --keep-going` (2026-12-21): **46 suites, 46 passed, 0 failed, 0 not run; 3333 checks; 2258 s.** This includes rel0100 at 182 of 182 and gate2 at 300 of 300; gate2's release check passes since the version is 0.10.0. rel081 skips 1 check, as before.
+- check-static (ruff, mypy, shellcheck over the control layer): PASS.
+- prompt-lint: `OK prompt-lint: 30 file(s)`.
+- One full rel0100 run crossed midnight UTC, and two waiver checks that compare expiry dates with today failed. They passed in the group alone and in the next full run. A run that crosses midnight can repeat this.
+- Not run here: the corpus and the engine suite (Terminal and Docker, INSTALL step 2).

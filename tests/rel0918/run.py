@@ -420,7 +420,7 @@ def test_docs():
     record(G, "README lists the suite", "rel0918" in read("README.md"))
     record(G, "the plan records GF-13", "GF-13" in read("docs/ROUND-0.9-PLAN.md"))
     ver = json.loads(read(".claude-plugin/plugin.json"))["version"]
-    record(G, "the version is 0.9.18", ver == "0.9.18", ver)
+    record(G, "the version is 0.9.18 or later", tuple(int(x) for x in ver.split(".")) >= (0, 9, 18), ver)
 
 
 def main():

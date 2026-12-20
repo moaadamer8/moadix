@@ -273,6 +273,64 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.9.18 to 0.10.0
+
+0.10 reduces operator load. The goal: outside the 7 mandatory gates, at most one code a day. STATUS and REVIEW now show codes per phase and non-gate codes per day, so this can be measured. Report: `docs/release-0.10-report.md`. Design: `docs/DESIGN-0.10-operator-load.md`.
+
+What you will notice:
+- **Fewer inbox items.**
+  - MINOR, low and info findings are carried with an audit line (`.sdlc/carried.md`) instead of reaching you.
+  - The gap critic re-runs only on what changed, is capped at 3 runs a phase, and carries non-security findings below BLOCKER at the cap.
+  - Waivers within their expiry no longer stop a phase from closing itself.
+- **One DECIDE for everything open.** The agent keeps working while work is left. When it stops, you get one message with a `D-n <recommendation>` line per open item. DECIDE takes up to 60 lines.
+- **REOPEN shows its price first.** Send `REOPEN <phase>` without a code: it shows which later phases it would hold. Then send `REOPEN <phase> <reason> <code>`; the coded form is refused without the preview. Later phases are held, and restored when nothing they reference changed.
+- **Risk appetite.** `INIT <id> <code> risk=low real-data=no` sets it for a new product. ADOPT changes it. Under low, the gate may accept a residual that touches no real users' data, and tells you in an fyi item you can revoke.
+- **Pins.** Under a base image pinned by digest, packages may be named without versions. preflight-pins checks the digest, and fetches the package index again before calling a pin gone (MF-101).
+- **Commands forgive formatting:** stray quotes, backticks, case, spacing and a trailing full stop. Every 6-digit code that did not become a recorded action is still spent.
+
+It adds `gate/runcap.py`, `gate/route.py`, `gate/waiverwatch.py`, `gate/appetite.py`, `gate/hold.py` and `tests/rel0100`. The policy, the checker and its Keychain items do not change. The reinstall in step 4 copies the new gate.
+
+Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.10 && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.10.0"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+`gate2` has 300 checks and `rel0100` has 182.
+
+**2b. The monthly pin proposal.** Claude Code's sandbox could not reach the registries (`IncompleteRead`), so 0.10 changes no tool pin. Run the proposal here and keep its output:
+
+```
+cd ~/moadix && /usr/bin/python3 managed/propose_pins.py | tee ~/moadix-scratch/pin-proposal.md
+# every row has a candidate, or "-" with a reason; no row says "could not ask the registry"
+```
+
+Paste the file into a Claude Code session in `~/moadix`. Each candidate's release notes are read for changes to the flags and outputs the gate uses. The accepted bumps are built on their own branch, with new checksums and lockfiles from `fetch_tools.py` and the tools and engine suites, as the next update. Until then the reminder at session start stays.
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.10
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close every Claude Code session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh`. The last line is `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.10.0**.
+
+**6. Check task-tracker.** In a session in `~/task-tracker`:
+- `STATUS` shows `Codes per phase:` and `Risk appetite:`.
+- task-tracker has waivers that expired before this update, so the first gate run files **one** inbox item listing them all, with options `renew-all` and `strict`. No phase is reopened until you answer it. `renew-all` renews each one for 30 days, through the same checks as a WAIVE, and names any it refuses. `strict` reopens the closed phases that relied on them; a mandatory gate among them needs its own REOPEN with a code.
+- Answer it with the other open items in one DECIDE.
+
+**7. Tag.** `cd ~/moadix && git tag -a v0.10.0 -m "MOADIX 0.10.0" && git push origin v0.10.0`.
+
 ## Updating from 0.9.17 to 0.9.18
 
 0.9.18 fixes GF-13: Claude Code updated itself in the background (2.1.337, 2.1.339, 2.1.341, 2.1.346 in a week). Each update left the gate on an unverified version, refusing every operator command until a 75-minute `managed/install.sh` run. Report: `docs/release-0.9.18-report.md`.

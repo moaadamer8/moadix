@@ -753,7 +753,8 @@ def test_misc():
            cmd == contract.coverage_doc() and "coverage" in hlib.load_yaml(
                os.path.join(REPO, "gate", "config", "phase-manifest.yaml"))["always"]["skills"], "")
     pj = json.load(open(os.path.join(REPO, ".claude-plugin", "plugin.json")))
-    record(G, "plugin.json is 0.5.1 or later", pj.get("version", "") >= "0.5.1", pj.get("version"))
+    record(G, "plugin.json is 0.5.1 or later", tuple(int(x) for x in pj.get("version", "0").split(".")) >= (0, 5, 1),  # 0.10: as numbers
+           pj.get("version"))
 
 
 # ------------------------------------------------------------------ 0.6.4: findings of the first product run
