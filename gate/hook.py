@@ -28,10 +28,13 @@ from gate import autoval, opcmd, pretool, session  # noqa: E402
 def main():
     mode = sys.argv[1] if len(sys.argv) > 1 else ""
     if mode == "stop":
-        # Never answers and never fails: a Stop hook that blocked would keep the agent running.
-        # Fail-open is safe here because a missing validator result makes APPROVE refuse.
+        # Never fails: an error allows the stop (fail-open is safe here because a missing validator result makes
+        # APPROVE refuse). 0.10 (item 5): it blocks only the first stop of a turn while work is left (gate/autoval.py).
+        out = None
         with contextlib.suppress(Exception):
-            autoval.on_stop(json.load(sys.stdin))
+            out = autoval.on_stop(json.load(sys.stdin))
+        if out:
+            sys.stdout.write(json.dumps(out))
         return 0
     if mode == "session":
         # Never fails the session start: drift is reported, nothing is blocked (ruling 5).

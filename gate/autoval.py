@@ -43,7 +43,27 @@ def trigger(cwd):
 
 
 def on_stop(hook_input):
+    """0.10 (item 5): the validators start as before; then, while work is left, the first stop of a turn is blocked
+    (the reason names the work); the second is always allowed, so a wrong computation never traps the session. An
+    allowed stop with open items shows the operator the DECIDE message. Returns the hook's answer, or None."""
     trigger(hook_input.get("cwd"))
+    root = state.find_root(hook_input.get("cwd"))
+    if not root:
+        return None
+    from . import inbox, metrics
+    st, problems = state.current_state(root)
+    if problems:
+        return None
+    left = inbox.work_left(root, st)
+    second = bool(hook_input.get("stop_hook_active"))
+    block = bool(left) and not second
+    metrics.note_stop(root, "block" if block else "allow", left, second)
+    if block:
+        return {"decision": "block", "reason": "MOADIX: work is left, so do not stop yet: %s. File what needs the "
+                "operator as an inbox item, take its strict option and continue; stop only when no work is left." %
+                left}
+    msg = inbox.decide_message(root, st)
+    return {"systemMessage": msg} if msg else None
 
 
 def on_request_review(cwd):

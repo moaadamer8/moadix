@@ -23,6 +23,10 @@ Groups (one per design item; each is added red before its fix):
            migration item, and nothing is reopened until it is answered
   appetite item 4: risk appetite none, low or medium (INIT risk=..., ADOPT); residuals accepted as POLICY-ACCEPT plus
            an fyi item within the fixed limits; real users' data decided by the gate; revoke
+  batch    item 5: the Stop hook blocks once per turn while work is left, allows the second stop (logged), and gives
+           the operator the DECIDE message (one D-n line per open item); DECIDE takes up to 60 lines
+  reopen   item 6: REOPEN <ph> is a free preview of the price; a coded REOPEN needs it; the later closed phases are
+           held, then restored, re-validated (SUSPECT) or reset by what changed in the target (the ID index)
 
 Fixtures only: throwaway repos under $TMPDIR, the engine double, the stub checker.
 """
@@ -101,7 +105,7 @@ def stub_line(p, pid, action, pl):
     state.append_line(p, r.stdout.strip())
     if items:
         auto.clear(p, items)
-    state.write_phase(p, state.replay(pid, [json.loads(ln["body"]) for ln in E.ledger(p)]))
+    state.write_phase(p, state.current_state(p)[0])
 
 
 def approve_until(p, pid, target):
@@ -786,7 +790,7 @@ def test_waiver():
 
 def residual(p, name, sev, what, phase, evidence=("sdlc/01-research.md:3",), security=False):
     doc = {"phase": phase, "kind": "finding", "what": what, "evidence": list(evidence), "severity": sev,
-           "finding": "gap-critic.GC-%s-9" % phase, "check": "check-verifiers-%s" % phase,
+           "finding": "check-contract-%s.F9" % phase, "check": "check-contract-%s" % phase,
            "choice": "the finding stays open", "recommendation": "keep",
            "options": [{"key": "keep", "effect": "strict", "text": "the finding stays open"},
                        {"key": "waive", "effect": "waive", "text": "waive it for 30 days"}],
@@ -836,7 +840,7 @@ def test_appetite():
            any("survey sample size" in i.get("what", "") for i in kinds(p, "fyi")), (journal(p), inbox.read(p)))
     st = cur(p)
     record(G, "... and the acceptance works like a waiver of the finding",
-           "gap-critic.GC-1-9" in verify.active_waivers(st), st.get("waivers"))
+           "check-contract-1.F9" in verify.active_waivers(st), st.get("waivers"))
     residual(p, "b1", "blocker", "the research notes contradict the BRD on the owner (sdlc/01-research.md:3)", "1")
     left_only(p, [])
     record(G, "a BLOCKER is never accepted", open_d(p, "contradict the BRD") and not accepted(p, "contradict the BRD"),
@@ -845,22 +849,29 @@ def test_appetite():
     ctx = E.prompt(p, "DECIDE %s\n%s revoke" % (E.fresh(), fy["id"]))
     auto.advance(p)
     record(G, "D-n revoke ends the acceptance and files the residual as an open item",
-           " recorded (ledger seq" in ctx and "gap-critic.GC-1-9" not in verify.active_waivers(cur(p)) and
+           " recorded (ledger seq" in ctx and "check-contract-1.F9" not in verify.active_waivers(cur(p)) and
            open_d(p, "survey sample size"), (ctx[-300:], inbox.read(p)))
-    # after the release, the fixture's BRD does not rule out personal data: the product holds real users' data
-    a, aid, _ = appetite_product("al", "low", "12")
-    residual(a, "r2", "major", "the retro notes do not list the owners of follow-ups (src/app.js:1)", "12",
+    # real users' data: after the release the fixture's BRD does not rule out personal data, so the product holds it
+    # (every phase after the release is a mandatory gate, so a residual there is never accepted anyway); before the
+    # release, the operator's real-data=yes says so
+    from gate import appetite, policy
+    rr, rrid, _ = appetite_product("ar", "low", "12")
+    record(G, "a released product whose phase 0 does not rule out personal data holds real users' data",
+           appetite.holds_real_data(rr, cur(rr), policy.current(rr)) and
+           not appetite.holds_real_data(p, cur(p), policy.current(p)), "")
+    a, aid, _ = appetite_product("al", "low", extra=" real-data=yes")
+    residual(a, "r2", "major", "the research notes do not list the owners of follow-ups (src/app.js:1)", "1",
              evidence=("src/app.js:1",))
     left_only(a, [])
-    record(G, "under low, after release on a product with personal data, the residual is not accepted",
+    record(G, "under low, a residual that touches real users' data (real-data=yes, evidence in src/) is not accepted",
            open_d(a, "owners of follow-ups") and not accepted(a, "owners of follow-ups"), inbox.read(a))
-    mm, mmid, _ = appetite_product("am", "medium", "12")
-    residual(mm, "r3", "major", "the retro notes do not list the owners of follow-ups (src/app.js:1)", "12",
+    mm, mmid, _ = appetite_product("am", "medium", extra=" real-data=yes")
+    residual(mm, "r3", "major", "the research notes do not list the owners of follow-ups (src/app.js:1)", "1",
              evidence=("src/app.js:1",))
-    residual(mm, "r4", "major", "the session token is not rotated after a password change (src/app.js:2)", "12",
+    residual(mm, "r4", "major", "the session token is not rotated after a password change (src/app.js:2)", "1",
              evidence=("src/app.js:2",))
     left_only(mm, [])
-    record(G, "under medium after release, a non-security residual is accepted",
+    record(G, "under medium, a non-security residual on real users' data is accepted",
            accepted(mm, "owners of follow-ups") and not open_d(mm, "owners of follow-ups"), (journal(mm), inbox.read(mm)))
     record(G, "... and a security residual on real data is not (the gate classes it from its words)",
            open_d(mm, "session token") and not accepted(mm, "session token"), inbox.read(mm))
@@ -882,10 +893,11 @@ def test_appetite():
     E.write(f, ".sdlc-proposals/config/policies.yaml", "fix_all: on\nrisk_appetite:\n  level: medium\n")
     ctx = E.prompt(f, "ADOPT %s" % E.fresh())
     residual(f, "r6", "major", "the research notes do not name the survey sample size (sdlc/01-research.md:3)", "1")
-    left_only(f, [])
-    record(G, "a MAJOR under fix-all is never accepted (ADOPT set fix-all and medium)",
-           " recorded (ledger seq" in ctx and open_d(f, "survey sample size") and not accepted(f, "survey sample size"),
-           (ctx[-300:], inbox.read(f)))
+    left_only(f, ["r6.yaml"])
+    errs = inbox.proposal_errors(f)
+    record(G, "a MAJOR under fix-all is never accepted (ADOPT set fix-all and medium): filing already refuses its "
+              "waiver option", " recorded (ledger seq" in ctx and "never offered for waiver" in str(errs) and
+           not accepted(f, "survey sample size"), (ctx[-300:], errs))
     n, nid, _ = appetite_product("an", "none")
     residual(n, "r7", "major", "the research notes do not name the survey sample size (sdlc/01-research.md:3)", "1")
     left_only(n, [])
@@ -893,9 +905,206 @@ def test_appetite():
            not accepted(n, "survey sample size"), inbox.read(n))
 
 
+def stop_hook(p, active=False):
+    return E.hook("stop", {"hook_event_name": "Stop", "session_id": "g2", "cwd": p, "stop_hook_active": active})
+
+
+def stops_log(p):
+    path = os.path.join(p, SD, "metrics", "stops.jsonl")
+    return [json.loads(ln) for ln in open(path)] if os.path.exists(path) else []
+
+
+def wait_fresh(p, label):
+    for _ in range(120):
+        rv = E.prompt(p, "REVIEW %s" % label)
+        if "validators for phase %s: PASS" % label in rv or "validators for phase %s: FAIL" % label in rv:
+            return rv
+        time.sleep(0.5)
+    return rv
+
+
+def test_batch():
+    G = "batch"
+    p, pid = product_at("bt", "1")
+    E.write(p, "sdlc/01-research.md", "# Research\n\n### RD-001 — Storage\n\n- **Status:** DECIDED\n")
+    E.commit(p, "research a check fails on")
+    item(p, "q1", what="the BRD does not say whether archived tasks count (sdlc/00-brd.md:3)")
+    item(p, "q2", key="narrower", what="the BRD does not say who owns an export (sdlc/00-brd.md:3)")
+    E.stop(p)
+    rv = wait_fresh(p, "1")
+    left_only(p, [])
+    rc, out, _err = stop_hook(p)
+    reason = str(out.get("reason") or "")
+    record(G, "with open items that block nothing and a failing validator, the stop is blocked, naming it",
+           "FAIL" in rv and out.get("decision") == "block" and "check-" in reason and "phase 1" in reason,
+           (rv[-300:], out))
+    rc, out2, _err = stop_hook(p, active=True)
+    record(G, "the second stop in the turn is allowed and logged",
+           out2.get("decision") != "block" and any(r.get("decision") == "allow" and r.get("second") for r in
+                                                   stops_log(p)), (out2, stops_log(p)))
+    msg = str(out2.get("systemMessage") or "")
+    ids = [i["id"] for i in inbox.read(p)]
+    record(G, "the stop shows the operator the DECIDE message: one `D-n <recommended key>` line per open item",
+           "DECIDE <code>" in msg and all(("%s %s" % (i["id"], i["recommendation"])) in msg for i in inbox.read(p))
+           and len(ids) == 2, (msg, ids))
+    q, qid = product_at("bp", "1")
+    E.write(q, "sdlc/01-research.md", "# Research\n\n### RD-001 — Storage\n\n- **Status:** DECIDED\n")
+    E.commit(q, "research a check fails on")
+    item(q, "b1", what="the research cannot settle storage without the operator (sdlc/01-research.md:3)",
+         blocks="phase 1")
+    E.stop(q)
+    rv = wait_fresh(q, "1")
+    left_only(q, [])
+    rc, out, _err = stop_hook(q)
+    record(G, "when an open item blocks the phase, every remaining path depends on the operator: the stop is allowed "
+              "and shows the DECIDE message", "FAIL" in rv and out.get("decision") != "block" and
+           "D-1 narrow" in str(out.get("systemMessage") or ""), (rv[-300:], out))
+    n, nid = product_at("bn", "1")
+    rc, out, _err = stop_hook(n)
+    record(G, "with no fresh result yet (the gate starts the validators) and nothing open, the stop is allowed and "
+              "says nothing", rc == 0 and not out, out)
+    r, rid = product_at("bd", "1")
+    for i in range(61):
+        item(r, "x%02d" % i, what="question %d about the BRD (sdlc/00-brd.md:3)" % i)
+    left_only(r, [])
+    its = sorted(inbox.read(r), key=lambda i: i["n"])
+    ctx = E.prompt(r, "DECIDE %s\n" % E.fresh() + "\n".join("%s narrow" % i["id"] for i in its))
+    record(G, "a DECIDE with 61 lines is refused (at most 60)", "NOT recorded" in ctx and "60" in ctx, ctx[-300:])
+    n0 = len(E.ledger(r))
+    ctx = E.prompt(r, "DECIDE %s\n" % E.fresh() + "\n".join("%s narrow" % i["id"] for i in its[:45]))
+    _b, pl = E.payload(r, n0 + 1) if len(E.ledger(r)) > n0 else ({}, {})
+    record(G, "a DECIDE with 45 lines records all 45", " recorded (ledger seq" in ctx and len(pl.get("answers") or [])
+           == 45, ctx[-300:])
+
+
+HOLD_DOCS = {
+    "sdlc/05-lld.md": "# LLD\n\n## Notes\n\nThe store is one file.\n\n## L-1 Store\n\nTasks are kept in one JSON file.\n",
+    "sdlc/06-ux.md": "# UX\n\n## U-1 List screen\n\nThe list shows what L-1 stores.\n",
+    "sdlc/06b-provisioning.md": "# Provisioning\n\n## Notes\n\nNothing is hosted.\n\n## V-1 Owner account\n\n"
+                                "The owner signs in with a local account.\n",
+    "sdlc/07-tasks.md": "# Tasks\n\n## T-1 Store tasks\n\nImplements L-1.\n",
+    "sdlc/08-testing.md": "# Testing\n\n## TS-1 Owner sign-in\n\nTests V-1 and T-1.\n",
+    "sdlc/09-security-report.md": "# Security\n\nNo finding.\n",
+    "src/app.js": "module.exports = 1;\n",
+}
+
+
+def hold_product(name, at):
+    p = E.repo(name, docs=("00-brd.md", "01-research.md"))
+    write_files = dict(HOLD_DOCS)
+    for rel, text in write_files.items():
+        E.write(p, rel, text)
+    E.commit(p, "phase documents")
+    E.init(p, name + "fx")
+    approve_until(p, name + "fx", at)
+    return p, name + "fx"
+
+
+def statuses(p, labels):
+    return {lab: phase_status(p, lab) for lab in labels}
+
+
+def holds(p):
+    return [str(j.get("action")) for j in journal(p) if str(j.get("action")).split(" ")[0] in
+            ("RESTORE", "SUSPECT", "RESET")]
+
+
+def edit(p, rel, old, new):
+    E.write(p, rel, open(os.path.join(p, rel)).read().replace(old, new))
+    E.commit(p, "edit %s" % rel)
+
+
+def test_reopen():
+    G = "reopen"
+    from gate import hold, validation
+    p, pid = hold_product("rh", "10a")
+    n0 = len(E.ledger(p))
+    pv = E.prompt(p, "REOPEN 6b")
+    record(G, "REOPEN 6b without a code is a free preview naming the phases it would hold (7, 8, 9)",
+           all("phase %s" % x in pv for x in ("7", "8", "9")) and "REOPEN 6b <reason> <code>" in pv and
+           len(E.ledger(p)) == n0 and cur(p)["current_phase"] == "10a", pv[-700:])
+    record(G, "... with each phase's closure and whether it can be affected", "APPROVED" in pv and
+           ("can be affected" in pv or "keeps its closure" in pv), pv[-700:])
+    E.reopen_preview = False
+    try:
+        q, qid = hold_product("rq", "10a")
+        ctx = E.prompt(q, "REOPEN 6b the owner account changes %s" % E.fresh())
+        record(G, "a coded REOPEN without a preview of that phase is refused (the code is spent: the burn rule)",
+               "NOT recorded" in ctx and "REOPEN 6b" in ctx and "preview" in ctx and cur(q)["current_phase"] == "10a",
+               ctx[-400:])
+    finally:
+        E.reopen_preview = True
+    ctx = E.prompt(p, "REOPEN 6b the notes change %s" % E.fresh())
+    record(G, "after the preview, REOPEN 6b is recorded; 7, 8 and 9 are held, not reset; 6b is current",
+           " recorded (ledger seq" in ctx and statuses(p, ("7", "8", "9")) == {"7": "HELD", "8": "HELD", "9": "HELD"}
+           and cur(p)["current_phase"] == "6b", (ctx[-300:], statuses(p, ("6b", "7", "8", "9"))))
+    record(G, "... and its reply repeats the price", "7" in ctx and "HELD" in ctx.upper(), ctx[-500:])
+    edit(p, "sdlc/06b-provisioning.md", "Nothing is hosted.", "Nothing is hosted. The app runs on one laptop.")
+    stub_line(p, pid, "APPROVE 6b", {"phase": "6b", "source_commit": head(p)})
+    auto.advance(p)
+    record(G, "a change that alters no ID: 7, 8 and 9 are restored with RESTORE entries; 10a is current again",
+           holds(p) == ["RESTORE 7", "RESTORE 8", "RESTORE 9"] and cur(p)["current_phase"] == "10a" and
+           statuses(p, ("7", "8", "9")) == {"7": "APPROVED", "8": "APPROVED", "9": "APPROVED"},
+           (holds(p), statuses(p, ("7", "8", "9", "10a"))))
+    stub_line(p, pid, "WAIVE x.F1", {"ids": ["x.F1"], "expiry": days(10), "reason": "r", "source_commit": head(p)})
+    last = E.payload(p, len(E.ledger(p)))[1]
+    record(G, "the RESTORE entries are countersigned by the next line",
+           [a for a in (last.get("countersigned") or {}).get("actions") or [] if a.startswith("RESTORE")] ==
+           ["RESTORE 7", "RESTORE 8", "RESTORE 9"], last.get("countersigned"))
+    from gate import auto as gauto
+    ents = [json.loads(ln["body"]) for ln in E.ledger(p)]
+    signed, _probs = gauto.load_signed(p, ents)
+    again = state.replay(pid, ents, [], signed)
+    record(G, "replay from the ledger and the signed journals gives the same phase states",
+           [(x["label"], x["status"]) for x in again["phases"]] == [(x["label"], x["status"]) for x in cur(p)["phases"]],
+           "")
+    # an ID that phase 8 references changes
+    r, rid = hold_product("ri", "10a")
+    E.prompt(r, "REOPEN 6b the owner account changes %s" % E.fresh())
+    edit(r, "sdlc/06b-provisioning.md", "with a local account", "with a passkey")
+    stub_line(r, rid, "APPROVE 6b", {"phase": "6b", "source_commit": head(r)})
+    auto.advance(r)
+    record(G, "an ID phase 8 references changed: 7 (unaffected) is restored, 8 is SUSPECT",
+           holds(r)[:2] == ["RESTORE 7", "SUSPECT 8"] and phase_status(r, "8") == "SUSPECT", holds(r))
+    st = cur(r)
+    record(G, "phase 9, held while anything changed, is never restored without its security validators",
+           hold.classify(r, st, "9")[0] == "suspect", hold.classify(r, st, "9"))
+    orig = validation.read
+    try:
+        validation.read = lambda root, label, st0: ("fresh", {"verdict": "pass", "results": []}, "")
+        verdict = hold.decide_suspect(r, cur(r), "8")
+    finally:
+        validation.read = orig
+    record(G, "a SUSPECT phase whose validators pass on the new commit is restored", verdict == "RESTORE", verdict)
+    E.stop(r)
+    wait_fresh(r, "8")
+    auto.advance(r)
+    record(G, "... and one whose validators fail returns to draft (RESET)", "RESET 8" in holds(r) and
+           phase_status(r, "8") == "draft" and phase_status(r, "9") == "HELD", (holds(r), statuses(r, ("8", "9"))))
+    # a reopen commit that touches src/
+    c, cid = hold_product("rc", "10a")
+    E.prompt(c, "REOPEN 6b the notes change %s" % E.fresh())
+    edit(c, "src/app.js", "1;", "2;")
+    stub_line(c, cid, "APPROVE 6b", {"phase": "6b", "source_commit": head(c)})
+    st = cur(c)
+    record(G, "a reopen commit touching src/ makes every held phase from 7 on directly affected",
+           all(hold.classify(c, st, x)[0] == "suspect" for x in ("7", "8", "9")), [hold.classify(c, st, x)
+                                                                               for x in ("7", "8", "9")])
+    # a mandatory gate directly affected
+    m, mid = hold_product("rm", "7")
+    E.prompt(m, "REOPEN 5 the store changes %s" % E.fresh())
+    edit(m, "sdlc/05-lld.md", "one JSON file", "one SQLite file")
+    stub_line(m, mid, "APPROVE 5", {"phase": "5", "source_commit": head(m)})
+    auto.advance(m)
+    record(G, "REOPEN 5: phase 6, a mandatory gate whose ID reference changed, returns to draft and needs APPROVE",
+           holds(m)[:1] == ["RESET 6"] and phase_status(m, "6") == "draft" and phase_status(m, "6b") == "HELD",
+           (holds(m), statuses(m, ("5", "6", "6b"))))
+
+
 GROUPS = (("format", test_format), ("metrics", test_metrics), ("weaken", test_weaken), ("lane", test_lane),
           ("redact", test_redact), ("caps", test_caps), ("converge", test_converge), ("route", test_route),
-          ("waiver", test_waiver), ("appetite", test_appetite))
+          ("waiver", test_waiver), ("appetite", test_appetite), ("batch", test_batch),
+          ("reopen", test_reopen))
 
 
 def main():

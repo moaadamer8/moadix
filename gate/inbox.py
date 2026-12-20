@@ -58,10 +58,13 @@ import time
 from . import state
 
 KINDS = ("finding", "broken-check", "risk", "unknown", "carry", "collapse", "proposal", "business", "budget",
-         "builder", "auto-refused", "critic-cap")
+         "builder", "auto-refused", "critic-cap", "fyi", "waiver-expired", "waiver-migration")
+# 0.10: kinds only the gate files (an agent's proposal of one is refused); fyi needs no answer and blocks nothing
+GATE_KINDS = ("critic-cap", "fyi", "waiver-expired", "waiver-migration")
 # 0.10 (item 3): extra-run grants one more scoped gap-critic run to a critic item's phase
 SEVERITIES = ("blocker", "major", "minor", "critical", "high", "medium", "low", "info")
-EFFECTS = ("strict", "waive", "proceed-past", "accept-risk", "wider-reading", "other", "extra-run")
+EFFECTS = ("strict", "waive", "proceed-past", "accept-risk", "wider-reading", "other", "extra-run",
+           "renew", "renew-all", "revoke")  # 0.10 (items 4 and 7): the gate's own waiver and acceptance items
 KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 ID = re.compile(r"^D-(\d{1,4})$")
 BLOCKS = re.compile(r"^(?:nothing|all|phase (?:\d{1,2}[a-z]?|B))$")
@@ -188,12 +191,13 @@ def attempts_of(v, name="attempts"):
     return out
 
 
-def validate(doc, phases, fix_all=False):
-    """The normalized item (no id, hash or chain), or InboxError. `fix_all`: the adopted fix-all policy (12.1)."""
+def validate(doc, phases, fix_all=False, gate=False):
+    """The normalized item (no id, hash or chain), or InboxError. `fix_all`: the adopted fix-all policy (12.1).
+    `gate`: an item the gate files itself (add_gate_item)."""
     if not isinstance(doc, dict):
         raise InboxError("an inbox item must be a YAML mapping")
     allowed = {"phase", "kind", "what", "evidence", "choice", "options", "recommendation", "why", "blocks", "check",
-               "finding", "severity", "risk", "security", "attempts"}
+               "finding", "severity", "risk", "security", "attempts"} | ({"waivers", "phases"} if gate else set())
     bad = sorted(str(k) for k in doc if k not in allowed)
     if bad:
         raise InboxError("unknown field(s) %s" % ", ".join(bad))
@@ -202,7 +206,9 @@ def validate(doc, phases, fix_all=False):
         raise InboxError("phase %r is not a phase of this product" % phase)
     kind = str(doc.get("kind") or "")
     if kind not in KINDS:
-        raise InboxError("kind %r is not one of %s" % (kind, ", ".join(KINDS)))
+        raise InboxError("kind %r is not one of %s" % (kind, ", ".join(k for k in KINDS if k not in GATE_KINDS)))
+    if kind in GATE_KINDS and not gate:
+        raise InboxError("kind %s is filed by the gate only" % kind)
     ev = doc.get("evidence") or []
     if not isinstance(ev, list) or len(ev) > 20:
         raise InboxError("evidence must be a list of at most 20 references")
@@ -239,6 +245,8 @@ def validate(doc, phases, fix_all=False):
                                                                 str(doc.get("check") or "").startswith("gap-critic"))):
         raise InboxError("extra-run grants a gap-critic run, so it is offered only on a gap-critic finding (kind finding, "
                          "check gap-critic) or the gate's critic-cap item")
+    if effects & {"renew", "renew-all", "revoke"} and not gate:
+        raise InboxError("renew, renew-all and revoke are the gate's own options (waiver and acceptance items)")
     if "accept-risk" in effects and str(doc.get("risk") or "") != "unfixed-image":
         raise InboxError("only an unfixed image finding (risk: unfixed-image) can be accepted; a code could accept "
                          "no other risk")
@@ -250,7 +258,7 @@ def validate(doc, phases, fix_all=False):
                          "MINOR, low and info are carried by the gate, never filed" % kind)
     attempts = attempts_of(doc.get("attempts"))
     relaxing = sorted(effects & set(RELAXING))
-    if relaxing and not attempts:
+    if relaxing and not attempts and not gate:  # the gate fixes nothing: the rule is the agent's (3.1)
         raise InboxError("an item that offers to %s lists the fix attempts and why each failed (Amendment 5 section "
                          "3.1): attempts: [{fix, rerun, failed}]. Try a fix and re-run the checks first" %
                          " or ".join(relaxing))
@@ -264,7 +272,8 @@ def validate(doc, phases, fix_all=False):
             "check": _text(doc.get("check"), "check", False), "finding": _text(doc.get("finding"), "finding", False),
             "severity": str(sev).lower() if sev is not None else None,
             "risk": _text(doc.get("risk"), "risk", False), "security": bool(doc.get("security")),
-            "attempts": attempts}
+            "attempts": attempts, **({"waivers": [str(x) for x in doc.get("waivers") or []][:60],
+                                      "phases": [str(x) for x in doc.get("phases") or []][:20]} if gate else {})}
 
 
 def proposals(root):
@@ -291,7 +300,7 @@ def ingest(root, st=None):
     st = st or state.unverified_state(root)
     phases = [p["label"] for p in st["phases"]]
     fix_all = policy.current(root)["fix_all"]
-    added, routed = [], []
+    added, routed, accepted = [], [], []
     from . import route
     with _locked(root):
         items = read(root)
@@ -319,6 +328,14 @@ def ingest(root, st=None):
             if route.routed(item):  # 0.10 (item 1): carried by the gate, never a D-n
                 routed.append((rel, item, p))
                 continue
+            try:  # 0.10 (item 4): a residual the risk appetite accepts is an fyi item, not a D-n
+                from . import appetite
+                ok, res = appetite.judge(root, st, item)
+            except Exception:  # noqa: BLE001 - when in doubt, the operator decides
+                ok, res = False, None
+            if ok:
+                accepted.append((rel, item, p, res))
+                continue
             item.update(id="D-%d" % (len(items) + 1), n=len(items) + 1,
                         ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), proposal=rel,
                         after_seq=st.get("ledger_seq"), prev=items[-1]["hash"] if items else "GENESIS")
@@ -337,6 +354,13 @@ def ingest(root, st=None):
         except Exception as e:  # noqa: BLE001 - the proposals stay and say why
             for rel, _it, _p in routed:
                 errs[rel] = "the gate could not carry this %s item: %s" % (_it["severity"], e)
+    for rel, it, p, res in accepted:
+        try:
+            from . import appetite
+            added.append(appetite.accept(root, st, it, rel, res))
+            os.unlink(p)
+        except Exception as e:  # noqa: BLE001 - the proposal stays and says why
+            errs[rel] = "the gate could not record the acceptance: %s" % e
     with contextlib.suppress(OSError):
         os.rmdir(os.path.join(root, PROPOSALS))
     if errs:
@@ -360,7 +384,7 @@ def add_gate_item(root, doc, st=None):
     """0.9.10: an item the gate itself writes (a refused AUTO action becomes an escalation, section 3). The same
     checks as an agent's proposal, then `source: gate`. Returns its id. Raises InboxError on a broken log."""
     st = st or state.unverified_state(root)
-    item = validate(doc, [p["label"] for p in st["phases"]])
+    item = validate(doc, [p["label"] for p in st["phases"]], gate=True)
     with _locked(root):
         items = read(root)
         if check(root, items):
@@ -426,8 +450,9 @@ def view(root, st):
     return [(it, ans.get(it.get("id"))) for it in read(root) if "_malformed" not in it]
 
 
-def open_items(root, st):
-    return [it for it, a in view(root, st) if a is None]
+def open_items(root, st, fyi=False):
+    """Unanswered items. An fyi item needs no answer, so it is left out unless `fyi`."""
+    return [it for it, a in view(root, st) if a is None and (fyi or it.get("kind") != "fyi")]
 
 
 def option(item, key):
@@ -476,6 +501,50 @@ def stop(root, st):
         text += " The DECIDE that would unblock it, with the agent's recommendations: DECIDE <code> / %s (%s)." % (
             " / ".join(lines), "; ".join("%s: %s" % (it["id"], it["why"]) for it in blocking))
     return True, text
+
+
+def work_left(root, st):
+    """0.10 (item 5): what the agent can still do in the current phase, or None when every remaining path depends
+    on the operator. Work is left when the phase's fresh validator result fails on a validator no open item covers
+    (an item naming that check, or blocking the phase), or when a proposal the gate refused waits to be fixed. A
+    phase whose result passes, or is not fresh yet (the gate is running it), leaves no work to stop for."""
+    from . import validation
+    cur = st.get("current_phase")
+    if cur in (None, "done"):
+        return None
+    errs = proposal_errors(root)
+    if errs:
+        return "inbox proposal(s) the gate refused: %s" % "; ".join("%s: %s" % kv for kv in sorted(errs.items())[:3])
+    status, data, _d = validation.read(root, cur, st)
+    if status != "fresh" or (data or {}).get("verdict") == "pass":
+        return None
+    op = open_items(root, st)
+    if any(it["blocks"] in ("all", "phase %s" % cur) and it["phase"] == cur for it in op):
+        return None
+    covered = {it.get("check") for it in op if it.get("check")}
+    failing = [r["validator"] for r in data.get("results") or [] if r.get("result") in ("fail", "unknown", "stale")
+               and r["validator"] not in covered]
+    if not failing:
+        return None
+    return "phase %s: %d validator(s) failing (%s) and no open item blocks the phase" % (
+        cur, len(failing), ", ".join(failing[:6]))
+
+
+def decide_message(root, st):
+    """The DECIDE message for the operator: every open item with its options and the agent's recommendation, and
+    one line to copy per item. None when nothing is open."""
+    op = open_items(root, st)
+    if not op:
+        return None
+    lines = ["MOADIX: %d decision(s) wait for you. Answer them all with one code:" % len(op), "", "DECIDE <code>"]
+    lines += ["%s %s" % (it["id"], it["recommendation"]) for it in op[:60]]
+    lines += ["", "The items (recommended option first; change a line's key to choose another):"]
+    for it in op[:60]:
+        lines.append("- %s (phase %s, %s): %s. Options: %s." % (
+            it["id"], it["phase"], it["kind"], it["what"], ", ".join(
+                "%s%s" % (o["key"], " (recommended)" if o["key"] == it["recommendation"] else "")
+                for o in it["options"])))
+    return "\n".join(lines)
 
 
 def review_text(root, st, label):

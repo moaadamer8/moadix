@@ -7,6 +7,7 @@ reached the ledger (a gate rule refused the command, or its format was wrong) ar
 .sdlc/metrics/codes.jsonl, which the prompt hook appends to: time, verb, phase, outcome and whether a code was typed;
 never the code or the message. No decision reads this file; it is for measurement only.
 """
+import contextlib
 import datetime
 import hashlib
 import json
@@ -72,6 +73,16 @@ def _label(pl, current):
     ph = pl.get("phase") if isinstance(pl.get("phase"), str) else None
     label = ph or current or "?"
     return ("%s/%s" % (pl["feature"], label)) if isinstance(pl.get("feature"), str) else label
+
+
+def note_stop(root, decision, left, second):
+    """0.10 (item 5): every Stop decision, in .sdlc/metrics/stops.jsonl."""
+    with contextlib.suppress(OSError):
+        d = os.path.join(root, state.SDLC, DIR)
+        os.makedirs(d, exist_ok=True)
+        with open(os.path.join(d, "stops.jsonl"), "a") as f:
+            f.write(json.dumps({"ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "decision": decision,
+                                "work_left": left, "second": second}, sort_keys=True) + "\n")
 
 
 def recorded(root, st):

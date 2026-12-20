@@ -322,6 +322,20 @@ def _scope_phase(st, label):
     return next((p for p in st["phases"] if p["label"] == label), None)
 
 
+def waiver_hold(st, label):
+    """(reasons, relied). 0.10 (item 7): a waiver within its expiry no longer holds auto-close, whatever command
+    granted it; the close lists each one recorded in the phase, with its expiry (gate/waiverwatch.py warns before
+    it expires and files a gate item when a closed phase loses one)."""
+    from . import verify
+    aw = verify.active_waivers(st)
+    wpay = st.get("_waiver_payload") or {}
+    exp = {str(w.get("id")): w.get("expiry") for w in st.get("waivers") or []}
+    relied = [{"id": wid, "expiry": exp.get(wid)} for wid in sorted(aw)
+              if (wpay.get(wid) or {}).get("phase_at") == label and
+              (wpay.get(wid) or {}).get("feature") == st.get("feature")]
+    return [], relied
+
+
 def clean(root, st, label):
     """(reasons, extras). No reasons: phase `label` is clean on the current commit and may auto-close.
     extras: the validation the close rests on, the carries it settles and the weakening flags."""
@@ -366,13 +380,13 @@ def clean(root, st, label):
                             "results": [{"validator": r["validator"], "result": r["result"],
                                          "exit_code": r.get("exit_code")} for r in data.get("results") or []],
                             "minor": data.get("minor"), "minor_file": data.get("minor_file")}
-    # no exception: no waiver recorded while this phase was current (a PROCEED-PAST would have closed it)
+    # 0.10 (item 7): a waiver within its expiry does not hold the phase; the close lists the ones it relies on
     aw = verify.active_waivers(st)
     wpay = st.get("_waiver_payload") or {}
-    mine = sorted(wid for wid in aw if (wpay.get(wid) or {}).get("phase_at") == label and
-                  (wpay.get(wid) or {}).get("feature") == st.get("feature") and not (wpay.get(wid) or {}).get("decided"))
-    if mine:
-        reasons.append("waiver(s) recorded in this phase: %s" % ", ".join(mine))
+    hold, relied = waiver_hold(st, label)
+    reasons += hold
+    if relied:
+        extras["waivers_relied_on"] = relied
     decided = sorted(wid for wid in aw if (wpay.get(wid) or {}).get("phase_at") == label and
                      (wpay.get(wid) or {}).get("decided"))
     if decided:  # 0.9.1: waived by the operator's DECIDE answer: nothing awaits the operator
@@ -600,6 +614,12 @@ def advance(root):
             from . import route
             if route.carry_closed(root):
                 route.render(root)
+        with contextlib.suppress(Exception):  # 0.10 (item 7): waiver warnings, expiries and the migration item
+            from . import waiverwatch
+            waiverwatch.run(root)
+        with contextlib.suppress(Exception):  # 0.10 (item 4): a revoked acceptance is an open item again
+            from . import appetite
+            appetite.refile_revoked(root)
         if settings(root) is None:
             return written
         with _locked(root):

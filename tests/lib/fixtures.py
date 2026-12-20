@@ -15,6 +15,7 @@ import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -122,7 +123,15 @@ class Env(object):
             out = {"_raw": r.stdout}
         return r.returncode, out, r.stderr
 
+    # 0.10 (item 6, D5): a coded REOPEN needs the free preview of the same phase first. The fixture sends it, as the
+    # operator would; a suite that tests the refusal sets reopen_preview = False.
+    reopen_preview = True
+
     def prompt(self, cwd, text):
+        m = re.match(r"^\s*REOPEN (\S+) .*\b\d{6}\s*$", text or "", re.S)
+        if m and self.reopen_preview:
+            self.hook("prompt", {"hook_event_name": "UserPromptSubmit", "session_id": "g2", "cwd": cwd,
+                                 "prompt": "REOPEN %s" % m.group(1)})
         rc, out, err = self.hook("prompt", {"hook_event_name": "UserPromptSubmit", "session_id": "g2", "cwd": cwd,
                                             "prompt": text})
         ctx = (out.get("hookSpecificOutput") or {}).get("additionalContext", "")

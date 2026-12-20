@@ -59,7 +59,8 @@ COMMANDS = [
     ("UNCARRY", re.compile(r"^UNCARRY (?P<id>(?:GC|CARRY)-[A-Za-z0-9_.-]{1,64})" + CODE + r"$")),
     ("PROCEED-PAST", re.compile(r"^PROCEED-PAST " + PH + r" (?P<reason>" + TEXT + r")" + CODE + r"$")),
     ("PARK", re.compile(r"^PARK" + CODE + r"$")),
-    ("INIT", re.compile(r"^INIT " + PID + CODE + r"$")),
+    ("INIT", re.compile(r"^INIT " + PID + CODE + r"(?: risk=(?P<risk>[A-Za-z]{1,16}))?"
+                        r"(?: real-data=(?P<rd>[A-Za-z]{1,8}))?$")),  # 0.10 (item 4): the risk appetite
     ("FEATURE", re.compile(r"^FEATURE " + PID + CODE + r"$")),
     ("HOTFIX", re.compile(r"^HOTFIX " + PID + CODE + r"$")),  # 0.9.11 (Amendment 4 section 1)
     ("COLLAPSE", re.compile(r"^COLLAPSE " + PH + CODE + r"$")),
@@ -71,7 +72,7 @@ COMMANDS = [
 # 0.9.1 (Amendment 5 12.4): DECIDE <code>, then one line per inbox item, `D-n <option key>`, in the same message
 DECIDE_RX = re.compile(r"^DECIDE (?P<code>\d{6})(?P<lines>(?:\n[ \t]*D-\d{1,4}[ \t]+[a-z0-9][a-z0-9-]{0,39}[ \t]*)+)$")
 DECIDE_LINE = re.compile(r"^[ \t]*(D-\d{1,4})[ \t]+([a-z0-9][a-z0-9-]{0,39})[ \t]*$")
-DECIDE_MAX = 30
+DECIDE_MAX = 60  # 0.10 (item 5): the operator answers everything open under one code
 VERBS = {name for name, _ in COMMANDS} | {"DECIDE"}
 USAGE = {
     "APPROVE": "APPROVE <phase> [HF-<id>] [WITH-WAIVERS] <code>",
@@ -81,7 +82,7 @@ USAGE = {
     "UNCARRY": "UNCARRY <GC id or CARRY id> <code>",
     "PROCEED-PAST": "PROCEED-PAST <phase> <reason> <code>",
     "PARK": "PARK <code>",
-    "INIT": "INIT <product-id> <code>",
+    "INIT": "INIT <product-id> <code> [risk=none|low|medium] [real-data=yes|no]",
     "FEATURE": "FEATURE <feature-id> <code>",
     "HOTFIX": "HOTFIX <hotfix-id> <code>",
     "COLLAPSE": "COLLAPSE <phase> <code>",
@@ -94,7 +95,7 @@ USAGE = {
 # 0.7.1 (task-tracker MF-4): what each command does, for the README's table, which
 # command_table() generates from USAGE and this map (tests/rel071 checks they agree).
 HELP = {
-    "INIT": "Starts a product: creates `.sdlc/` at the repo root and the first ledger line.",
+    "INIT": "Starts a product: creates `.sdlc/` at the repo root and the first ledger line. `risk=` sets the risk appetite (none when left out); `real-data=yes` says the product already holds real users' data.",
     "STATUS": "Shows the gate's state. It starts with `INTEGRITY OK` when the ledger and state verify.",
     "REVIEW": "Read-only. Shows the latest validator result for a phase and its digest.",
     "APPROVE": "Approves a phase. Refused, with the findings, unless the phase's validators passed on the current "
@@ -647,6 +648,8 @@ def _decide_gate(root, st, answers, payload, message):
     pol = policy.current(root)
     phases = {p["label"]: p for p in st["phases"]}
     out, waivers, reopen, issues, seen = [], [], [], {}, set()
+    reopen_items, needs_code, refused, revoked = [], [], [], []  # 0.10 (items 4 and 7)
+    wpay = st.get("_waiver_payload") or {}
     for did, key in answers:
         if did in seen:
             return "%s is named twice" % did
@@ -665,7 +668,43 @@ def _decide_gate(root, st, answers, payload, message):
             if it.get(k):
                 rec[k] = it[k]
         out.append(rec)
+        if eff == "strict" and it.get("source") == "gate" and it["kind"] in ("waiver-expired", "waiver-migration"):
+            # 0.10 (item 7): the waivers stay expired, so each closed phase that relied on one is reopened
+            for lab in it.get("phases") or []:
+                ph = phases.get(lab)
+                if not ph or ph["status"] not in state.DONE:
+                    continue
+                if lab in auto.MANDATORY:
+                    needs_code.append(lab)
+                    continue
+                issue = "waiver:%s" % ",".join(it.get("waivers") or [did])
+                n = (st.get("_reopen_cycles") or {}).get(issue, 0)
+                if n >= R6_CYCLES:
+                    return "%s would reopen phase %s for %s a fourth time (R6)" % (did, lab, issue)
+                reopen.append(lab)
+                reopen_items.append(did)
+                issues[issue] = n + 1
+            continue
         if eff == "strict":
+            continue
+        if eff in ("renew", "renew-all"):  # 0.10 (item 7): 30 more days, through the checks of WAIVE
+            for wid in it.get("waivers") or []:
+                w = {"id": wid, "owner": WAIVE_DEFAULT_OWNER, "scope": "phase-%s" % it["phase"],
+                     "expiry": (datetime.date.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat(),
+                     "reason": "DECIDE %s %s" % (did, key)}
+                why = _renew_gate(root, st, dict(w), pol)
+                if why:
+                    if eff == "renew":
+                        return "%s: %s" % (did, why)
+                    refused.append({"id": wid, "why": why})
+                    continue
+                waivers.append(dict(w, phase=(wpay.get(wid) or {}).get("phase_at") or it["phase"], decided=did,
+                                    renews=True))
+            continue
+        if eff == "revoke":  # 0.10 (item 4): the policy acceptance ends; the residual is an open item again
+            if it.get("kind") != "fyi" or not it.get("finding"):
+                return "%s is not a policy acceptance, so there is nothing to revoke" % did
+            revoked.append({"finding": it["finding"], "item": did})
             continue
         if eff == "extra-run":  # 0.10 (item 3): one more scoped critic run in the phase's current epoch
             ph = phases.get(it["phase"])
@@ -715,11 +754,18 @@ def _decide_gate(root, st, answers, payload, message):
     payload["phase"] = st["current_phase"]
     if waivers:
         payload["waivers"] = waivers
+    if refused:
+        payload["renew_refused"] = refused
+    if revoked:
+        payload["revoked"] = revoked
+    if needs_code:
+        payload["reopen_needs_code"] = sorted(set(needs_code))
     if reopen:
         ids = {p["label"]: p["id"] for p in st["phases"]}
         target = min(reopen, key=lambda x: ids.get(x, 99))
-        payload["reopen"] = {"phase": target, "items": [a["id"] for a in out if a["phase"] in reopen and
-                                                        a["effect"] != "strict"],
+        payload["reopen"] = {"phase": target, "items": [a["id"] for a in out if (a["phase"] in reopen and
+                                                                                a["effect"] != "strict") or
+                                                        a["id"] in reopen_items],
                              "issues": sorted(issues), "cycles": issues}
     return None
 
@@ -1092,6 +1138,80 @@ def _waive_gate(root, g, extra=None):
     return None
 
 
+RESIDUALS_SEEN = os.path.join("cache", "release-residuals-seen.json")
+
+
+def _residual_key(a):
+    r = a.get("residual") or {}
+    return "%s@%s" % (r.get("finding"), a.get("ts"))
+
+
+def _residuals_text(res):
+    return "; ".join("%s (%s, %s, phase %s, expires %s): %s" % (
+        a["residual"].get("finding"), a["residual"].get("severity"), a["residual"].get("class"), a.get("phase"),
+        a["residual"].get("expiry"), str(a["residual"].get("what") or "")[:200]) for a in res)
+
+
+def _residuals_review(root, st):
+    """0.10 (item 4): REVIEW 11 lists the security, privacy and tenant-isolation residuals the risk appetite
+    accepted, and notes that the operator has seen them (APPROVE 11 requires it)."""
+    from . import appetite
+    res = appetite.security_residuals(st)
+    if not res:
+        return ""
+    with contextlib.suppress(OSError):
+        p = os.path.join(root, state.SDLC, RESIDUALS_SEEN)
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        with open(p + ".tmp", "w") as f:
+            json.dump({"seen": [_residual_key(a) for a in res], "at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                                                      time.gmtime())}, f)
+        os.replace(p + ".tmp", p)
+    return ("; security residuals accepted under the risk appetite (APPROVE 11 records them; D-n revoke undoes one): "
+            "%s" % _residuals_text(res))
+
+
+def _residuals_gate(root, st, payload):
+    """Refusal or None: APPROVE 11 only after REVIEW 11 has shown every accepted security residual."""
+    from . import appetite
+    res = appetite.security_residuals(st)
+    if not res:
+        return None
+    try:
+        with open(os.path.join(root, state.SDLC, RESIDUALS_SEEN)) as f:
+            seen = set(json.load(f).get("seen") or [])
+    except (OSError, ValueError):
+        seen = set()
+    unseen = [a for a in res if _residual_key(a) not in seen]
+    if unseen:
+        return ("the risk appetite accepted security residual(s) you have not been shown: %s. Send REVIEW 11 to see "
+                "them (and revoke any with DECIDE), then APPROVE 11" % _residuals_text(unseen))
+    payload["security_residuals"] = [dict(a["residual"], phase=a.get("phase")) for a in res]
+    return None
+
+
+def _renew_gate(root, st, w, pol):
+    """0.10 (item 7): refusal or None for renewing waiver `w` for 30 days. The finding was judged when a code first
+    waived it; what can have changed is the policy and the expiry rules. A gap-critic finding of a closed phase has no
+    current evidence, so its severity comes from the critic registry: a BLOCKER is never renewed, nor a MAJOR under
+    fix-all, nor (under fix-all) a finding the registry no longer holds. Every other id takes WAIVE's own checks."""
+    from . import critic
+    m = VERIFIER_FINDING.match(w["id"])
+    if m and m.group("role") == "gap-critic" and critic.GC_ID.match(m.group("fid")):
+        gid = m.group("fid")
+        label = gid.split("-")[1]
+        try:
+            sev = str(((critic.load(root, st, label).get("findings") or {}).get(gid) or {}).get("severity") or "")
+        except Exception:  # noqa: BLE001 - an unreadable registry is unknown, handled below
+            sev = ""
+        if sev == "BLOCKER":
+            return "%s is a BLOCKER, which is never waived" % w["id"]
+        if pol["fix_all"] and sev in ("MAJOR", "CARRY", ""):
+            return ("%s %s, and the fix-all policy is on: it is fixed, never waived" % (
+                w["id"], "is a MAJOR" if sev else "is no longer in the critic's register (its severity is unknown)"))
+        return None
+    return _waive_gate(root, w, {})
+
+
 # ---------------------------------------------------------------- 0.7.3: waiver defaults and proposals (item 5)
 WAIVE_DEFAULT_OWNER = "operator"
 WAIVE_DEFAULT_DAYS = 30
@@ -1426,6 +1546,11 @@ def _park_execute(root, spec):
 
 def _init(message, g, cwd):
     pid, code = g["id"], g["code"]
+    risk, rd = (g.get("risk") or "none").lower(), (g.get("rd") or "no").lower()
+    if risk not in ("none", "low", "medium") or rd not in ("yes", "no"):
+        _burn_all(message)
+        return _ctx("INIT NOT recorded: risk= takes none, low or medium (none when left out), and real-data= takes yes "
+                    "or no. Nothing changed; the code is spent. Send INIT %s <new code> risk=low, for example." % pid)
     if state.find_root(cwd):
         _burn_all(message)
         return _ctx("INIT NOT recorded: %s is already inside the MOADIX product at %s. Nothing changed; the code "
@@ -1452,7 +1577,7 @@ def _init(message, g, cwd):
     except (state.GateError, OSError) as e:
         _burn_all(message)
         return _ctx("INIT NOT recorded: %s. Nothing changed; the code is spent." % e)
-    payload = {"product": pid, "source_commit": _git_head(root)}
+    payload = {"product": pid, "source_commit": _git_head(root), "risk": risk, "real_data": rd == "yes"}
     if mode == "onboarding":
         payload.update(mode="onboarding", code_files=code_files)
     rc, out = state.run_checker(["record", "--product", pid, "--action", "INIT %s" % pid, "--code", code,
@@ -1476,8 +1601,10 @@ def _init(message, g, cwd):
                     "citing the code (path:line), from the templates of /moadix:baseline. APPROVE B <code> approves the "
                     "baseline; from then on every change is a feature cycle (FEATURE <id> <code>). %s Tell the "
                     "operator it was recorded." % (pid, root, code_files, bm))
-    return _ctx("INIT %s recorded (ledger seq 1): %s/.sdlc created; the current phase is %s. %s Tell the operator it "
-                "was recorded." % (pid, root, st["current_phase"], bm))
+    return _ctx("INIT %s recorded (ledger seq 1): %s/.sdlc created; the current phase is %s. Risk appetite: %s%s. %s "
+                "Tell the operator it was recorded." % (pid, root, st["current_phase"], risk,
+                                                         "; the product holds real users' data" if rd == "yes" else "",
+                                                         bm))
 
 
 NOT_CODE = re.compile(r"^(?:README[^/]*|LICENSE[^/]*|CHANGELOG[^/]*|CLAUDE\.md|\.gitignore|\.gitattributes|"
@@ -1687,6 +1814,9 @@ def _handle(hook_input):
             pol = policy.current(root)
             if pol["adopted"]:
                 val += " Policies: %s." % policy.describe(pol)
+            else:  # 0.10 (item 4): the level INIT set
+                val += " Risk appetite: %s%s." % (pol.get("level", "none"), "; real users' data: yes" if
+                                                  pol.get("real_user_data") else "")
             val += inbox.status_text(root, st)
             with contextlib.suppress(Exception):  # STATUS always answers
                 from . import metrics
@@ -1718,6 +1848,8 @@ def _handle(hook_input):
         head = "REVIEW %s (%s): status %s; source commit %s; open waivers %d" % (
             ph["label"] + (" " + st["_view"] if st.get("_view") else ""), ph["name"], ph["status"],
             _git_head(root) or "none", len(st["waivers"]))
+        if ph["label"] == pathmap.RELEASE and not problems:
+            head += _residuals_review(root, st)
         if problems:
             return _ctx("%s; gate state failed its integrity check (%s), so validators were not run. Relay this to "
                         "the operator verbatim." % (head, "; ".join(problems)))
@@ -1790,6 +1922,8 @@ def _handle(hook_input):
     if not why and name in ("APPROVE", "PROCEED-PAST", "COLLAPSE") and st.get("_owed"):
         from . import hotfix  # 0.9.12: the resumed feature closes no phase until it holds the hotfix's change
         why = hotfix.owed_reason(root, st)
+    if not why and name == "APPROVE" and g["phase"] == pathmap.RELEASE:
+        why = _residuals_gate(root, st, payload)  # 0.10 (item 4): every accepted security residual, seen first
     if not why and name == "COLLAPSE":
         extra, why = _collapse_gate(root, st, g["phase"])
         if extra:
@@ -1961,6 +2095,9 @@ def _handle(hook_input):
     payload["inbox"] = inbox.head(inbox.read(root))
     if name == "DECIDE":
         action = "DECIDE " + " ".join("%s=%s" % (i, k) for i, k in g["answers"])
+        if len(action) > 480:  # 0.10 (item 5): up to 60 answers; the checker takes 512 characters, the payload has all
+            action = "DECIDE %d answers, %s=%s to %s=%s (each in the payload)" % (
+                len(g["answers"]), g["answers"][0][0], g["answers"][0][1], g["answers"][-1][0], g["answers"][-1][1])
     else:
         action = message.strip()[: -len(code) - 1]  # the command without its code
     prod = state.load_product(root)
@@ -2100,6 +2237,13 @@ def _handle(hook_input):
         if payload.get("unfixed_accepted"):
             nxt += " It accepts %d unfixed High/Critical image finding(s) as residual risk (set sha256 %s)." % (
                 len(payload["unfixed_accepted"]["findings"]), payload["unfixed_accepted"]["sha256"][:12])
+        for r0 in payload.get("renew_refused") or []:
+            nxt += " Not renewed (it stays expired): %s: %s." % (r0["id"], r0["why"])
+        if payload.get("revoked"):
+            nxt += " Revoked: %s; each is an open inbox item again." % ", ".join(r["finding"] for r in payload["revoked"])
+        if payload.get("reopen_needs_code"):
+            nxt += " Phase %s is a mandatory gate: REOPEN %s <reason> <code> reopens it." % (
+                ", ".join(payload["reopen_needs_code"]), payload["reopen_needs_code"][0])
         if payload.get("reopen"):
             ro = payload["reopen"]
             nxt += " Phase %s is reopened for %s (AUTO-REOPEN; correction cycles so far: %s)." % (

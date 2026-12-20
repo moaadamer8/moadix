@@ -72,7 +72,7 @@ Open Claude Code in a product's git repo and type these **as the whole message**
 <!-- operator commands: generated from gate/opcmd.py (USAGE, HELP) by command_table(); do not edit -->
 | Command | What it does |
 |---|---|
-| `INIT <product-id> <code>` | Starts a product: creates `.sdlc/` at the repo root and the first ledger line. |
+| `INIT <product-id> <code> [risk=none|low|medium] [real-data=yes|no]` | Starts a product: creates `.sdlc/` at the repo root and the first ledger line. `risk=` sets the risk appetite (none when left out); `real-data=yes` says the product already holds real users' data. |
 | `STATUS` | Shows the gate's state. It starts with `INTEGRITY OK` when the ledger and state verify. |
 | `REVIEW <phase> [HF-<id>]` | Read-only. Shows the latest validator result for a phase and its digest. |
 | `APPROVE <phase> [HF-<id>] [WITH-WAIVERS] <code>` | Approves a phase. Refused, with the findings, unless the phase's validators passed on the current commit. With WITH-WAIVERS it also records, under the same code, exactly the waivers the agent proposed in `.sdlc-proposals/waivers.yaml` (REVIEW shows them); refused if one names a BLOCKER or an unknown id. `APPROVE 12 HF-<id>` approves the follow-up of a hotfix that paused a feature, while the feature runs. |

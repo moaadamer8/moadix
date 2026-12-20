@@ -11,6 +11,8 @@
                            covered by a DECIDE answer (effect proceed-past) on a broken-check inbox item for that
                            check; never a phase-9 security check
     risk_appetite:
+      level: low           0.10 (item 4): none, low or medium; set at INIT (risk=...), changed here by ADOPT. Under
+                           low or medium the gate accepts the agent's residuals within fixed limits (gate/appetite.py)
       auto_accept: [unfixed-image]
                            the risks the gate may accept on the operator's behalf (POLICY-ACCEPT, gate/auto.py).
                            Only `unfixed-image` exists: the one risk a code accepts today (APPROVE 9, 0.8.2).
@@ -27,7 +29,8 @@ import re
 from . import pathmap, state
 
 CONFIG = "policies.yaml"
-KEYS = ("fix_all", "no_skipping", "risk_appetite")
+KEYS = ("fix_all", "no_skipping", "risk_appetite", "real_user_data")
+LEVELS = ("none", "low", "medium")
 ACCEPT_KINDS = ("unfixed-image",)
 SETTING_PHASES = (pathmap.BRD, pathmap.THREAT_MODEL)
 NO_PERSONAL = re.compile(r"^\s*[-*]\s*\*\*Customer personal data:\*\*\s*(?:none|no)\b", re.I | re.M)
@@ -77,10 +80,17 @@ def validate(doc, root):
         raise PolicyError("policies.yaml: unknown key(s) %s (allowed: %s)" % (", ".join(bad), ", ".join(KEYS)))
     out = {"fix_all": _onoff(doc.get("fix_all"), "fix_all"), "no_skipping": _onoff(doc.get("no_skipping"),
                                                                                     "no_skipping"), "auto_accept": []}
+    if "real_user_data" in doc:
+        out["real_user_data"] = _onoff(doc.get("real_user_data"), "real_user_data")
     ra = doc.get("risk_appetite")
     if ra not in (None, "none", "off"):
-        if not isinstance(ra, dict) or sorted(ra) != ["auto_accept"]:
-            raise PolicyError("policies.yaml: risk_appetite takes one key, auto_accept (a list, or none)")
+        if not isinstance(ra, dict) or not ra or any(k not in ("auto_accept", "level") for k in ra):
+            raise PolicyError("policies.yaml: risk_appetite takes level (none, low or medium) and auto_accept (a "
+                              "list, or none)")
+        if "level" in ra:
+            if str(ra["level"]) not in LEVELS:
+                raise PolicyError("policies.yaml: risk_appetite.level must be none, low or medium")
+            out["level"] = str(ra["level"])
         acc = ra.get("auto_accept")
         if acc in (None, "none", "off"):
             acc = []
@@ -110,7 +120,20 @@ def proposal_path(root):
 
 
 def current(root):
-    """The adopted policies (all off when none is adopted, or the adopted file no longer validates)."""
+    """The adopted policies (all off when none is adopted, or the adopted file no longer validates). 0.10: `level`
+    and `real_user_data` come from the adopted file when it sets them, else from INIT's line."""
+    out = _current(root)
+    init = {}
+    try:
+        init = state.unverified_state(root).get("_risk_init") or {}
+    except Exception:  # noqa: BLE001 - no readable state: the strictest values
+        init = {}
+    out.setdefault("level", init.get("level") or "none")
+    out.setdefault("real_user_data", bool(init.get("real_data")))
+    return out
+
+
+def _current(root):
     off = {"fix_all": False, "no_skipping": False, "auto_accept": [], "adopted": False, "sha256": None}
     from . import adopt
     rel = os.path.relpath(path(root), root)
@@ -128,6 +151,6 @@ def current(root):
 
 
 def describe(p):
-    return "fix-all %s, no-skipping %s, risk appetite %s" % (
-        "on" if p["fix_all"] else "off", "on" if p["no_skipping"] else "off",
-        ", ".join(p["auto_accept"]) or "none")
+    return "fix-all %s, no-skipping %s, risk appetite: %s (auto-accept %s)%s" % (
+        "on" if p["fix_all"] else "off", "on" if p["no_skipping"] else "off", p.get("level", "none"),
+        ", ".join(p["auto_accept"]) or "none", "; real users' data: yes" if p.get("real_user_data") else "")

@@ -239,9 +239,12 @@ def test_not_clean():
                "reason": "fixture", "source_commit": head(p)})
     run_phase(p, "1")
     time.sleep(2)
-    rv = E.prompt(p, "REVIEW 1")
-    record(G, "a waiver recorded in the phase keeps it open, and REVIEW names it",
-           phase_status(p, "1") == "draft" and "waiver(s) recorded in this phase: gap-critic.GC-1-9" in rv, rv[-500:])
+    # 0.10 (item 7, the operator's ruling): a waiver within its expiry no longer holds auto-close; the close lists it
+    closes = [j for j in journal(p) if str(j.get("action")).startswith("AUTO-CLOSE 1")]
+    record(G, "0.10: a waiver recorded in the phase does not keep it open; the AUTO-CLOSE lists it with its expiry",
+           phase_status(p, "1") == "AUTO-CLOSED" and closes and
+           {"id": "gap-critic.GC-1-9", "expiry": "2099-01-01"} in (closes[-1]["payload"].get("waivers_relied_on") or []),
+           (phase_status(p, "1"), closes))
     # a pending proposal
     p = product("prp", "prpfx")
     approve_until(p, "prpfx", "1")

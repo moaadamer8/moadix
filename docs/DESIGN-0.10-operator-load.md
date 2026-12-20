@@ -207,6 +207,14 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - a MAJOR under fix-all is never accepted;
 - `D-n revoke` reopens the item.
 
+**Decisions made while building (step 5).**
+- **The level is stored on INIT's line** (`risk`, `real_data` in its payload), not written to `policies.yaml`. Every adopted config is checked against the line that adopted it, and INIT adopts none. `policy.current` reads the level from the adopted `policies.yaml` when it sets `risk_appetite.level` (or `real_user_data`), else from INIT.
+- **`INIT ... risk=high`** is refused, and the code is spent: the burn rule (item 10, D7 replaced) covers every refused line. The design's "without spending the code" predates that decision.
+- **What a residual is, concretely:** a finding or risk item of the current phase, with a finding id, its fix attempts and a waive option. The acceptance must also pass WAIVE's own checks for that id, so a gap-critic finding needs current evidence.
+- **The phase-11 rule.** Phases 11b and 12 are mandatory gates, so after the release no residual is accepted in the product's own phases; post-release residuals arise in feature cycles. Before the release, `APPROVE 11` is refused (the code is spent) until `REVIEW 11` has shown every accepted security, privacy or tenant-isolation residual. The APPROVE then records them (`security_residuals`). The operator types no extra id: REVIEW is free.
+- **The fix-all case** is refused one step earlier than designed: under fix-all, filing already refuses a MAJOR that offers a waiver.
+- **Revoke** ends the waiver the acceptance granted, and the gate files the residual again as an open gate item (kind finding, the strict option first).
+
 ## 5. Batching: the agent stops only when no work is left
 
 **Today.** Amendment 5 section 12.5 says the run stops only when every path depends on an open item. DECIDE takes up to 30 lines (`opcmd.py:74`). Nothing enforces the stop rule, and the agent stopped on single items.
@@ -230,6 +238,14 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - the stop context holds one `D-n key` line per open item;
 - a DECIDE with 45 lines records all 45;
 - 61 lines is refused without spending the code.
+
+**Decisions made while building (step 6).**
+- **What counts as work left.** Two things: a refused inbox proposal waiting to be fixed, and a fresh failing validator result where some failing validator is covered by no open item (none names that check, and none blocks the phase). A passing result, a result not fresh yet (the gate has just started the validators), an open item blocking the phase, a finished phase or an integrity failure all allow the stop. A mandatory gate that is ready has a passing result, so it allows the stop.
+- **The stop report goes to the operator directly**, as the Stop hook's `systemMessage`. When an allowed stop leaves open items, the message holds `DECIDE <code>` and one `D-n <recommended key>` line per item, then the items with their options. A stop with nothing open says nothing, so gate2's "the Stop hook never answers" still holds for such a product.
+- **Every Stop decision is logged** in `.sdlc/metrics/stops.jsonl` (block or allow, the work left, and whether it was the turn's second stop). Any error allows the stop.
+- **A 61-line DECIDE is refused, and the code is spent** (the burn rule, item 10).
+- **Long DECIDE lines.** The checker takes an action of at most 512 characters, and 60 answers do not fit. A DECIDE longer than 480 characters records the summary action `DECIDE <n> answers, <first> to <last>`; every answer is in the signed payload, as before. The checker is not changed.
+- The rule is said once in `commands/request-review.md` and once in the generated inbox guidance.
 
 ## 6. REOPEN: say the price first, re-validate only what changed
 
@@ -312,6 +328,13 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - migration: 10 waivers expired before the install day produce exactly one gate item listing all 10, no per-waiver items and no AUTO-REOPEN; a second `advance` files nothing; `renew-all` renews all 10; `strict` reopens the affected closed phases only after the answer;
 - a high-finding waiver is still refused;
 - a waiver whose cited text changed lapses and blocks auto-close.
+
+**Decisions made while building (step 5).**
+- **The install day** is 0.10's first run on the product, recorded with the route marker (`.sdlc/cache/route.json`, item 1). Losing the file only moves the day later, which errs toward one migration item. MIGRATE is journalled only when there is something to migrate, so a product with no expired waiver gains no new entry.
+- **Renewal checks.** A waiver of a closed phase's gap-critic finding has no current critic evidence, so `renew` and `renew-all` cannot reuse WAIVE's evidence lookup. The finding was judged when a code first waived it; what can have changed is the policy. A renewal takes the finding's severity from the critic registry and refuses a BLOCKER, a MAJOR under fix-all, or (under fix-all) a finding the registry no longer holds. Every other id goes through WAIVE's own checks. A renewal keeps the original fingerprint, so it still lapses when the cited text changes.
+- **Strict on an expired waiver** reopens, by the DECIDE's AUTO-REOPEN, the earliest closed phase that relied on it, counted toward R6. A mandatory gate is never reopened that way: the reply gives the `REOPEN` line.
+- **Which phase relied on a waiver:** the phase that was current when the waiver was recorded (as the replay records it).
+- **The gate-only kinds** (`fyi`, `waiver-expired`, `waiver-migration`, `critic-cap`) and effects (`renew`, `renew-all`, `revoke`) are refused in an agent's proposal. An `fyi` item never counts as open: not in STATUS's count, not in the Stop rule, not in auto-close.
 
 ## 8. Pins: base images by digest, packages follow the image (MF-101)
 

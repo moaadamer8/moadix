@@ -160,7 +160,8 @@ AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE", "POLICY-ACCEPT",  # 0.9.1: POLICY-A
               "AUTO-REOPEN",  # 0.9.10: the agent's code-free reopen of an earlier phase (gate/reopen.py, A5 3.2)
               "RECLASSIFY",  # 0.9.11: a broken XS claim reclassifies the feature to S (gate/xs.py, A4 section 2)
               "STACK", "CLEAN",  # 0.9.17 (GF-10): the agent's stack commands and CLEANs, recorded; they change no phase
-              "AUTO-CARRY")  # 0.10 (item 1): MINOR, low and info findings the gate carried (gate/route.py)
+              "AUTO-CARRY",  # 0.10 (item 1): MINOR, low and info findings the gate carried (gate/route.py)
+              "MIGRATE")  # 0.10 (item 7): the release's one-time migration, once per product (gate/waiverwatch.py)
 RECORD_VERBS = ("STACK", "CLEAN")  # 0.9.17: journal lines that only record what the gate did (gate/stack.py, clean.py)
 AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B", "HF"})  # 0.9.11: HF, the hotfix's one approval
 PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE")
@@ -288,6 +289,7 @@ def replay(product_id, entries, pending=(), signed=None):
     # extra-run answer grants one run in the epoch it was given in (gate/runcap.py).
     epochs, extra_runs = {}, {}
     auto_carries = []  # 0.10 (item 1): every AUTO-CARRY item; the protected ones are also open carries
+    risk_init, migrations = {"level": "none", "real_data": False}, {}  # 0.10 (items 4 and 7)
 
     def _bump(sc_name, sc, target):
         at = next((p["id"] for p in sc if p["label"] == target), None)
@@ -344,6 +346,8 @@ def replay(product_id, entries, pending=(), signed=None):
                     rejected.append("%s (%s): not an XS feature's reclassification at its current phase" % (
                         e["action"], "pending" if e.get("_auto") == "pending" else "ledger seq %s" % e["seq"]))
                     continue
+            elif verb == "MIGRATE":
+                pass  # 0.10 (item 7): a record of the install day and what it found; it names no phase to change
             elif verb == "AUTO-CARRY":
                 # 0.10 (item 1): a carry record may name any phase of its scope (a closed phase's MINOR lines)
                 if (fid0 and fid0 not in features) or not any(p["label"] == pl.get("phase") for p in sc):
@@ -358,6 +362,8 @@ def replay(product_id, entries, pending=(), signed=None):
                     pl.get("phase"), " or is a mandatory gate" if verb == "AUTO-CLOSE" else ""))
                 continue
         if verb == "INIT":
+            if pl.get("risk") in ("none", "low", "medium"):  # 0.10 (item 4): INIT <id> <code> risk=... real-data=...
+                risk_init = {"level": pl["risk"], "real_data": bool(pl.get("real_data"))}
             if pl.get("mode") == "onboarding":
                 mode = "onboarding"
                 product = _fresh_phases(pathmap.BASELINE)
@@ -514,9 +520,23 @@ def replay(product_id, entries, pending=(), signed=None):
         elif verb == "FIX-LANE":
             lanes.append({"seq": e["seq"], "auto": e.get("_auto"), "phase": pl.get("phase"),
                           "commit": pl.get("commit"), "entry": pl.get("entry"), "feature": fid})
+        elif verb == "MIGRATE":
+            migrations[str(pl.get("release"))] = {"seq": e["seq"], "auto": e.get("_auto"), "day": pl.get("day"),
+                                                  "waivers": pl.get("waivers") or []}
         elif verb == "POLICY-ACCEPT":
-            accepts.append({"seq": e["seq"], "phase": pl.get("phase"), "auto": e.get("_auto"),
-                            "unfixed": len((pl.get("unfixed_accepted") or {}).get("findings") or [])})
+            acc = {"seq": e["seq"], "phase": pl.get("phase"), "auto": e.get("_auto"), "ts": e.get("ts"),
+                   "unfixed": len((pl.get("unfixed_accepted") or {}).get("findings") or [])}
+            res = pl.get("residual")
+            if isinstance(res, dict) and res.get("finding"):
+                # 0.10 (item 4): a residual accepted under the risk appetite works like a waiver of its finding
+                wid = str(res["finding"])
+                acc["residual"] = dict(res)
+                waivers[wid] = {"id": wid, "owner": "policy", "scope": "phase-%s" % pl.get("phase"),
+                                "expiry": res.get("expiry"), "reason": "POLICY-ACCEPT under risk appetite %s" %
+                                res.get("level"), "seq": e["seq"], "at": e.get("ts"), "feature": fid}
+                wpay[wid] = {"seq": e["seq"], "source_commit": pl.get("source_commit"), "phase_at": pl.get("phase"),
+                             "feature": fid, "fingerprints": {}, "carry": None, "decided": "policy"}
+            accepts.append(acc)
         elif verb == "DECIDE":
             # 0.9.1 (Amendment 5 12.4): the operator's answers to the decision inbox, under one code
             for a in pl.get("answers") or []:
@@ -532,9 +552,20 @@ def replay(product_id, entries, pending=(), signed=None):
                     waivers[wid] = {"id": wid, "owner": w.get("owner"), "scope": w.get("scope"),
                                     "expiry": w.get("expiry"), "reason": w.get("reason"), "seq": e["seq"],
                                     "at": e["ts"], "feature": fid}
+                    old = wpay.get(wid) or {}
                     wpay[wid] = {"seq": e["seq"], "source_commit": pl.get("source_commit"),
-                                 "phase_at": w.get("phase"), "feature": fid, "fingerprints": {}, "carry": None,
+                                 "phase_at": w.get("phase"), "feature": fid,
+                                 # 0.10 (item 7): a renewal keeps the fingerprint, so it still lapses on a change
+                                 "fingerprints": old.get("fingerprints") or {} if w.get("renews") else {},
+                                 "carry": old.get("carry") if w.get("renews") else None,
                                  "decided": w.get("decided")}
+            for rv in pl.get("revoked") or []:  # 0.10 (item 4): D-n revoke ends a policy acceptance
+                if isinstance(rv, dict) and rv.get("finding") and (wpay.get(str(rv["finding"])) or {}).get(
+                        "decided") == "policy":
+                    waivers.pop(str(rv["finding"]), None)
+                    for a0 in accepts:
+                        if (a0.get("residual") or {}).get("finding") == rv["finding"]:
+                            a0["revoked"] = e["seq"]
             ro = pl.get("reopen")
             if isinstance(ro, dict) and ro.get("phase"):
                 # the AUTO-REOPEN the answer needs (3.2), signed by the DECIDE's code; counted toward R6
@@ -590,6 +621,8 @@ def replay(product_id, entries, pending=(), signed=None):
         "_prior_commits": prior.get(active or "product") or {},
         "_policy_accepts": accepts,
         "_auto_carries": auto_carries,
+        "_risk_init": risk_init,
+        "_migrations": migrations,
         "_critic_epochs": {lab: n for (sc, lab), n in epochs.items() if sc == (active or "product")},
         "_extra_runs": {"%s@%d" % (lab, ep): n for (sc, lab, ep), n in extra_runs.items() if sc == (active or "product")},
         "_fix_lane": lanes,
