@@ -15,6 +15,9 @@ Groups (one per design item; each is added red before its fix):
   converge item 2: runs after the first judge only the diff; an out-of-scope finding keeps its severity (MINOR to the
            MINOR file, MAJOR auto-carried as a MAJOR, BLOCKER blocks); at the cap a non-security MAJOR is carried and
            a BLOCKER or security finding goes to the inbox
+  route    item 1: MINOR, low and info proposals are never filed as D-n; the gate journals an AUTO-CARRY with a
+           target and a gate-computed class, renders .sdlc/carried.md, carries the validators' MINOR lines when a
+           phase closes, and a protected carry stays open for phase 9
 
 Fixtures only: throwaway repos under $TMPDIR, the engine double, the stub checker.
 """
@@ -557,8 +560,109 @@ def test_converge():
            inbox.read(q))
 
 
+def finding_item(p, name, sev, what, phase="1", **extra):
+    doc = dict({"kind": "finding", "check": "check-contract-%s" % phase, "what": what}, **extra)
+    if sev is not None:
+        doc["severity"] = sev
+    item(p, name, phase=phase, **doc)
+
+
+def left_only(p, names):
+    E.stop(p)
+    for _ in range(60):
+        if sorted(os.path.basename(x) for x in inbox.proposals(p)) == sorted(names):
+            return True
+        time.sleep(0.25)
+    return False
+
+
+def journal(p):
+    path = os.path.join(p, SD, "auto.jsonl")
+    return [json.loads(ln) for ln in open(path)] if os.path.exists(path) else []
+
+
+def auto_carries(p):
+    return [j for j in journal(p) if str(j.get("action")).startswith("AUTO-CARRY")]
+
+
+def carried_items(p):
+    return [it for j in auto_carries(p) for it in (j.get("payload") or {}).get("items") or []]
+
+
+def carried_md(p):
+    path = os.path.join(p, SD, "carried.md")
+    return open(path).read() if os.path.exists(path) else ""
+
+
+def test_route():
+    G = "route"
+    p, pid = product_at("rt", "1")
+    finding_item(p, "m1", "minor", "the research notes do not date the interview with the owner (sdlc/01-research.md:3)")
+    finding_item(p, "l1", "low", "the BRD does not say how a password reset link expires (sdlc/00-brd.md:3)",
+                 security=False)
+    finding_item(p, "i1", "info", "the research notes repeat one sentence (sdlc/01-research.md:4)")
+    finding_item(p, "n1", None, "the BRD names no owner for the archive (sdlc/00-brd.md:3)")
+    finding_item(p, "j1", "major", "the BRD has no retention period for exports (sdlc/00-brd.md:3)")
+    record(G, "the proposals are taken in, all but the one without severity", left_only(p, ["n1.yaml"]),
+           inbox.proposals(p))
+    items = inbox.read(p)
+    whats = [i.get("what", "") for i in items]
+    record(G, "a minor, a low and an info finding produce no D-n",
+           not any(("interview" in w or "password" in w or "repeat one" in w) for w in whats), whats)
+    record(G, "a major finding is still filed as D-n", any("retention period" in w for w in whats), whats)
+    errs = json.load(open(inbox.errors_path(p))) if os.path.exists(inbox.errors_path(p)) else {}
+    record(G, "a finding without severity is refused, the reason in inbox-errors.json",
+           any("n1" in k and "severity" in v for k, v in errs.items()), errs)
+    ci = carried_items(p)
+    mi = next((c for c in ci if "interview" in c.get("what", "")), None)
+    record(G, "the minor finding is journalled as an AUTO-CARRY with its phase, severity and a target",
+           mi is not None and mi.get("from") == "1" and mi.get("severity") == "minor" and mi.get("to"), ci)
+    record(G, "... class other (no protected keyword)", mi is not None and mi.get("class") == "other", mi)
+    lo = next((c for c in ci if "password" in c.get("what", "")), None)
+    record(G, "a low item marked security: false whose text names a security keyword is classed security by the gate",
+           lo is not None and lo.get("class") == "security", lo)
+    record(G, "the info finding is carried too", any("repeat one" in c.get("what", "") for c in ci), ci)
+    md = carried_md(p)
+    record(G, ".sdlc/carried.md lists each carry under its target phase",
+           "interview" in md and "password" in md and "## " in md, md[:800])
+    st = cur(p)
+    prot = [c for _cid, c in critic.open_carries(st, verify.active_waivers(st))
+            if c.get("rule") == "auto" and c.get("class") == "security"]
+    record(G, "the security carry is an open protected carry (phase 9 cannot close while it is open)", len(prot) == 1,
+           [c for _cid, c in critic.open_carries(st, [])])
+    other = [c for _cid, c in critic.open_carries(st, []) if "interview" in str(c.get("what", ""))]
+    record(G, "the class-other carry binds no later phase's critic (not an open carry)", not other, other)
+    finding_item(p, "m2", "minor", "the research notes do not date the interview with the owner (sdlc/01-research.md:3)")
+    left_only(p, ["n1.yaml"])
+    auto.advance(p)
+    record(G, "the same minor finding filed again is not carried twice",
+           len([c for c in carried_items(p) if "interview" in c.get("what", "")]) == 1, carried_items(p))
+    did = next(i["id"] for i in inbox.read(p) if "retention period" in i.get("what", ""))
+    n0 = len(E.ledger(p))
+    ctx = E.prompt(p, "DECIDE %s\n%s narrow" % (E.fresh(), did))
+    _b, lpl = E.payload(p, n0 + 1) if len(E.ledger(p)) > n0 else ({}, {})
+    cs = lpl.get("countersigned") or {}
+    record(G, "the next operator line countersigns the AUTO-CARRY entries",
+           any(str(a).startswith("AUTO-CARRY") for a in cs.get("actions") or []), (ctx[-400:], cs))
+    # the validators' MINOR lines are carried when their phase closes
+    q, qid = product_at("rv", "1")
+    from gate import validation
+    mf = validation.minor_file(q, "1", cur(q))
+    os.makedirs(os.path.dirname(mf), exist_ok=True)
+    with open(mf, "w") as f:
+        f.write("# MINOR findings, phase 1 (product), commit x.\n- check-verifiers-1: MINOR moadix:gap-critic: "
+                "[GC-1-1] the research cites no date for the survey\n")
+    stub_line(q, qid, "APPROVE 1", {"phase": "1", "source_commit": head(q)})
+    auto.advance(q)
+    vi = [c for c in carried_items(q) if "survey" in c.get("what", "")]
+    record(G, "a closed phase's MINOR file lines become AUTO-CARRY entries (source validator)",
+           len(vi) == 1 and vi[0].get("source") == "validator" and vi[0].get("from") == "1", carried_items(q))
+    auto.advance(q)
+    record(G, "... once", len([c for c in carried_items(q) if "survey" in c.get("what", "")]) == 1, carried_items(q))
+
+
 GROUPS = (("format", test_format), ("metrics", test_metrics), ("weaken", test_weaken), ("lane", test_lane),
-          ("redact", test_redact), ("caps", test_caps), ("converge", test_converge))
+          ("redact", test_redact), ("caps", test_caps), ("converge", test_converge), ("route", test_route))
 
 
 def main():
