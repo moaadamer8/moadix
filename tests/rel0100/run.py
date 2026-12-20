@@ -10,6 +10,11 @@ Groups (one per design item; each is added red before its fix):
            is not flagged
   lane     item 9: a fix-lane commit must also pass every unit target of product-tests.yaml at the commit
   redact   item 9 (MF-100): kept JUnit files are redacted field by field, stay well-formed and keep every case
+  caps     item 3: critic.max_runs per phase, enforced at launch; the extra-run DECIDE effect; a reopened phase gets
+           one scoped run
+  converge item 2: runs after the first judge only the diff; an out-of-scope finding keeps its severity (MINOR to the
+           MINOR file, MAJOR auto-carried as a MAJOR, BLOCKER blocks); at the cap a non-security MAJOR is carried and
+           a BLOCKER or security finding goes to the inbox
 
 Fixtures only: throwaway repos under $TMPDIR, the engine double, the stub checker.
 """
@@ -33,7 +38,8 @@ sys.path.insert(0, E.home)
 os.environ.update(MOADIX_GUARD_ROOT=E.base, MOADIX_GUARD_REPO=REPO, MOADIX_GUARD_SHIM=E.shim)
 import _testguard  # noqa: E402,F401
 import check_exec as X  # noqa: E402
-from gate import inbox, lane, opcmd, pathmap, state, weakening  # noqa: E402
+import contract_fixture  # noqa: E402
+from gate import auto, critic, inbox, lane, opcmd, pathmap, state, verify, weakening  # noqa: E402
 
 RESULTS = []
 T0 = time.time()
@@ -371,8 +377,188 @@ def test_redact():
            X.redact("password: hunter2"))
 
 
+# ------------------------------------------------------------------ critic fixtures (items 2 and 3)
+FIX_BRD = open(os.path.join(REPO, "tests", "fixtures", "product", "sdlc", "00-brd.md")).read()
+NOTES = ("\n## Notes A\n\nThe fixture keeps a weekly summary of open items for its owner.\n"
+         "\n## Notes B\n\nThe fixture sends no messages to anyone outside the team.\n")
+BRD = "sdlc/00-brd.md"
+SEC_FIX = "name the password policy for the owner's summary"
+
+
+def critic_product(name, max_runs=None):
+    p = E.repo(name, docs=())
+    E.write(p, BRD, FIX_BRD + NOTES)
+    E.commit(p, "brd")
+    E.init(p, name + "fx")
+    E.commit(p, "init")
+    cst, size, ruling = contract_fixture.scope_of(p, E)
+    contract_fixture.write(p, contract_fixture.files("0", cst, size, ruling))
+    contract_fixture.commit(p, "contract files 0")
+    if max_runs is not None:
+        E.write(p, SD + "/config/autonomy.yaml", "auto_reopen: off\ncritic:\n  max_runs: %d\n" % max_runs)
+    return p
+
+
+def cur(p):
+    return state.current_state(p)[0]
+
+
+def run_of(p, label="0"):
+    _ev, run, _sch = verify.current_critic(p, cur(p), label)
+    return run or {}
+
+
+def fnd(p, startswith, tid, sev, cid, **extra):
+    lines = open(os.path.join(p, BRD)).read().splitlines()
+    n = next(i for i, ln in enumerate(lines, 1) if ln.startswith(startswith))
+    f = {"id": cid, "topic": tid, "severity": sev, "quote": lines[n - 1][:60], "citation": "%s:%d" % (BRD, n),
+         "fix": "say more about it"}
+    f.update(extra)
+    return f
+
+
+def check_verifiers(p, label="0"):
+    r = fixtures.sh([fixtures.PY, "-I", os.path.join(E.home, "gate", "v1", "_launch.py"),
+                     os.path.join(E.home, "gate", "v1", "check_verifiers.py"), "--phase", label], cwd=p,
+                    env=E.env(MOADIX_PRODUCT_ROOT=p, MOADIX_GATE_RUN="yes"), timeout=300)
+    return r.returncode, r.stdout + r.stderr
+
+
+def change_notes_b(p, new):
+    text = open(os.path.join(p, BRD)).read()
+    old = next(ln for ln in text.splitlines() if ln.startswith("The fixture sends"))
+    E.write(p, BRD, text.replace(old, "The fixture sends no messages to anyone outside the team, %s." % new))
+    E.commit(p, "change Notes B")
+
+
+# ------------------------------------------------------------------ caps (item 3)
+def test_caps():
+    G = "caps"
+    p = critic_product("cp", max_runs=2)
+    d1, _w, _pr = contract_fixture.critic(E, p, "0", findings=[fnd(p, "The fixture sends", "B9", "MAJOR", "R1")])
+    change_notes_b(p, "ever")
+    d2, _w, pr2 = contract_fixture.critic(E, p, "0", findings=[])
+    record(G, "runs 1 and 2 launch under max_runs 2", d1 == "allow" and d2 == "allow", (d1, d2))
+    change_notes_b(p, "not even by e-mail")
+    d3, why3, _pr = contract_fixture.critic(E, p, "0", findings=[])
+    record(G, "the third launch is refused, naming 2 of 2 runs used", d3 == "deny" and "2 of 2" in why3, (d3, why3))
+    record(G, "... and the refusal says to file the at-cap items, not to launch again", "inbox" in why3, why3)
+    item(p, "more", phase="0", kind="finding", check="gap-critic", severity="major",
+         options=[{"key": "keep", "effect": "strict", "text": "no more runs; the finding stays open"},
+                  {"key": "more", "effect": "extra-run", "text": "one more scoped run"}], recommendation="more")
+    record(G, "an item offering extra-run on a critic finding is filed", file_items(p) and inbox.read(p),
+           inbox.proposal_errors(p))
+    did = (inbox.read(p) or [{}])[-1].get("id")
+    ctx = E.prompt(p, "DECIDE %s\n%s more" % (E.fresh(), did))
+    record(G, "DECIDE with extra-run is recorded (no ADOPT needed)", " recorded (ledger seq" in ctx, ctx[-400:])
+    d4, why4, pr4 = contract_fixture.critic(E, p, "0", findings=[])
+    record(G, "after extra-run, exactly one more run launches", d4 == "allow", (d4, why4))
+    record(G, "... and it is scoped", pr4 and "## Scope of this run" in pr4, (pr4 or "")[-300:])
+    d5, why5, _pr = contract_fixture.critic(E, p, "0", findings=[])
+    record(G, "the run after it is refused again (3 of 3)", d5 == "deny" and "3 of 3" in why5, (d5, why5))
+    try:
+        inbox.validate({"phase": "0", "kind": "business", "what": "w", "evidence": [], "choice": "c",
+                        "options": [{"key": "a", "effect": "strict", "text": "a"},
+                                    {"key": "b", "effect": "extra-run", "text": "b"}],
+                        "recommendation": "a", "why": "y", "blocks": "nothing"}, ["0"])
+        bad = None
+    except inbox.InboxError as e:
+        bad = str(e)
+    record(G, "extra-run on an item that is not a critic finding is refused at filing", bad and "extra-run" in bad,
+           bad)
+    try:
+        auto.validate_settings({"auto_reopen": "off", "critic": {"phases": {"7": 9}}})
+        bad = None
+    except auto.SettingsError as e:
+        bad = str(e)
+    record(G, "critic.phases {7: 9} is refused at ADOPT (1 to 6)", bad and "1 to 6" in bad, bad)
+    try:
+        auto.validate_settings({"auto_reopen": "off", "critic": {"max_runs": 3, "phases": {"7": 4}}})
+        ok = True
+    except auto.SettingsError as e:
+        ok = str(e)
+    record(G, "critic.max_runs 3 with phases {7: 4} is adoptable", ok is True, ok)
+    # a reopen starts a new epoch with one scoped run
+    q = critic_product("cq", max_runs=2)
+    contract_fixture.critic(E, q, "0", findings=[])
+    change_notes_b(q, "ever")
+    contract_fixture.critic(E, q, "0", findings=[])
+    closed_at = head(q)
+    stub_line(q, "cqfx", "APPROVE 0", {"phase": "0", "source_commit": closed_at, "validation": {
+        "verdict": "pass", "results": [], "digest": "sha256:fixture"}})
+    stub_line(q, "cqfx", "REOPEN 0", {"phase": "0", "reason": "one line"})
+    change_notes_b(q, "not even by e-mail")
+    d6, why6, pr6 = contract_fixture.critic(E, q, "0", findings=[])
+    record(G, "after REOPEN, the phase gets one run although 2 runs were used before", d6 == "allow", (d6, why6))
+    record(G, "... scoped to the diff since the last closed commit", pr6 and "## Scope of this run" in pr6 and
+           closed_at[:12] in pr6.split("## Scope of this run")[1][:900], (pr6 or "")[-1200:])
+    d7, why7, _pr = contract_fixture.critic(E, q, "0", findings=[])
+    record(G, "the next launch in that epoch is refused (1 of 1)", d7 == "deny" and "1 of 1" in why7, (d7, why7))
+    reg = critic.registry_path(q, cur(q), "0")
+    dec, _why = E.pretool(q, "Write", {"file_path": reg, "content": "{}"})
+    record(G, "the agent cannot write the critic registry", dec == "deny", dec)
+
+
+# ------------------------------------------------------------------ converge (item 2)
+def test_converge():
+    G = "converge"
+    p = critic_product("cv", max_runs=4)
+    contract_fixture.critic(E, p, "0", findings=[fnd(p, "The fixture sends", "B9", "MAJOR", "R1")])
+    change_notes_b(p, "ever")
+    findings = [fnd(p, "The fixture keeps", "B10", "MINOR", "C1"),                                    # out of scope
+                fnd(p, "The fixture keeps", "B11", "MAJOR", "C2"),                                    # auto-carried
+                fnd(p, "The fixture keeps", "B13", "BLOCKER", "C3"),                                  # still blocks
+                dict(fnd(p, "The fixture keeps", "B14", "MAJOR", "C4", exception="security"), fix=SEC_FIX)]  # counts
+    _d, _w, pr = contract_fixture.critic(E, p, "0", findings=findings, extra={"reviewed": [BRD]})
+    record(G, "run 2 gets the scoped brief", pr and "## Scope of this run (run 2)" in pr, (pr or "")[-500:])
+    run = run_of(p)
+    m, oos = run.get("map", {}), run.get("frozen") or {}
+    record(G, "run 2: new findings on Notes A (unchanged since run 1) are out of scope, the security one is not",
+           m.get("C1") in oos and m.get("C2") in oos and m.get("C3") in oos and m.get("C4") not in oos, (m, oos))
+    rc, out = check_verifiers(p)
+    minor_lines = [ln for ln in out.splitlines() if "out-of-scope" in ln and "MINOR" in ln]
+    record(G, "the out-of-scope MINOR goes to the MINOR file, tagged out-of-scope", any("C1" in ln for ln in minor_lines),
+           out[-1500:])
+    record(G, "the out-of-scope MAJOR is never in the MINOR file", not any("C2" in ln and "MINOR" in ln.split("C2")[0]
+                                                                       for ln in out.splitlines()), out[-1500:])
+    record(G, "... it is auto-carried as a MAJOR", "AUTO-CARRY MAJOR C2" in out, out[-1500:])
+    record(G, "the out-of-scope BLOCKER still blocks", rc == 1 and "BLOCKER C3" in out, out[-1500:])
+    record(G, "the security MAJOR on unchanged text counts (blocks unwaived)", "MAJOR C4" in out and
+           "AUTO-CARRY MAJOR C4" not in out, out[-1500:])
+    record(G, "a scoped run that reviewed only the changed document is not refused for unreviewed paths",
+           "required paths not reviewed" not in out, out[-1500:])
+    st = cur(p)
+    ev, run, _sch = verify.current_critic(p, st, "0")
+    outc = critic.carries_out(p, st, "0", run, ev, verify.active_waivers(st))
+    auto_c = [c for c in outc if c.get("gc") == m.get("C2")]
+    record(G, "the closing line's carries include the auto-carried MAJOR with its severity",
+           auto_c and auto_c[0].get("severity") == "MAJOR" and auto_c[0].get("rule") == "auto", outc)
+    # at the cap
+    q = critic_product("ca", max_runs=1)
+    contract_fixture.critic(E, q, "0", findings=[
+        fnd(q, "The fixture sends", "B9", "MAJOR", "K1"),
+        fnd(q, "The fixture keeps", "B13", "BLOCKER", "K2"),
+        dict(fnd(q, "The fixture keeps", "B14", "MAJOR", "K3", exception="security"), fix=SEC_FIX)])
+    rc, out = check_verifiers(q)
+    record(G, "at the cap a non-security MAJOR is auto-carried, not blocking", "AUTO-CARRY MAJOR K1" in out, out[-1500:])
+    record(G, "at the cap the BLOCKER and the security MAJOR still block", rc == 1 and "BLOCKER K2" in out and
+           "AUTO-CARRY MAJOR K3" not in out and "MAJOR K3" in out, out[-1500:])
+    auto.advance(q)
+    gate_items = [i for i in inbox.read(q) if i.get("source") == "gate" and i.get("kind") == "critic-cap"]
+    run = run_of(q)
+    record(G, "the gate files one critic-cap inbox item naming the BLOCKER and the security MAJOR",
+           len(gate_items) == 1 and run["map"].get("K2") in gate_items[0]["what"] and
+           run["map"].get("K3") in gate_items[0]["what"] and run["map"].get("K1") not in gate_items[0]["what"],
+           gate_items)
+    record(G, "... with the strict option first and extra-run", gate_items and
+           [o["effect"] for o in gate_items[0]["options"]] == ["strict", "extra-run"], gate_items)
+    auto.advance(q)
+    record(G, "... filed once", len([i for i in inbox.read(q) if i.get("kind") == "critic-cap"]) == 1,
+           inbox.read(q))
+
+
 GROUPS = (("format", test_format), ("metrics", test_metrics), ("weaken", test_weaken), ("lane", test_lane),
-          ("redact", test_redact))
+          ("redact", test_redact), ("caps", test_caps), ("converge", test_converge))
 
 
 def main():
