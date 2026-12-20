@@ -360,12 +360,12 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - a file whose redacted copy would lose a case fails the run;
 - the corpus's secret cases still redact.
 
-## 10. Commands that forgive formatting, and no code spent on a format error
+## 10. Commands that forgive formatting
 
 **Today.**
 - A message that does not match a command's exact form is MALFORMED, and `_burn_all` spends every 6-digit token in it (`opcmd.py:154-159, 1508`).
 - `PROCEED-PAST 8 <code>` has no 6-digit token, so it got the generic reply. It was not recorded, and the operator did not see why.
-- GF-7 (0.9.15) kept codes spent on a message with other text. The operator agreed to that then; this item reverses it, as the operator now asks.
+- GF-7 (0.9.15) kept codes spent on a message with other text. That stays (operator, 2026-12-20, below).
 
 **Design.**
 - **Forgiven, then parsed:**
@@ -385,22 +385,19 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
   - an unknown D-n.
 
   The gate refuses these out loud. The reply names the problem, quotes the line it read, and gives the exact message to send (for example `Send: PROCEED-PAST 8 <your 6-digit code>`, on a line of its own).
-- **No code is spent on a format error.** The 6-digit tokens in a format-error message are not burnt. Why this is safe:
-  - only the UserPromptSubmit hook can submit a code, and the agent cannot type into it;
-  - a code is still single-use: the checker spends it when a line is recorded;
-  - TOTP codes expire on their own.
-
-  So an unburnt code in the transcript gives the agent nothing it can use. Burning on refusal stays for every **non-format** refusal (a gate rule says no: `_precheck` and the per-verb gates), because those messages are well-formed decisions.
-  - **Decision D7:** confirm reversing GF-7's "the code stays spent".
-- **A command embedded in prose is still never executed.** Forgiving stops at cosmetic changes. A message with text beyond the command line is refused (not spent), because pasted text could carry a command the operator did not mean to send.
+- **The burn stays** (operator, 2026-12-20, replacing D7). The hook's rule is that every 6-digit token in a message that did not become a recorded action is burnt, so a valid code that lands in the agent's context is already spent (`opcmd.py:10-11`). It is the second layer behind the managed policy's denial of agent-started turns, and this round does not weaken the hook. What this item changes is how often a code is lost:
+  - cosmetic errors are forgiven and record, so they no longer cost a code;
+  - a placeholder message holds no real code, so nothing is spent, and the reply gives the line to resend;
+  - only a message with a real code and other text, or a code of the wrong length next to a real one, still burns, and the reply says so plainly.
+- **A command embedded in prose is still never executed.** Forgiving stops at cosmetic changes. A message with text beyond the command line is refused, because pasted text could carry a command the operator did not mean to send.
 - **Counted.** Format errors count in `codes.jsonl` as `format` ("Goal and how it is measured"), so the metric shows them.
 
 **Tests (group `format`):**
 - `"APPROVE 0 123456"` in quotes and in backticks is recorded;
 - `decide 123456` with `d-3 Strict` lines is recorded with key `strict`;
-- `PROCEED-PAST 8 <code>` is refused, with the resend line, and nothing is burnt (the checker double records no burn);
+- `PROCEED-PAST 8 <code>` is refused, with the resend line, naming the placeholder;
 - `APPROVE 0 12345` is refused, naming the 5 digits;
-- a command line inside a paragraph is refused unexecuted and unburnt;
+- a command line inside a paragraph is refused unexecuted, and its code is burnt (the burn rule is unchanged);
 - a well-formed command refused by a gate rule still burns its code;
 - the corpus still passes.
 
@@ -524,5 +521,5 @@ All eight accepted as recommended (operator, 2026-12-20).
 | D4 | What `medium` allows beyond `low`: a non-security residual below BLOCKER on real users' data, as an FYI | yes. Security on real data stays the operator's at every level |
 | D5 | REOPEN with a code: require a preview of the same phase first (no code spent when missing), or only print the price in the coded reply | require the preview. It costs one message, no code, and the price is seen before the code is spent |
 | D6 | Packages unpinned under a digest-pinned image (exact reproducibility lost, scanning kept), or keep exact pins and fix only MF-101 | unpinned under a digest, with the package list recorded per build |
-| D7 | Reverse GF-7: no code is burnt on a format error (codes are still burnt on rule refusals) | yes |
+| D7 | Reverse GF-7: no code is burnt on a format error (codes are still burnt on rule refusals) | **replaced** (operator, 2026-12-20): the burn stays, because it is the hook's second layer; item 10 reduces format errors instead |
 | D8 | `critic.max_runs` covers the gap critic only, or also the AC coverage critic and the design reviewer | the gap critic only in this round. The others have no history of non-convergence |
