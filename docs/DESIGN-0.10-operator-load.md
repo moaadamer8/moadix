@@ -1,6 +1,6 @@
 # Design: round 0.10, operator load
 
-Status: **proposed 2026-12-20, for the operator's review. Nothing is built.** Branch `release-0.10` from master (0.9.18). The decisions this design needs from the operator are listed in section 16.
+Status: **approved by the operator on 2026-12-20, with D1 to D8 as recommended (section 16) and three changes, which are written into items 2, 7 and 10 below.** Branch `release-0.10` from master (0.9.18). Built test-first in the order of section 14.
 
 ## Goal and how it is measured
 
@@ -94,9 +94,9 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
   - `reviewed` must list only the documents that hold a changed section, plus those holding a finding being re-judged.
 - **Enforced, not just asked.** A new finding on a section unchanged since the previous run, without `same_as` or `regression_of`, goes through the existing `frozen_exception`:
   - if it qualifies (a security, privacy or tenant class, or an upstream cause), it counts as today;
-  - if not, it goes to the MINOR file as `[out-of-scope]`, and item 1 carries it.
+  - if not, it is marked `out-of-scope` and **keeps its severity** (operator change, 2026-12-20). It does not block the run's phase. A MINOR or below goes to the MINOR file and item 1 carries it. A MAJOR (or a verifier's medium) is auto-carried **as a MAJOR** to its target phase by item 1's rule, and is never moved to the MINOR file. A BLOCKER is not demoted: it counts as a BLOCKER of the phase.
 
-  So a re-run cannot raise new non-security findings on unchanged text. Security findings on any text still count.
+  So a re-run cannot hold its phase open with new non-security findings on unchanged text, and no finding loses its severity. Security findings on any text still count.
 - **At the cap** (item 3). When the phase's last allowed run ends with open findings:
   - a **non-security finding below BLOCKER** (a MAJOR, or a verifier's medium) becomes an `AUTO-CARRY`, class `other`, to the target from item 1's rule. It is not waived: the carry must be settled in its target phase, whose critic checks it (`auto.py:388-400`). It is listed in the next approval package;
   - a **BLOCKER or a security finding** of any severity goes to the inbox as a gate item (`inbox.add_gate_item`), with the strict option applied: the phase stays open.
@@ -104,7 +104,9 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 
 **Tests (group `converge`):**
 - run 2 gets the scoped brief;
-- a run-2 finding on an unchanged section with class `other` lands in the MINOR file as `[out-of-scope]`;
+- a run-2 MINOR on an unchanged section with class `other` lands in the MINOR file as `out-of-scope`;
+- a run-2 MAJOR on an unchanged section with class `other` becomes an `AUTO-CARRY` with severity MAJOR to its target phase, and is not in the MINOR file;
+- a run-2 BLOCKER on an unchanged section still blocks;
 - the same finding with class `security` counts;
 - `reviewed` with only the changed documents passes;
 - at the cap: a MAJOR becomes an `AUTO-CARRY`, a BLOCKER becomes a gate inbox item, and a security MAJOR becomes a gate inbox item;
@@ -281,12 +283,17 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
   - The gate files the warning once per waiver, on its first `advance` run on or after expiry minus 3 days.
 - **At expiry, for a closed phase that relied on the waiver:** the gate files a gate item, not an FYI: `waiver <id> expired; <phase> was closed relying on it`. The options are `strict`: the finding is open again and the phase is reopened by AUTO-REOPEN (or by `REOPEN` with a code for a mandatory gate); and `renew`.
   - Until that item is answered, the strict option is applied: the phase counts as needing the finding fixed, which item 6 then handles.
+- **Migration: waivers that expired before 0.10 was installed** (operator change, 2026-12-20; task-tracker has 10). On the gate's first `advance` under 0.10, the gate files **one** gate item listing every waiver whose expiry is before the install day, with the phases that relied on each. Its options are `strict` and `renew-all` (each waiver renewed for 30 days, each through `_waive_gate`'s checks; one that is refused there, such as a high finding, is named in the reply and stays expired).
+  - These waivers file no per-waiver item and trigger no AUTO-REOPEN, now or later.
+  - **Until the item is answered, nothing is reopened.** `strict` then reopens each affected closed phase as for a single expiry; `renew-all` renews them.
+  - The install day is recorded once, in a journal entry `MIGRATE` (`{"release": "0.10", "day": ...}`), so a second run files nothing.
 
 **Tests (group `waiver`):**
 - a phase with an active WAIVE waiver auto-closes, and the payload lists it;
 - a waiver expiring in 3 days files one `fyi` item, and a second `advance` files none;
 - an expired waiver on a closed phase files a gate item with the strict option applied;
 - `D-n renew` extends the expiry by 30 days;
+- migration: 10 waivers expired before the install day produce exactly one gate item listing all 10, no per-waiver items and no AUTO-REOPEN; a second `advance` files nothing; `renew-all` renews all 10; `strict` reopens the affected closed phases only after the answer;
 - a high-finding waiver is still refused;
 - a waiver whose cited text changed lapses and blocks auto-close.
 
@@ -372,7 +379,7 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 
   A message that matches after this is handled as if typed exactly.
 - **Recognised as a format error, never as a command:**
-  - a placeholder in the code's place, such as `<code>`, `<ph>`, `{code}`, `CODE`, `XXXXXX` or `000000`;
+  - a placeholder in the code's place, such as `<code>`, `<ph>`, `{code}`, `CODE` or `XXXXXX` (`000000` is a valid TOTP code and is treated as one);
   - a code of 5 or 7 digits;
   - a command line with other text before or after it;
   - an unknown D-n.
@@ -506,6 +513,8 @@ Each step is red tests first, then the fix:
 5. Delete task-tracker's hand-kept `docs/carried-findings.md` only after comparing it with the gate's `.sdlc/carried.md`. The existing carries are imported by a one-time journal entry (`AUTO-CARRY`, source `import`) from the ledger's carry register. The hand-written rows that are not in the ledger stay in the old file.
 
 ## 16. Decisions for the operator
+
+All eight accepted as recommended (operator, 2026-12-20).
 
 | # | Question | Recommendation |
 |---|---|---|
