@@ -390,7 +390,7 @@ def test_decide():
     G = "decide"
     from gate import opcmd
     for msg, want in (("DECIDE 123456", "MALFORMED"), ("DECIDE 123456\nD-1 narrow\nplease", "MALFORMED"),
-                      ("DECIDE 123456\nD-1 Narrow", "MALFORMED"), ("see: DECIDE 123456\nD-1 narrow", None),
+                      ("DECIDE 123456\nD-1 Narrow", "DECIDE"), ("see: DECIDE 123456\nD-1 narrow", None),
                       ("DECIDE 123456\nD-1 narrow\n  D-12 wide ", "DECIDE")):
         record(G, "parse %r -> %s" % (msg, want), opcmd.parse(msg)[0] == want, opcmd.parse(msg))
     p = product("dc")

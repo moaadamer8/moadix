@@ -173,7 +173,7 @@ fi
 if [[ $MODE == dry && -n "${MOADIX_TEST_STOP_AFTER_STEP1:-}" ]]; then echo "(dry run: stopped after step 1 on Claude Code $ver)"; exit 0; fi
 if defaults read "/Library/Managed Preferences/com.anthropic.claudecode" >/dev/null 2>&1 \
    || defaults read "/Library/Managed Preferences/$USER/com.anthropic.claudecode" >/dev/null 2>&1 \
-   || profiles list 2>/dev/null | grep -qi anthropic; then
+   || grep -qi anthropic <<<"$(profiles list 2>/dev/null)"; then
   fail "an MDM profile configures Claude Code; it outranks MOADIX's managed-settings file, so MOADIX would be ignored"
 fi
 echo "no MDM profile for Claude Code"

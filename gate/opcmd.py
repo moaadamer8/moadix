@@ -189,8 +189,81 @@ def _embedded(msg):
             "other": other}
 
 
+# Cosmetic slips the gate forgives before parsing (docs/DESIGN-0.10-operator-load.md item 10): wrapping quotes,
+# backticks or a code fence, spacing, the verb's case, a trailing dot, `d-n` and an upper-case option key. A message
+# that matches after this is the command; nothing else is relaxed.
+WRAPS = {'"': '"', "'": "'", "`": "`", "\u201c": "\u201d", "\u2018": "\u2019"}
+FENCE = re.compile(r"^```[A-Za-z]*\n(.*)\n```$", re.S)
+# A placeholder where the code goes. 000000 is a valid code, so digits never count as a placeholder.
+PLACEHOLDER = re.compile(r"^(?:<[^<>\s]{1,24}>|\{[^{}\s]{1,24}\}|\[[^\[\]\s]{1,24}\]|CODE|[Xx]{6}|[Nn]{6}|#{6}|"
+                         r"\*{6}|_{6})$")
+WRONG_LENGTH = re.compile(r"^(?:\d{4,5}|\d{7,8})$")
+ANSWER_SLIP = re.compile(r"^[dD]-(\d{1,4}) ([A-Za-z0-9][A-Za-z0-9-]{0,39})\.?$")
+
+
+def _normalise(raw):
+    s = FENCE.sub(lambda m: m.group(1).strip(), raw)
+    for _ in range(3):
+        if len(s) >= 2 and s[0] in WRAPS and s[-1] == WRAPS[s[0]]:
+            s = s[1:-1].strip()
+        else:
+            break
+    out = []
+    for ln in s.split("\n"):
+        ln = re.sub(r"[ \t]+", " ", ln).strip()
+        if not ln:
+            continue
+        words = ln.split(" ")
+        if words[0].upper() in VERBS:
+            words = [words[0].upper()] + ["WITH-WAIVERS" if w.upper() == "WITH-WAIVERS" else w for w in words[1:]]
+            ln = " ".join(words)
+            if re.search(r"\d\.$", ln):
+                ln = ln[:-1]
+        else:
+            m = ANSWER_SLIP.match(ln)
+            if m:
+                ln = "D-%s %s" % (m.group(1), m.group(2).lower())
+        out.append(ln)
+    return "\n".join(out)
+
+
+def _format_error(raw, msg):
+    """A command the operator evidently meant whose code is a placeholder or has the wrong number of digits:
+    {"verb", "cmd" (its code masked), "placeholder" or "digits"}, or None."""
+    first_line = msg.split("\n", 1)[0]
+    words = first_line.split(" ")
+    if words[0] not in VERBS or len(words) < 2:
+        return None
+    if "\n" in msg and words[0] != "DECIDE":
+        return None
+    last = words[1] if words[0] == "DECIDE" else words[-1]
+    g = {"verb": words[0], "cmd": CODE_TOKEN.sub("<code>", first_line)[:200]}
+    if PLACEHOLDER.match(last):
+        g["placeholder"] = last
+        return g
+    if WRONG_LENGTH.match(last):
+        g["digits"] = len(last)
+        return g
+    return None
+
+
 def parse(message):
-    msg = message.strip().replace("\r\n", "\n")
+    raw = message.strip().replace("\r\n", "\n")
+    msg = _normalise(raw)
+    name, g = _parse_exact(msg)
+    if name is not None and name != "MALFORMED":
+        return name, g
+    fe = _format_error(raw, msg)
+    if fe:
+        return "MALFORMED", fe
+    if name == "MALFORMED":
+        typed = re.sub(r"^[\"'`\u201c\u2018\s]+", "", raw).split(None, 1)[:1]
+        if typed and typed[0] not in VERBS and not CODE_TOKEN.search(raw) and not g.get("line"):
+            return None, None  # chat that starts with a lower-case verb ("approve the plan ..."), not a command
+    return name, g
+
+
+def _parse_exact(msg):
     if msg.split(None, 1)[:1] == ["DECIDE"]:
         m = DECIDE_RX.match(msg)
         if not m:
@@ -1452,6 +1525,33 @@ def _once_seen(root, digest, name):
 
 
 def handle(hook_input):
+    """Judge one operator message (handle_once), then count the typed command for STATUS's codes per phase
+    (gate/metrics.py). A second check of a message already recorded is not counted again."""
+    message = hook_input.get("prompt") or ""
+    name, g = parse(message)
+    from . import metrics
+    mroot = None
+    if name not in metrics.NOT_COUNTED:
+        r = state.find_root(hook_input.get("cwd"))
+        mroot = r if r and os.path.isdir(os.path.join(r, state.SDLC)) else None
+    n0 = len(state.read_ledger(mroot)) if mroot else 0
+    seen = []
+    out = handle_once(hook_input, seen)
+    if mroot and not seen:
+        n1 = len(state.read_ledger(mroot))
+        outcome = "recorded" if n1 > n0 else ("format" if name == "MALFORMED" else "refused")
+        verb = g.get("verb") if name == "MALFORMED" and isinstance(g, dict) else name
+        phase = g.get("phase") if isinstance(g, dict) and isinstance(g.get("phase"), str) else None
+        if phase is None:
+            try:
+                phase = state.unverified_state(mroot).get("current_phase")
+            except Exception:  # noqa: BLE001 - measurement never breaks a command
+                phase = None
+        metrics.note(mroot, message, verb, phase, outcome, CODE_TOKEN.search(message), seq=n1 if n1 > n0 else None)
+    return out
+
+
+def handle_once(hook_input, seen=None):
     """0.9.17 (task-tracker MF-92): one operator message is judged once. A command that records takes a per-product
     lock, so two checks of one prompt never run at once; the first records and remembers the message's sha256, the
     ledger seq and its reply; a second check of the same message within ONCE_WINDOW gets that reply again and
@@ -1469,9 +1569,11 @@ def handle(hook_input):
     with open(lock, "a") as lk:
         fcntl.flock(lk.fileno(), fcntl.LOCK_EX)
         try:
-            seen = _once_seen(root, digest, name)
-            if seen is not None:
-                return seen
+            again = _once_seen(root, digest, name)
+            if again is not None:
+                if seen is not None:
+                    seen.append(True)
+                return again
             n = len(state.read_ledger(root))
             out = _handle(hook_input)
             lines = state.read_ledger(root)
@@ -1508,6 +1610,18 @@ def _handle(hook_input):
         _burn_all(message)
         if g.get("line") and not state.find_root(cwd):
             return None  # outside a MOADIX product the gate stays passive about chat that mentions a command
+        spent = ("the code in it is now spent" if CODE_TOKEN.search(message) else "no code was spent")
+        if g.get("placeholder"):
+            return _ctx("%s NOT recorded: `%s` is a placeholder, not a code, so nothing was recorded and %s. Tell the "
+                        "operator to send the command alone, with the 6-digit code from the authenticator in place of "
+                        "`%s`: `%s`. Relay this to the operator verbatim." % (
+                            g["verb"], g["placeholder"], spent, g["placeholder"],
+                            g["cmd"].replace(g["placeholder"], "<your 6-digit code>")))
+        if g.get("digits"):
+            return _ctx("%s NOT recorded: the code has %d digits; an authenticator code has 6. Nothing was recorded and "
+                        "%s. Tell the operator to send the command alone with the current 6-digit code, as: %s. Relay "
+                        "this to the operator verbatim." % (g["verb"], g["digits"], spent,
+                                                             USAGE.get(g["verb"], g["verb"])))
         if g.get("line"):  # 0.9.15 (GF-7): the command was sent with other text in the same message
             ans = ""
             if g["verb"] == "DECIDE":
@@ -1518,9 +1632,8 @@ def _handle(hook_input):
                         "that looked like the command: `%s`.%s Tell the operator to send the command alone, with a new "
                         "code, as: %s. Relay this to the operator verbatim." % (
                             g["verb"], g["other"], g["line"], ans, USAGE.get(g["verb"], g["verb"])))
-        return _ctx("'%s' was not recognised as an exact operator command, so nothing was recorded and any code in it "
-                    "is now spent. Tell the operator to send the command alone, as: %s" % (
-                        g["verb"], USAGE.get(g["verb"], g["verb"])))
+        return _ctx("'%s' was not recognised as an exact operator command, so nothing was recorded and %s. Tell the "
+                    "operator to send the command alone, as: %s" % (g["verb"], spent, USAGE.get(g["verb"], g["verb"])))
     root = state.find_root(cwd)
     if root is None:
         _burn_all(message)
@@ -1570,6 +1683,9 @@ def _handle(hook_input):
             if pol["adopted"]:
                 val += " Policies: %s." % policy.describe(pol)
             val += inbox.status_text(root, st)
+            with contextlib.suppress(Exception):  # STATUS always answers
+                from . import metrics
+                val += metrics.status_text(root, st)
             from . import hotfix  # 0.9.11: HF8 is due within 7 days of the hotfix's release
             val += hotfix.status_text(st)
             with contextlib.suppress(Exception):  # STATUS always answers
@@ -1629,6 +1745,9 @@ def _handle(hook_input):
             text = "not the current phase (%s); recorded validator evidence: %s%s" % (
                 st["current_phase"], ", ".join("%s %s" % (e.get("validator"), e.get("result")) for e in ev) or "none",
                 "; approved on validator result %s" % relied if relied else "")
+        with contextlib.suppress(Exception):  # REVIEW always answers
+            from . import metrics
+            text += metrics.status_text(root, st, only=ph["label"])
         return _ctx("%s; %s. Relay this to the operator verbatim." % (head, text))
 
     code = g.pop("code")

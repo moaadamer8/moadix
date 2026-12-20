@@ -73,12 +73,12 @@ echo "deleted $n moadix-anchor item(s)"
 
 say "4/4 Claude Code plugin"
 if [[ $MODE == real ]]; then
-  if claude plugin list 2>/dev/null | grep -q 'moadix@moadix'; then
+  if grep -q 'moadix@moadix' <<<"$(claude plugin list 2>/dev/null)"; then
     claude plugin uninstall moadix@moadix >/dev/null 2>&1 && echo "uninstalled plugin moadix@moadix" || echo "could not uninstall moadix@moadix; run: claude plugin uninstall moadix@moadix"
   else
     echo "plugin moadix@moadix not installed"
   fi
-  if claude plugin marketplace list 2>/dev/null | grep -qw moadix; then
+  if grep -qw moadix <<<"$(claude plugin marketplace list 2>/dev/null)"; then
     claude plugin marketplace remove moadix >/dev/null 2>&1 && echo "removed marketplace moadix" || echo "could not remove marketplace moadix"
   else
     echo "marketplace moadix not configured"
