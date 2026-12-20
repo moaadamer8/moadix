@@ -18,6 +18,11 @@ Groups (one per design item; each is added red before its fix):
   route    item 1: MINOR, low and info proposals are never filed as D-n; the gate journals an AUTO-CARRY with a
            target and a gate-computed class, renders .sdlc/carried.md, carries the validators' MINOR lines when a
            phase closes, and a protected carry stays open for phase 9
+  waiver   item 7: an active waiver does not hold auto-close; an fyi item 3 days before expiry; an expired waiver of
+           a closed phase files a gate item (strict or renew); waivers that expired before 0.10 first ran file one
+           migration item, and nothing is reopened until it is answered
+  appetite item 4: risk appetite none, low or medium (INIT risk=..., ADOPT); residuals accepted as POLICY-ACCEPT plus
+           an fyi item within the fixed limits; real users' data decided by the gate; revoke
 
 Fixtures only: throwaway repos under $TMPDIR, the engine double, the stub checker.
 """
@@ -85,11 +90,17 @@ def to_yaml(doc):
 
 
 def stub_line(p, pid, action, pl):
-    """A ledger line written straight through the stub checker (not through the prompt hook)."""
+    """A ledger line written straight through the stub checker (not through the prompt hook). Like an operator line,
+    it countersigns the gate's pending journal entries."""
+    ref, items = auto.countersign_prepare(p, len(E.ledger(p)) + 1)
+    if ref:
+        pl = dict(pl, countersigned=ref)
     r = E.checker("record", "--product", pid, "--action", action, "--code", E.fresh(),
                   "--payload-b64", base64.b64encode(json.dumps(pl, sort_keys=True).encode()).decode())
     assert r.returncode == 0, r.stdout + r.stderr
     state.append_line(p, r.stdout.strip())
+    if items:
+        auto.clear(p, items)
     state.write_phase(p, state.replay(pid, [json.loads(ln["body"]) for ln in E.ledger(p)]))
 
 
@@ -645,8 +656,18 @@ def test_route():
     record(G, "the next operator line countersigns the AUTO-CARRY entries",
            any(str(a).startswith("AUTO-CARRY") for a in cs.get("actions") or []), (ctx[-400:], cs))
     # the validators' MINOR lines are carried when their phase closes
-    q, qid = product_at("rv", "1")
     from gate import validation
+    o, oid = product_at("ro", "2")  # phase 1 closed, with a MINOR file, before 0.10 first ran
+    omf = validation.minor_file(o, "1", cur(o))
+    os.makedirs(os.path.dirname(omf), exist_ok=True)
+    with open(omf, "w") as f:
+        f.write("# MINOR findings\n- check-verifiers-1: MINOR moadix:gap-critic: [GC-1-1] an old minor line\n")
+    auto.advance(o)
+    auto.advance(o)
+    record(G, "a MINOR file of a phase closed before 0.10 first ran is not carried", not carried_items(o),
+           carried_items(o))
+    q, qid = product_at("rv", "1")
+    auto.advance(q)  # 0.10's first run marks where carrying starts
     mf = validation.minor_file(q, "1", cur(q))
     os.makedirs(os.path.dirname(mf), exist_ok=True)
     with open(mf, "w") as f:
@@ -661,8 +682,220 @@ def test_route():
     record(G, "... once", len([c for c in carried_items(q) if "survey" in c.get("what", "")]) == 1, carried_items(q))
 
 
+def days(n):
+    import datetime
+    return (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
+
+
+def waive_line(p, pid, ids, expiry):
+    stub_line(p, pid, "WAIVE %s" % ",".join(ids), {"ids": ids, "expiry": expiry, "owner": "operator",
+                                                   "reason": "fixture", "source_commit": head(p)})
+
+
+def kinds(p, kind):
+    return [i for i in inbox.read(p) if i.get("kind") == kind]
+
+
+def phase_status(p, label):
+    return next((x["status"] for x in cur(p)["phases"] if x["label"] == label), None)
+
+
+def set_install_day(p, day):
+    path = os.path.join(p, SD, "cache", "route.json")
+    doc = json.load(open(path))
+    doc["day"] = day
+    with open(path, "w") as f:
+        json.dump(doc, f)
+
+
+def test_waiver():
+    G = "waiver"
+    p, pid = product_at("wv", "1")
+    auto.advance(p)
+    waive_line(p, pid, ["gap-critic.GC-1-1"], days(20))
+    reasons, relied = auto.waiver_hold(cur(p), "1")
+    record(G, "an active WAIVE waiver recorded in the phase does not hold auto-close", not reasons, reasons)
+    record(G, "... and the close lists it with its expiry", relied == [{"id": "gap-critic.GC-1-1", "expiry": days(20)}],
+           relied)
+    waive_line(p, pid, ["gap-critic.GC-1-2"], days(3))
+    auto.advance(p)
+    fy = [i for i in kinds(p, "fyi") if "gap-critic.GC-1-2" in i.get("what", "")]
+    record(G, "a waiver expiring in 3 days files one fyi item naming it and its expiry",
+           len(fy) == 1 and days(3) in fy[0]["what"], inbox.read(p))
+    auto.advance(p)
+    record(G, "... once", len([i for i in kinds(p, "fyi") if "gap-critic.GC-1-2" in i.get("what", "")]) == 1,
+           inbox.read(p))
+    record(G, "... and the 20-day waiver files none", not [i for i in kinds(p, "fyi") if "GC-1-1" in i.get("what", "")],
+           inbox.read(p))
+    # an expiry after 0.10 first ran, on a closed phase
+    q, qid = product_at("wx", "1")
+    auto.advance(q)
+    set_install_day(q, days(-10))
+    waive_line(q, qid, ["gap-critic.GC-1-3"], days(-1))
+    stub_line(q, qid, "APPROVE 1", {"phase": "1", "source_commit": head(q)})
+    auto.advance(q)
+    ex = kinds(q, "waiver-expired")
+    record(G, "an expired waiver of a closed phase files one gate item, options strict and renew",
+           len(ex) == 1 and "gap-critic.GC-1-3" in ex[0]["what"] and "1" in ex[0].get("phases", []) and
+           [o["effect"] for o in ex[0]["options"]] == ["strict", "renew"], inbox.read(q))
+    record(G, "... and nothing is reopened before the answer", phase_status(q, "1") in state.DONE, phase_status(q, "1"))
+    auto.advance(q)
+    record(G, "... filed once", len(kinds(q, "waiver-expired")) == 1, inbox.read(q))
+    ctx = E.prompt(q, "DECIDE %s\n%s renew" % (E.fresh(), ex[0]["id"]))
+    w = next((x for x in cur(q).get("waivers") or [] if x["id"] == "gap-critic.GC-1-3"), {})
+    record(G, "D-n renew extends the waiver 30 days and reopens nothing",
+           " recorded (ledger seq" in ctx and w.get("expiry") == days(30) and phase_status(q, "1") in state.DONE,
+           (ctx[-300:], w, phase_status(q, "1")))
+    # migration: waivers that expired before 0.10 first ran
+    m, mid = product_at("wm", "1")
+    ids = ["gap-critic.GC-1-%d" % i for i in range(1, 11)]
+    waive_line(m, mid, ids, days(-5))
+    for label in ("1", "2"):
+        stub_line(m, mid, "APPROVE %s" % label, {"phase": label, "source_commit": head(m)})
+    auto.advance(m)
+    mg = kinds(m, "waiver-migration")
+    record(G, "migration: 10 waivers expired before 0.10 file exactly one gate item listing all 10",
+           len(mg) == 1 and all(i in mg[0]["what"] for i in ids) and
+           [o["effect"] for o in mg[0]["options"]] == ["strict", "renew-all"], inbox.read(m))
+    record(G, "... no per-waiver item and no fyi", not kinds(m, "waiver-expired") and not kinds(m, "fyi"), inbox.read(m))
+    record(G, "... and nothing is reopened", phase_status(m, "1") in state.DONE and cur(m)["current_phase"] == "3",
+           (phase_status(m, "1"), cur(m)["current_phase"]))
+    record(G, "... a MIGRATE entry records the install day",
+           any(str(j.get("action")).startswith("MIGRATE") for j in journal(m)) or
+           any(str(a.get("action", "")).startswith("MIGRATE") for a in (cur(m).get("_records") or [])) or
+           (cur(m).get("_migrations") or {}).get("0.10"), journal(m))
+    auto.advance(m)
+    record(G, "... a second run files nothing", len(kinds(m, "waiver-migration")) == 1 and not kinds(m, "waiver-expired"),
+           inbox.read(m))
+    ctx = E.prompt(m, "DECIDE %s\n%s strict" % (E.fresh(), mg[0]["id"]))
+    record(G, "... strict reopens the affected closed phase after the answer",
+           " recorded (ledger seq" in ctx and cur(m)["current_phase"] == "1", (ctx[-300:], cur(m)["current_phase"]))
+    r, rid = product_at("wr", "2")
+    E.write(r, "sdlc/09-security-report.md", "| ID | Severity | Title |\n|---|---|---|\n| SF-1 | high | x |\n")
+    E.commit(r, "report")
+    waive_line(r, rid, ["gap-critic.GC-1-1", "gap-critic.GC-1-2", "SF-1"], days(-5))
+    auto.advance(r)
+    rg = kinds(r, "waiver-migration")
+    ctx = E.prompt(r, "DECIDE %s\n%s renew-all" % (E.fresh(), rg[0]["id"] if rg else "D-1"))
+    ws = {x["id"]: x.get("expiry") for x in cur(r).get("waivers") or []}
+    record(G, "renew-all renews each waiver 30 days through the waiver checks",
+           ws.get("gap-critic.GC-1-1") == days(30) and ws.get("gap-critic.GC-1-2") == days(30), (ctx[-400:], ws))
+    record(G, "... a high finding's waiver is refused there, named in the reply, and stays expired",
+           ws.get("SF-1") == days(-5) and "SF-1" in ctx, (ctx[-400:], ws))
+
+
+def residual(p, name, sev, what, phase, evidence=("sdlc/01-research.md:3",), security=False):
+    doc = {"phase": phase, "kind": "finding", "what": what, "evidence": list(evidence), "severity": sev,
+           "finding": "gap-critic.GC-%s-9" % phase, "check": "check-verifiers-%s" % phase,
+           "choice": "the finding stays open", "recommendation": "keep",
+           "options": [{"key": "keep", "effect": "strict", "text": "the finding stays open"},
+                       {"key": "waive", "effect": "waive", "text": "waive it for 30 days"}],
+           "why": "two fixes failed", "blocks": "phase %s" % phase,
+           "attempts": [{"fix": "reworded the section", "rerun": "check-verifiers", "failed": "the critic raised it again"}]}
+    if security:
+        doc["security"] = True
+    E.write(p, ".sdlc-proposals/inbox/%s.yaml" % name, to_yaml(doc))
+
+
+def accepted(p, what):
+    return [j for j in journal(p) + [{"action": a.get("action"), "payload": a.get("payload")}
+                                     for a in cur(p).get("_policy_accepts") or [] if isinstance(a, dict)]
+            if str(j.get("action")).startswith("POLICY-ACCEPT") and what in json.dumps(j.get("payload"))]
+
+
+def open_d(p, what):
+    return [i for i in inbox.read(p) if what in i.get("what", "") and i.get("kind") != "fyi"]
+
+
+def appetite_product(name, risk, phase="1", extra=""):
+    p = E.repo(name, docs=("00-brd.md", "01-research.md"))
+    ctx = E.prompt(p, "INIT %sfx %s risk=%s%s" % (name, E.fresh(), risk, extra))
+    if phase != "1":
+        approve_until(p, name + "fx", phase)
+    else:
+        approve_until(p, name + "fx", "1")
+    return p, name + "fx", ctx
+
+
+def test_appetite():
+    G = "appetite"
+    p, pid, ctx = appetite_product("ap", "low")
+    record(G, "INIT risk=low is recorded and says the level", " recorded (ledger seq 1)" in ctx and "low" in ctx,
+           ctx[-300:])
+    record(G, "STATUS shows the risk appetite", "risk appetite: low" in E.prompt(p, "STATUS").lower(),
+           E.prompt(p, "STATUS")[-600:])
+    bad = E.repo("apbad", docs=("00-brd.md",))
+    ctx = E.prompt(bad, "INIT apbadfx %s risk=high" % E.fresh())
+    record(G, "INIT risk=high is refused, naming the allowed values (the code is spent: the burn rule)",
+           "NOT recorded" in ctx and "none, low or medium" in ctx and not os.path.isdir(os.path.join(bad, SD)),
+           ctx[-300:])
+    residual(p, "r1", "major", "the research notes do not name the survey sample size (sdlc/01-research.md:3)", "1")
+    left_only(p, [])
+    record(G, "under low, before release, a non-security MAJOR residual is accepted: POLICY-ACCEPT and an fyi item",
+           accepted(p, "survey sample size") and not open_d(p, "survey sample size") and
+           any("survey sample size" in i.get("what", "") for i in kinds(p, "fyi")), (journal(p), inbox.read(p)))
+    st = cur(p)
+    record(G, "... and the acceptance works like a waiver of the finding",
+           "gap-critic.GC-1-9" in verify.active_waivers(st), st.get("waivers"))
+    residual(p, "b1", "blocker", "the research notes contradict the BRD on the owner (sdlc/01-research.md:3)", "1")
+    left_only(p, [])
+    record(G, "a BLOCKER is never accepted", open_d(p, "contradict the BRD") and not accepted(p, "contradict the BRD"),
+           inbox.read(p))
+    fy = next(i for i in kinds(p, "fyi") if "survey sample size" in i.get("what", ""))
+    ctx = E.prompt(p, "DECIDE %s\n%s revoke" % (E.fresh(), fy["id"]))
+    auto.advance(p)
+    record(G, "D-n revoke ends the acceptance and files the residual as an open item",
+           " recorded (ledger seq" in ctx and "gap-critic.GC-1-9" not in verify.active_waivers(cur(p)) and
+           open_d(p, "survey sample size"), (ctx[-300:], inbox.read(p)))
+    # after the release, the fixture's BRD does not rule out personal data: the product holds real users' data
+    a, aid, _ = appetite_product("al", "low", "12")
+    residual(a, "r2", "major", "the retro notes do not list the owners of follow-ups (src/app.js:1)", "12",
+             evidence=("src/app.js:1",))
+    left_only(a, [])
+    record(G, "under low, after release on a product with personal data, the residual is not accepted",
+           open_d(a, "owners of follow-ups") and not accepted(a, "owners of follow-ups"), inbox.read(a))
+    mm, mmid, _ = appetite_product("am", "medium", "12")
+    residual(mm, "r3", "major", "the retro notes do not list the owners of follow-ups (src/app.js:1)", "12",
+             evidence=("src/app.js:1",))
+    residual(mm, "r4", "major", "the session token is not rotated after a password change (src/app.js:2)", "12",
+             evidence=("src/app.js:2",))
+    left_only(mm, [])
+    record(G, "under medium after release, a non-security residual is accepted",
+           accepted(mm, "owners of follow-ups") and not open_d(mm, "owners of follow-ups"), (journal(mm), inbox.read(mm)))
+    record(G, "... and a security residual on real data is not (the gate classes it from its words)",
+           open_d(mm, "session token") and not accepted(mm, "session token"), inbox.read(mm))
+    s, sid, _ = appetite_product("as", "low", "10c")
+    residual(s, "r5", "major", "the password reset link does not expire (sdlc/01-research.md:3)", "10c")
+    left_only(s, [])
+    record(G, "under low before release, a security residual off real data is accepted",
+           accepted(s, "password reset link"), (journal(s), inbox.read(s)))
+    stub_line(s, sid, "APPROVE 10c", {"phase": "10c", "source_commit": head(s)})
+    ctx = E.prompt(s, "APPROVE 11 %s" % E.fresh())
+    record(G, "APPROVE 11 before REVIEW 11 has shown the accepted security residuals is refused, naming them",
+           "NOT recorded" in ctx and "password reset link" in ctx and "REVIEW 11" in ctx, ctx[-500:])
+    rv = E.prompt(s, "REVIEW 11")
+    record(G, "REVIEW 11 lists the accepted security residuals", "password reset link" in rv, rv[-800:])
+    ctx = E.prompt(s, "APPROVE 11 %s" % E.fresh())
+    record(G, "... after which APPROVE 11 is no longer refused for them",
+           "password reset link" not in ctx.split("NOT recorded")[-1][:300] or " recorded (ledger seq" in ctx, ctx[-500:])
+    f, fid, _ = appetite_product("af", "medium")
+    E.write(f, ".sdlc-proposals/config/policies.yaml", "fix_all: on\nrisk_appetite:\n  level: medium\n")
+    ctx = E.prompt(f, "ADOPT %s" % E.fresh())
+    residual(f, "r6", "major", "the research notes do not name the survey sample size (sdlc/01-research.md:3)", "1")
+    left_only(f, [])
+    record(G, "a MAJOR under fix-all is never accepted (ADOPT set fix-all and medium)",
+           " recorded (ledger seq" in ctx and open_d(f, "survey sample size") and not accepted(f, "survey sample size"),
+           (ctx[-300:], inbox.read(f)))
+    n, nid, _ = appetite_product("an", "none")
+    residual(n, "r7", "major", "the research notes do not name the survey sample size (sdlc/01-research.md:3)", "1")
+    left_only(n, [])
+    record(G, "under none, nothing is accepted (today's behaviour)", open_d(n, "survey sample size") and
+           not accepted(n, "survey sample size"), inbox.read(n))
+
+
 GROUPS = (("format", test_format), ("metrics", test_metrics), ("weaken", test_weaken), ("lane", test_lane),
-          ("redact", test_redact), ("caps", test_caps), ("converge", test_converge), ("route", test_route))
+          ("redact", test_redact), ("caps", test_caps), ("converge", test_converge), ("route", test_route),
+          ("waiver", test_waiver), ("appetite", test_appetite))
 
 
 def main():

@@ -131,6 +131,8 @@ def item(p, name, **kw):
                        {"key": "wide", "effect": "wider-reading", "text": "count them"}],
            "recommendation": "narrow", "why": "nothing in the BRD asks for it", "blocks": "nothing"}
     doc.update(kw)
+    if doc["kind"] in ("finding", "broken-check") and "severity" not in doc:
+        doc["severity"] = "major"  # 0.10 (item 1): severity is required on these kinds
     if "attempts" not in kw and any(o.get("effect") in ("waive", "proceed-past") for o in doc["options"]):
         # 0.9.10 (Amendment 5 section 3.1): an item offering a waiver or PROCEED-PAST lists its fix attempts
         doc["attempts"] = [{"fix": "tried a fix", "rerun": "the phase's checks", "failed": "the finding stayed"}]
@@ -446,8 +448,9 @@ def test_route():
     p = product("rt")
     approve_until(p, "rtfx", "5")
     for i in range(4):
-        item(p, "a%d" % i, phase="3", kind="finding", finding="gap-critic.GC-3-1", severity="MINOR",
-             what="a MINOR in the HLD (sdlc/03-hld.md:%d)" % (i + 1),
+        # 0.10 (item 1): a MINOR is carried by the gate, never filed; the relaxation rules are shown on a MAJOR
+        item(p, "a%d" % i, phase="3", kind="finding", finding="gap-critic.GC-3-1", severity="MAJOR",
+             what="a MAJOR in the HLD (sdlc/03-hld.md:%d)" % (i + 1),
              options=[{"key": "keep", "effect": "strict", "text": "keep"},
                       {"key": "wider", "effect": "wider-reading", "text": "read it wider"}], recommendation="keep",
              why="w")

@@ -82,6 +82,14 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - `major` is still filed as `D-n`;
 - the countersigning line's file includes the `AUTO-CARRY` entries.
 
+**Decisions made while building (step 4).**
+- **Which kinds are routed.** finding, broken-check, risk, unknown and carry items with severity minor, low or info. A business, proposal, budget, collapse or builder question still goes to the inbox whatever its severity, because it asks for the operator's decision, not a fix. Gate items are never routed.
+- **Only protected carries are open carries.** A class-other auto-carry is a record in `.sdlc/carried.md` and in replay (`_auto_carries`, ids `AC-n`). It does not enter the carry register, so it binds no critic's `topics_checked` and never becomes an overdue release blocker. A security, privacy or tenant-isolation one enters the register as `CARRY-AUTO-n` (rule `auto`), open until settled.
+- **Migration.** The validators' MINOR files are carried only for phases closed after 0.10 first ran. The first run records the ledger seq in `.sdlc/cache/route.json`. Older MINOR files were never carried, and task-tracker's hand-kept file keeps that history; carrying them at install would have created protected carries nobody asked for.
+- **Deduplication.** An item's key is the hash of its scope, phase and normalised text. The same finding filed or listed again is not carried twice.
+- **The target** is the item's later phase when it names one that is still to come, else `feature` (D1). The catalogue's `defers.to` lookup is not used, because a MINOR item names no topic.
+- The agent's inbox guidance (`commands/coverage.md`, generated) now says severity is required and that MINOR items are carried, not filed.
+
 ## 2. Critic convergence: diff-only re-runs and automatic carry at the cap
 
 **Today.**

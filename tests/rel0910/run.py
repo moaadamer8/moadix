@@ -155,9 +155,11 @@ def test_attempts():
     approve(p, "atfx", upto("7"))
     pp = [{"key": "keep", "effect": "strict", "text": "keep failing"},
           {"key": "pass", "effect": "proceed-past", "text": "the check is broken"}]
-    item(p, "a", kind="broken-check", check="check-x-7", options=pp, recommendation="keep")
-    item(p, "b", kind="broken-check", check="check-x-7", options=pp, recommendation="keep", attempts=ATT)
-    item(p, "c", kind="broken-check", check="check-x-7", options=pp, recommendation="keep",
+    # 0.10 (item 1): severity is required on broken-check and finding items
+    item(p, "a", kind="broken-check", check="check-x-7", options=pp, recommendation="keep", severity="major")
+    item(p, "b", kind="broken-check", check="check-x-7", options=pp, recommendation="keep", attempts=ATT,
+         severity="major")
+    item(p, "c", kind="broken-check", check="check-x-7", options=pp, recommendation="keep", severity="major",
          attempts=[dict(ATT[0], commit="deadbeefdeadbeef")])
     item(p, "d")
     E.stop(p)
@@ -192,8 +194,13 @@ def test_attempts():
     took = [i.get("proposal", "").split("/")[-1] for i in inbox.read(q)]
     record(G, "under fix-all, a MAJOR offered for waiver is refused (3.1, 12.1)",
            "m.yaml" in str(errs) and "never offered for waiver" in str(errs), errs)
-    record(G, "under fix-all, a MAJOR with no waiver option, and a MINOR offered for waiver, are taken in",
-           "n.yaml" in took and "o.yaml" in took, (took, errs))
+    from gate import auto as gauto
+    carried = [it.get("ref") for j in gauto.read(q) if str(j.get("action")).startswith("AUTO-CARRY")
+               for it in (j.get("payload") or {}).get("items") or []]
+    # 0.10 (item 1): a MINOR is never filed; the gate carries it, whatever options it offered
+    record(G, "under fix-all, a MAJOR with no waiver option is taken in, and a MINOR offered for waiver is carried",
+           "n.yaml" in took and "o.yaml" not in str(errs) and any("o.yaml" in str(r) for r in carried),
+           (took, errs, carried))
 
 
 # ------------------------------------------------------------------ request (3.2)

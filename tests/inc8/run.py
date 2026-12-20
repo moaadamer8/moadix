@@ -101,6 +101,25 @@ def approve(p, label):
     return rv, E.prompt(p, "APPROVE %s %s" % (label, E.fresh()))
 
 
+def grant_runs(p, pid, label, n):
+    """0.10 (item 3): a phase allows 3 critic runs; the operator grants more with extra-run answers in a DECIDE. A
+    fixture line written through the stub checker, countersigning the gate's pending journal entries like any
+    operator line."""
+    from gate import auto
+    pl = {"phase": label, "source_commit": git(p, "rev-parse", "HEAD").stdout.strip(), "answers": [
+        {"id": "D-9%d" % i, "key": "extra-run", "effect": "extra-run", "phase": label, "kind": "critic-cap"}
+        for i in range(n)]}
+    ref, items = auto.countersign_prepare(p, len(E.ledger(p)) + 1)
+    if ref:
+        pl["countersigned"] = ref
+    r = E.checker("record", "--product", pid, "--action", "DECIDE", "--code", E.fresh(), "--payload-b64",
+                  base64.b64encode(json.dumps(pl, sort_keys=True).encode()).decode())
+    state.append_line(p, r.stdout.strip())
+    if items:
+        auto.clear(p, items)
+    state.write_phase(p, state.current_state(p)[0])
+
+
 def cov_line(p, label, tid):
     rel = "sdlc/%s/COVERAGE.md" % label
     lines = open(os.path.join(p, rel)).read().splitlines()
@@ -337,6 +356,14 @@ def test_convergence():
            short(ctx, 700) + " " + short(run))
     # a same_as the gate refuses
     # 0.9.3 (MF-79): the refused same_as drops that finding only; the run's other MAJOR still blocks
+    # 0.10 (items 2 and 3): this phase needs 5 runs (more are granted), and run 3 judges only what changed since run
+    # 2, so the section the MAJORs cite changes first
+    grant_runs(p, "convfx", "0", 3)
+    rel14, n14, _t14 = cov_line(p, "0", "B14")
+    lines14 = open(os.path.join(p, rel14)).read().split("\n")
+    lines14[n14 - 1] += " (revised)"
+    write(p, {rel14: "\n".join(lines14)})
+    E.commit(p, "revise B14")
     contract_fixture.critic(E, p, "0", findings=[finding(p, "0", "B14", "MAJOR", "C1", same_as=m3),
                                                  finding(p, "0", "B14", "MAJOR", "C2")])
     rv, ctx = approve(p, "0")

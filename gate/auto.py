@@ -596,6 +596,10 @@ def advance(root):
         with contextlib.suppress(Exception):  # 0.10 (item 2): at the cap, BLOCKERs and security findings escalate
             from . import runcap
             runcap.escalate(root)
+        with contextlib.suppress(Exception):  # 0.10 (item 1): a closed phase's MINOR lines are carried
+            from . import route
+            if route.carry_closed(root):
+                route.render(root)
         if settings(root) is None:
             return written
         with _locked(root):

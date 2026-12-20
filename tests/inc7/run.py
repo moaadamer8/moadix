@@ -493,6 +493,12 @@ def test_critic():
     ctx = waive(p, "gap-critic." + gc_of(p, "1", "C1"))
     record(G, "WAIVE of a BLOCKER (gap-critic.<its GC id>) -> refused: a BLOCKER cannot be waived",
            "NOT recorded" in ctx and "cannot be waived" in ctx, short(ctx, 300))
+    # 0.10 (item 2): run 2 judges only what changed since run 1, so the section the MAJOR cites changes first
+    rel7, n7, _t7 = cov_line(p, "1", "R7")
+    lines7 = open(os.path.join(p, rel7)).read().split("\n")
+    lines7[n7 - 1] += " (revised)"
+    write(p, {rel7: "\n".join(lines7)})
+    E.commit(p, "revise R7")
     contract_fixture.critic(E, p, "1", findings=[finding(p, "1", "R7", "MAJOR")])
     rv, ctx = approve(p, "1")
     record(G, "an unwaived MAJOR -> APPROVE 1 refused, saying how to waive it",
@@ -529,6 +535,11 @@ def test_critic():
         ("a severity outside BLOCKER/MAJOR/MINOR", dict(findings=[dict(base, severity="high")]), "not one of BLOCKER"),
         ("a finding without a fix", dict(findings=[{k: v for k, v in base.items() if k != "fix"}]), "has no 'fix'"),
     ]
+    # 0.10 (item 3): a phase allows 3 critic runs; these schema cases need 7, granted as the operator would, by
+    # extra-run answers in a DECIDE line
+    line(p, "critfx", "DECIDE", {"phase": "2", "answers": [
+        {"id": "D-9%d" % i, "key": "extra-run", "effect": "extra-run", "phase": "2", "kind": "critic-cap"}
+        for i in range(len(cases))]})
     for label, kw, why in cases:
         contract_fixture.critic(E, p, "2", **({"findings": []} | kw if "findings" not in kw else kw))
         rc = subprocess.run([fixtures.PY, "-I", os.path.join(E.home, "gate", "v1", "_launch.py"),
@@ -588,10 +599,16 @@ def line(p, pid, action, payload):
     import base64
     hd = git(p, "rev-parse", "HEAD").stdout.strip()
     pl = dict(payload, source_commit=hd)
+    from gate import auto, state
+    # like an operator line, it countersigns the gate's pending journal entries (0.10: AUTO-CARRY at a close)
+    ref, items = auto.countersign_prepare(p, len(E.ledger(p)) + 1)
+    if ref:
+        pl["countersigned"] = ref
     r = E.checker("record", "--product", pid, "--action", action, "--code", E.fresh(),
                   "--payload-b64", base64.b64encode(json.dumps(pl, sort_keys=True).encode()).decode())
-    from gate import state
     state.append_line(p, r.stdout.strip())
+    if items:
+        auto.clear(p, items)
     state.write_phase(p, state.replay(pid, [json.loads(x["body"]) for x in E.ledger(p)]))
 
 

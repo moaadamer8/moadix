@@ -159,7 +159,8 @@ AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE", "POLICY-ACCEPT",  # 0.9.1: POLICY-A
               "FIX-LANE",  # 0.9.2: a proven fix-lane commit (gate/lane.py)
               "AUTO-REOPEN",  # 0.9.10: the agent's code-free reopen of an earlier phase (gate/reopen.py, A5 3.2)
               "RECLASSIFY",  # 0.9.11: a broken XS claim reclassifies the feature to S (gate/xs.py, A4 section 2)
-              "STACK", "CLEAN")  # 0.9.17 (GF-10): the agent's stack commands and CLEANs, recorded; they change no phase
+              "STACK", "CLEAN",  # 0.9.17 (GF-10): the agent's stack commands and CLEANs, recorded; they change no phase
+              "AUTO-CARRY")  # 0.10 (item 1): MINOR, low and info findings the gate carried (gate/route.py)
 RECORD_VERBS = ("STACK", "CLEAN")  # 0.9.17: journal lines that only record what the gate did (gate/stack.py, clean.py)
 AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B", "HF"})  # 0.9.11: HF, the hotfix's one approval
 PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE")
@@ -286,6 +287,7 @@ def replay(product_id, entries, pending=(), signed=None):
     # 0.10 (item 3): a critic epoch per phase. Every reopen that resets a phase starts a new epoch for it, and an
     # extra-run answer grants one run in the epoch it was given in (gate/runcap.py).
     epochs, extra_runs = {}, {}
+    auto_carries = []  # 0.10 (item 1): every AUTO-CARRY item; the protected ones are also open carries
 
     def _bump(sc_name, sc, target):
         at = next((p["id"] for p in sc if p["label"] == target), None)
@@ -341,6 +343,13 @@ def replay(product_id, entries, pending=(), signed=None):
                 if bad:
                     rejected.append("%s (%s): not an XS feature's reclassification at its current phase" % (
                         e["action"], "pending" if e.get("_auto") == "pending" else "ledger seq %s" % e["seq"]))
+                    continue
+            elif verb == "AUTO-CARRY":
+                # 0.10 (item 1): a carry record may name any phase of its scope (a closed phase's MINOR lines)
+                if (fid0 and fid0 not in features) or not any(p["label"] == pl.get("phase") for p in sc):
+                    rejected.append("%s (%s): phase %s is not a phase of its scope" % (
+                        e["action"], "pending" if e.get("_auto") == "pending" else "ledger seq %s" % e["seq"],
+                        pl.get("phase")))
                     continue
             elif (fid0 and (fid0 not in features or features[fid0]["status"] != "active")) or cur is None or \
                     cur["label"] != pl.get("phase") or (verb == "AUTO-CLOSE" and pl.get("phase") in AUTO_MANDATORY):
@@ -450,6 +459,21 @@ def replay(product_id, entries, pending=(), signed=None):
                 open_ro.pop(sc_name, None)
             elif ro0 and next((p["status"] for p in sc if p["label"] == ro0["phase"]), None) in DONE:
                 open_ro.pop(sc_name, None)  # the reopened phase closed again
+        elif verb == "AUTO-CARRY":
+            sc_name = fid if fid and fid in features else "product"
+            for it in pl.get("items") or []:
+                if not isinstance(it, dict) or not it.get("key"):
+                    continue
+                n = len(auto_carries) + 1
+                rec = dict(it, id="AC-%d" % n, scope=sc_name, seq=e["seq"], auto=e.get("_auto"))
+                if str(it.get("class")) in ("security", "privacy", "tenant-isolation"):
+                    cid = "CARRY-AUTO-%d" % n
+                    rec["id"] = cid
+                    carries[cid] = {"id": cid, "from": str(it.get("from")), "to": str(it.get("to")), "rule": "auto",
+                                    "class": str(it.get("class")), "severity": str(it.get("severity")),
+                                    "topic": cid, "quote": str(it.get("what") or "")[:600], "what": it.get("what"),
+                                    "citation": "", "fix": "", "scope": sc_name, "status": "open", "seq": e["seq"]}
+                auto_carries.append(rec)
         elif verb == "RECLASSIFY":
             # 0.9.11 (A4 section 2): the feature is S from here; the first phase XS skipped and S does not reopens
             sizes[fid] = str(pl.get("size_to") or "S")
@@ -565,6 +589,7 @@ def replay(product_id, entries, pending=(), signed=None):
         "_auto_reopen": open_ro.get(active or "product"),
         "_prior_commits": prior.get(active or "product") or {},
         "_policy_accepts": accepts,
+        "_auto_carries": auto_carries,
         "_critic_epochs": {lab: n for (sc, lab), n in epochs.items() if sc == (active or "product")},
         "_extra_runs": {"%s@%d" % (lab, ep): n for (sc, lab, ep), n in extra_runs.items() if sc == (active or "product")},
         "_fix_lane": lanes,

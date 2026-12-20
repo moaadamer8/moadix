@@ -18,7 +18,10 @@ proposes the item and goes on with the work that does not depend on it:
         blocks: "nothing"                nothing | phase <label> | all
         check: check-x-7                 (broken-check: the failing validator)
         finding: gap-critic.GC-7-3       (finding: the finding id WAIVE would name)
-        severity: MAJOR                  (finding: BLOCKER | MAJOR | MINOR | critical | high | medium | low)
+        severity: MAJOR                  required on finding and broken-check items: BLOCKER | MAJOR | MINOR |
+                                         critical | high | medium | low | info. A MINOR, low or info finding,
+                                         broken-check, risk, unknown or carry item is never filed: the gate
+                                         journals it as an AUTO-CARRY (gate/route.py, 0.10 item 1)
         risk: unfixed-image              (risk: unfixed-image | other)
         attempts:                        0.9.10 (Amendment 5 section 3.1): required when an option waives or
           - fix: "..."                   proceeds past: each fix tried, the checks re-run, and why it failed
@@ -57,6 +60,7 @@ from . import state
 KINDS = ("finding", "broken-check", "risk", "unknown", "carry", "collapse", "proposal", "business", "budget",
          "builder", "auto-refused", "critic-cap")
 # 0.10 (item 3): extra-run grants one more scoped gap-critic run to a critic item's phase
+SEVERITIES = ("blocker", "major", "minor", "critical", "high", "medium", "low", "info")
 EFFECTS = ("strict", "waive", "proceed-past", "accept-risk", "wider-reading", "other", "extra-run")
 KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 ID = re.compile(r"^D-(\d{1,4})$")
@@ -239,8 +243,11 @@ def validate(doc, phases, fix_all=False):
         raise InboxError("only an unfixed image finding (risk: unfixed-image) can be accepted; a code could accept "
                          "no other risk")
     sev = doc.get("severity")
-    if sev is not None and str(sev).lower() not in ("blocker", "major", "minor", "critical", "high", "medium", "low"):
-        raise InboxError("severity %r is not BLOCKER, MAJOR, MINOR, critical, high, medium or low" % sev)
+    if sev is not None and str(sev).lower() not in SEVERITIES:
+        raise InboxError("severity %r is not BLOCKER, MAJOR, MINOR, critical, high, medium, low or info" % sev)
+    if sev is None and kind in ("finding", "broken-check"):  # 0.10 (item 1): the gate routes by it
+        raise InboxError("a %s item needs `severity` (BLOCKER, MAJOR, MINOR, critical, high, medium, low or info): "
+                         "MINOR, low and info are carried by the gate, never filed" % kind)
     attempts = attempts_of(doc.get("attempts"))
     relaxing = sorted(effects & set(RELAXING))
     if relaxing and not attempts:
@@ -284,7 +291,8 @@ def ingest(root, st=None):
     st = st or state.unverified_state(root)
     phases = [p["label"] for p in st["phases"]]
     fix_all = policy.current(root)["fix_all"]
-    added = []
+    added, routed = [], []
+    from . import route
     with _locked(root):
         items = read(root)
         if check(root, items):
@@ -308,6 +316,9 @@ def ingest(root, st=None):
             except Exception as e:  # noqa: BLE001 (any reason is the agent's to fix; the gate keeps going)
                 errs[rel] = str(e)
                 continue
+            if route.routed(item):  # 0.10 (item 1): carried by the gate, never a D-n
+                routed.append((rel, item, p))
+                continue
             item.update(id="D-%d" % (len(items) + 1), n=len(items) + 1,
                         ts=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), proposal=rel,
                         after_seq=st.get("ledger_seq"), prev=items[-1]["hash"] if items else "GENESIS")
@@ -317,6 +328,15 @@ def ingest(root, st=None):
             items.append(item)
             added.append(item["id"])
             os.unlink(p)
+    if routed:
+        try:
+            route.carry_proposals(root, st, [(rel, it) for rel, it, _p in routed])
+            for _rel, _it, p in routed:
+                os.unlink(p)
+            route.render(root)
+        except Exception as e:  # noqa: BLE001 - the proposals stay and say why
+            for rel, _it, _p in routed:
+                errs[rel] = "the gate could not carry this %s item: %s" % (_it["severity"], e)
     with contextlib.suppress(OSError):
         os.rmdir(os.path.join(root, PROPOSALS))
     if errs:
