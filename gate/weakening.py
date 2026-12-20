@@ -33,7 +33,9 @@ TEST_PATH = re.compile(r"(?:^|/)(?:tests?|__tests__|e2e|e2e-mobile|ui-tests|spec
                        r"(?:^|/)test_[^/]*\.py$|_test\.(?:py|go)$")
 # Not checks: gate state and proposals (an allowlist there is the operator's ADOPT), lockfiles, version-control and
 # packaging ignore files, documents and images.
-SKIP_FILES = re.compile(r"^\.sdlc/|^\.sdlc-proposals/|(?:^|/)\.(?:gitignore|gitattributes|dockerignore|npmignore|"
+# evidence/ holds reports of runs that already happened (judged by their own checks and the provenance audit), not
+# the settings of a check.
+SKIP_FILES = re.compile(r"^\.sdlc/|^\.sdlc-proposals/|^evidence/|(?:^|/)\.(?:gitignore|gitattributes|dockerignore|npmignore|"
                         r"vercelignore|helmignore)$|"
                         r"(?:^|/)(?:package-lock\.json|yarn\.lock|pnpm-lock\.yaml|Cargo\.lock|poetry\.lock)$|"
                         r"\.(?:md|txt|svg|png|jpe?g|gif|webp|avif|ico|pdf|lock)$")
@@ -56,6 +58,8 @@ LOOSE_IF_UP = re.compile(r"(?i)timeout|^max|max[A-Z_]|maximum|budget|retries|ret
                          r"slow|threshold_?ms")
 SCOPE_KEY = re.compile(r"""(?i)["']?\b(?:exclude|excludes|ignore\w*|\w*ignore(?:patterns)?|skip\w*|"""
                        r"""paths-ignore|testPathIgnorePatterns|coveragePathIgnorePatterns)\b["']?\s*[:=]""")
+# A scope key set to a value that adds no entry narrows nothing.
+NARROWS_NOTHING = re.compile(r"""[:=]\s*(?:false|False|null|None|~|\[\s*\]|\{\s*\}|0|""|'')\s*,?\s*$""")
 NEGATED_ENTRY = re.compile(r"""^\s*-?\s*["']!\S""")
 CONFIG_FILE = re.compile(r"(?i)(?:^|/)(?:[^/]*\.config\.[cm]?[jt]s|[^/]*rc(?:\.json|\.ya?ml|\.js|\.cjs)?|"
                          r"[^/]*\.(?:json|ya?ml|toml|ini|cfg))$")
@@ -158,7 +162,7 @@ def commit_flags(root, commit):
                     _flag(out, commit, path, "threshold-loosened", "%s %g -> %g" % (k, before[k], after[k]))
             if CONFIG_FILE.search(path):
                 for l in plus:
-                    if SCOPE_KEY.search(l) or NEGATED_ENTRY.match(l):
+                    if (SCOPE_KEY.search(l) and not NARROWS_NOTHING.search(l)) or NEGATED_ENTRY.match(l):
                         _flag(out, commit, path, "scope-narrowed", l)
     return out
 

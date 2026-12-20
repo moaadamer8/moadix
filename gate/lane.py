@@ -232,6 +232,44 @@ def _run_tests(root, st, label, treeish):
     return bool(fails), "; ".join((fails or notes or ["passed"])[:3])[:400]
 
 
+def _unit_targets(root):
+    """The unit-level targets of product-tests.yaml (what /moadix:run-tests runs), [] when it declares none."""
+    import importlib
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "v1"))
+    check_exec = importlib.import_module("check_exec")
+    try:
+        targets, _notes = check_exec.dev_targets(root, check_exec._pt(root))
+    except Exception:  # noqa: BLE001 - an unreadable file is the dev-tests run's own failure, reported there
+        return ["?"]
+    import hlib
+    if not os.path.exists(hlib.config_path(root, "product-tests.yaml")):
+        return []  # without the file, dev_targets falls back to tests.command, which the lane already ran
+    return [t[0] for t in targets]
+
+
+def _run_units(root, st, label, treeish):
+    """(failed: bool, summary) of every unit target at `treeish`. Raises when the run says nothing (UNKNOWN)."""
+    import importlib
+    import sys
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "v1"))
+    check_exec = importlib.import_module("check_exec")
+    fails, notes, _data, _dest = check_exec.run_gate(root, st, "dev-tests", label, treeish=treeish)
+    return bool(fails), "; ".join((fails or notes or ["passed"])[:3])[:400]
+
+
+def _full_suite(root, st, label, c):
+    """None when every unit target passes at the commit (or there is none), else why not. A lane commit must pass
+    the product's full unit suite on its own tree, not only tests.command."""
+    units = _unit_targets(root)
+    if not units:
+        return None, ""
+    failed, summary = _run_units(root, st, label, c)
+    if failed:
+        return "a unit target fails at the commit (%s)" % summary, ""
+    return None, " and every unit target (%s) passes there" % ", ".join(units)
+
+
 def history_path(root):
     return os.path.join(root, state.SDLC, "cache", "check-history.jsonl")
 
@@ -286,6 +324,8 @@ def prove(root, st, label, j):
             return None, "waiting for %s's result on the commit or after it (the next validator run)" % j["check"]
         res = (True, "%s failed at %s and passes at %s" % (j["check"], failed[-1]["commit"][:12],
                                                           passed[-1]["commit"][:12]))
+        why, more = _full_suite(root, st, label, c)
+        res = (False, why) if why else (True, res[1] + more)
     else:
         tree = _tree_with_tests(root, c, j["tests"])
         before, bsum = _run_tests(root, st, label, tree)
@@ -295,6 +335,9 @@ def prove(root, st, label, j):
             after, asum = _run_tests(root, st, label, c)
             res = (False, "the commit's tests FAIL at the commit itself (%s)" % asum) if after else \
                 (True, "the tests fail at the parent (%s) and pass at the commit" % bsum)
+            if res[0]:
+                why, more = _full_suite(root, st, label, c)
+                res = (False, why) if why else (True, res[1] + more)
     os.makedirs(os.path.dirname(cache_path(root, c)), exist_ok=True)
     with open(cache_path(root, c), "w") as f:
         json.dump({"ok": res[0], "detail": res[1], "kind": j["kind"]}, f)

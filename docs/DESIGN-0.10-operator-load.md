@@ -344,8 +344,7 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - Kept JUnit files are redacted inside attribute values and text nodes, after parsing, and written back with XML escaping. The redaction never runs across markup.
 - If a kept file does not parse before redaction, it is kept as `junit.xml.unparsed`, and the run says so.
 - After redaction, each kept file is parsed again, and its case count must equal the count `verdict()` read from the original. Otherwise the run's verdict is `fail`, naming the file.
-- **The `authorization|bearer` rule** takes a value only after `:`, `=` or the `Bearer` scheme followed by a token-shaped value (`[A-Za-z0-9._~+/=-]{8,}`), not after any word.
-- **The `passw(or)d` rule** takes a value only after `[:=]` followed by no space, or a quoted value. So "changePassword: the request's session" is not redacted, while `password=hunter2` and `"password": "x"` still are.
+- **Narrower word rules, for test names only** (as built; stricter than this design first said, which changed them everywhere). In the `name`, `classname` and `file` attributes, the `authorization|bearer` rule takes only a `Bearer` token-shaped value (`[A-Za-z0-9._~+/=-]{8,}`), and the `passw(or)d` key rule takes a value only after `=` or a `:` with no space. So "LLD Endpoint authorization map" and "changePassword: the request's session" keep their words. Failure messages, other text and every log keep the full rules, so `password: hunter2` in a log is still redacted.
 - The exact-secret pass of `/moadix:stack` (redaction by the secret's own value) is unchanged.
 
 **Tests (group `lane`):**

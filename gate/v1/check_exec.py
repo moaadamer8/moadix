@@ -1195,14 +1195,75 @@ def keep_logs(root, label, gate, dest, rc, so, se, services=None):
 
 JUNIT_FILE = re.compile(r"^junit[A-Za-z0-9._-]*\.xml$")
 KEEP_BYTES = 5 << 20
+# A kept JUnit file is redacted field by field (attribute values, text, comments, CDATA), never across markup, so
+# it stays well-formed (task-tracker MF-100). Test names are titles a developer wrote: the word rules that take the
+# words after "authorization" or after "password:" would cut ordinary titles, so a name loses only what looks like
+# a credential itself. Every other field, and every log, keeps the full rules.
+XML_TOKEN = re.compile(r"(<!--.*?-->|<!\[CDATA\[.*?\]\]>|<\?.*?\?>|<![^>]*>|<[^>]*>)", re.S)
+XML_ATTR = re.compile(r"""(\s)([\w:.-]+)(\s*=\s*)("[^"]*"|'[^']*')""")
+NAME_ATTRS = ("name", "classname", "file")
+NAME_REDACT = [REDACT[0], REDACT[3], REDACT[4], REDACT[5],
+               (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=-]{8,}"), r"\1 [redacted]"),
+               (re.compile(r"(?i)([\w.-]*(?:secret|token|passw(?:or)?d|api[_-]?key|private[_-]?key|credential|"
+                           r"DOTENV_PRIVATE_KEY)[\w.-]*)(=|:(?=\S))(\"[^\"]*\"|'[^']*'|\S+)"), r"\1\2[redacted]")]
+
+
+def _redact_name(text):
+    for rx, sub in NAME_REDACT:
+        text = rx.sub(sub, text)
+    return text
+
+
+def _xml_text(raw, fn=None):
+    import html
+    from xml.sax.saxutils import escape
+    return escape((fn or redact)(html.unescape(raw)), {'"': "&quot;"})
+
+
+def redact_junit(text):
+    """`text` (a JUnit report) with each field redacted on its own and escaped again."""
+    out, pos = [], 0
+    for m in XML_TOKEN.finditer(text):
+        out.append(_xml_text(text[pos:m.start()]) if text[pos:m.start()].strip() else text[pos:m.start()])
+        tok = m.group(0)
+        if tok.startswith("<!--"):
+            out.append("<!--" + redact(tok[4:-3]).replace("--", "- -") + "-->")
+        elif tok.startswith("<![CDATA["):
+            out.append("<![CDATA[" + redact(tok[9:-3]).replace("]]>", "]] >") + "]]>")
+        elif tok.startswith(("<?", "<!")):
+            out.append(tok)
+        else:
+            out.append(XML_ATTR.sub(lambda a: a.group(1) + a.group(2) + a.group(3) + '"' + _xml_text(
+                a.group(4)[1:-1], _redact_name if a.group(2) in NAME_ATTRS else None) + '"', tok))
+        pos = m.end()
+    rest = text[pos:]
+    out.append(_xml_text(rest) if rest.strip() else rest)
+    return "".join(out)
+
+
+def kept_problems(name, original, redacted):
+    """Why a redacted copy of a JUnit report is not a faithful copy: it must parse and hold every case."""
+    try:
+        want = junit_counts(original)["tests"]
+    except Exception:  # noqa: BLE001
+        return []
+    try:
+        got = junit_counts(redacted)["tests"]
+    except Exception as e:  # noqa: BLE001
+        return ["kept file %s: the redacted copy does not parse as XML (%s)" % (name, str(e)[:120])]
+    if got != want:
+        return ["kept file %s: the redacted copy holds %d case(s), the run's report %d" % (name, got, want)]
+    return []
 
 
 def keep_files(dest, services, keep_dir):
     """0.9.15 (task-tracker MF-84): copy a test run's JUnit files (from its /out) and each service container's output
     into `keep_dir`, before the run's directory and containers are removed. Each is redacted as the evidence is; a
-    service log is bounded as the run log is. Returns the files written (absolute paths)."""
+    service log is bounded as the run log is. Returns (the files written as absolute paths, problems): a JUnit file
+    that does not parse is kept as <name>.unparsed, and a redacted copy that does not parse or lost a case is a
+    problem (task-tracker MF-100)."""
     os.makedirs(keep_dir, exist_ok=True)
-    out = []
+    out, problems = [], []
     for fn in sorted(os.listdir(dest)) if dest and os.path.isdir(dest) else []:
         full = os.path.join(dest, fn)
         if not JUNIT_FILE.match(fn) or os.path.islink(full) or not os.path.isfile(full):
@@ -1210,7 +1271,18 @@ def keep_files(dest, services, keep_dir):
         if os.path.getsize(full) > KEEP_BYTES:
             continue
         with open(full, encoding="utf-8", errors="replace") as fh:
-            text = redact(fh.read())
+            raw = fh.read()
+        try:
+            junit_counts(raw)
+        except Exception as e:  # noqa: BLE001 - the run wrote a report that is not XML
+            out.append(os.path.join(keep_dir, fn + ".unparsed"))
+            with open(out[-1], "w") as fh:
+                fh.write(redact(raw))
+            problems.append("kept file %s does not parse as XML as the run wrote it (%s); kept as %s.unparsed" % (
+                fn, str(e)[:120], fn))
+            continue
+        text = redact_junit(raw)
+        problems += kept_problems(fn, raw, text)
         out.append(os.path.join(keep_dir, fn))
         with open(out[-1], "w") as fh:
             fh.write(text)
@@ -1220,7 +1292,7 @@ def keep_files(dest, services, keep_dir):
         with open(out[-1], "w") as fh:
             fh.write("service %s (%s)\n--- stdout (last %d lines at most)\n%s\n--- stderr (last %d lines at most)\n%s\n" % (
                 name, sstate, LOG_LINES, bounded(sso or ""), LOG_LINES, bounded(sse or "")))
-    return out
+    return out, problems
 
 
 def run_gate(root, st, gate, label, run_id=None, treeish="HEAD", keep=None):
@@ -1377,7 +1449,7 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD", keep=None):
         elif svc_started:
             # 0.9.15 (task-tracker MF-84): the test database's log, kept with the run's log before close() removes it
             services = r.service_output(LOG_LINES)
-        kept = keep_files(dest, services, keep) if keep else []
+        kept, kept_probs = keep_files(dest, services, keep) if keep else ([], [])
         rel, line = keep_logs(root, label, gate, dest, rc, so, se, services)
         if probs:
             return ["%s: the run's output was refused: %s (%s; log %s)" % (gate, "; ".join(probs), line, rel)], [], {}, None
@@ -1385,8 +1457,9 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD", keep=None):
             f, n, data = verdict(gate, dest, pt, root, st)
         except confined.Refused as e:
             raise confined.Refused("%s; %s; the run's log is kept at %s" % (e, line, rel)) from None
+        f = list(f) + kept_probs
         if f:
-            f = list(f) + ["%s: %s (the run's log is kept at %s)" % (gate, line, rel)]
+            f = f + ["%s: %s (the run's log is kept at %s)" % (gate, line, rel)]
         if keep:
             data = dict(data or {}, kept=kept)
         return f, pre_notes + list(n) + ["run log %s" % rel], data, dest
