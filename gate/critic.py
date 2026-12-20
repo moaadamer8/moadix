@@ -402,7 +402,7 @@ def _save(root, st, label, reg):
         return False  # a feedback run in the agent's sandbox: computed, not stored
 
 
-def ingest(root, st, label, ev, receipt_sha, evidence_sha):
+def ingest(root, st, label, ev, receipt_sha, evidence_sha, epoch=None):
     """Archive one stamped CRITIC.json as a run and give its findings stable ids. Idempotent per
     receipt. Returns the run: {n, commit, map {C-id: GC-id}, late [GC], regressions [GC],
     problems [str], prints {GC: fingerprint}}."""
@@ -412,13 +412,19 @@ def ingest(root, st, label, ev, receipt_sha, evidence_sha):
             return r
     prev = reg["runs"][-1] if reg["runs"] else None
     commit = str(ev.get("source_commit") or "")
+    from . import runcap
     run = {"n": len(reg["runs"]) + 1, "commit": commit, "receipt_sha256": receipt_sha,
            "evidence_sha256": evidence_sha, "map": {}, "late": [], "regressions": [], "problems": [], "prints": {},
-           "counts": {}, "frozen": {}, "severity": {}, "demoted": []}
+           "counts": {}, "frozen": {}, "severity": {}, "demoted": [],
+           "epoch": int(epoch) if isinstance(epoch, int) else runcap.epoch(st or {}, label)}
     memo = {}
     pre = prefix(st, label)
-    # 0.7.2 (§10.1): from run 3 a new finding on a section unchanged since run n-2 needs an exception
-    frozen_at = [reg["runs"][-2].get("commit"), reg["runs"][-1].get("commit"), commit] if run["n"] >= 3 else []
+    # 0.10 (item 2): after the first run of an epoch, a run judges only what changed since the previous run (or, in
+    # a reopened phase's first run, since the phase was last closed). A new finding on a section unchanged since then
+    # is out of scope unless it takes an exception ("frozen" below; contract.critic_check routes it by severity).
+    base = scope_base(st, label, reg, run["epoch"])
+    run["scope_base"] = base
+    frozen_at = [base, commit] if base else []
     ids = None
     for i, f in enumerate(ev.get("findings") or []):
         if not isinstance(f, dict):
@@ -488,6 +494,70 @@ def ingest(root, st, label, ev, receipt_sha, evidence_sha):
     reg["runs"].append(run)
     _save(root, st, label, reg)
     return run
+
+
+def scope_base(st, label, reg, ep=None):
+    """The commit a run of phase `label` is scoped against, or None for a full run: the previous run of the epoch
+    (the current one unless given), else (in a reopened phase's first run) the commit the phase was last closed
+    on."""
+    from . import runcap
+    ep = runcap.epoch(st or {}, label) if ep is None else ep
+    ep_runs = [r for r in reg.get("runs") or [] if runcap.run_epoch(r) == ep]
+    if ep_runs:
+        return ep_runs[-1].get("commit") or None
+    if ep > 0:
+        return ((st or {}).get("_prior_commits") or {}).get(str(label)) or None
+    return None
+
+
+def protected(f):
+    """True when a finding is a security, privacy or tenant-isolation one: it claims such an exception or class, or
+    its quote or fix names the catalogue's terms for one. Such a finding is never carried by the gate."""
+    R = rules()
+    if f.get("exception") in EXCEPTIONS or f.get("claim_class") == "security" or str(f.get("class") or "") in \
+            R["protected"]:
+        return True
+    text = "%s %s" % (f.get("quote") or "", f.get("fix") or "")
+    return any(_kw(R["class_keywords"].get(c) or [], text) for c in R["protected"])
+
+
+def auto_target(st, label, f):
+    """Where the gate carries a finding: the later phase it names in `to` when that phase is still to come, else the
+    feature cycle after the release."""
+    to = str(f.get("to") or "")
+    o_from, o_to = order(st, label), order(st, to)
+    if to and o_to is not None and o_from is not None and o_to > o_from and not closed(phase_status(st, to)):
+        return to
+    return FEATURE_TARGET
+
+
+def auto_carries(root, st, label, run, ev, active):
+    """[(gid, finding, why)] for the MAJORs of the run that the gate carries: a non-security MAJOR out of scope
+    (on text unchanged since the run's scope base), or any non-security MAJOR of the last run the phase allows. A
+    waived or uncarried finding is not carried."""
+    from . import runcap
+    if not run or not isinstance(ev, dict):
+        return []
+    cap = runcap.at_cap(root, st, label, run)
+    uncarried = set((st or {}).get("_uncarried") or [])
+    out = []
+    for f in ev.get("findings") or []:
+        if not isinstance(f, dict):
+            continue
+        gid = (run.get("map") or {}).get(str(f.get("id")))
+        sev = (run.get("severity") or {}).get(gid) or f.get("severity")
+        if not gid or sev != "MAJOR" or gid in uncarried or protected(f):
+            continue
+        oos = gid in (run.get("frozen") or {})
+        if not (oos or cap):
+            continue
+        covered, _lapse = waiver_covers(root, st, label, gid, str(f.get("topic")), (run.get("prints") or {}).get(gid),
+                                        active)
+        if covered:
+            continue
+        out.append((gid, f, "out of scope: unchanged since the run's scope base" if oos else
+                    "the phase's critic runs are used up"))
+    return out
 
 
 def latest_run(root, st, label):
@@ -778,26 +848,29 @@ def brief_sections(root, st, label, hd, active, paths=()):
           "\"quote-insufficient\" (it covers only part of the claim) or \"no-quote\" (a legal, cost, security or "
           "feasibility claim a decision depends on, cited without the source's sentence). quote-* needs a quote "
           "(a `>` line or a quoted sentence) in the cited section."]
-    if reg0["runs"] and len(reg0["runs"]) + 1 >= 3:
-        r1, r2 = reg0["runs"][-2], reg0["runs"][-1]
+    base = scope_base(st, label, reg0)
+    if base:
+        from . import runcap
+        ep_runs = runcap.epoch_runs(st, label, reg0)
+        since = ("run %d (commit %s)" % (ep_runs[-1]["n"], base[:12]) if ep_runs else
+                 "the commit the phase was last closed on (%s), before it was reopened" % base[:12])
         L += ["", "## Scope of this run (run %d)" % (len(reg0["runs"]) + 1),
-              "Runs 1 and 2 reviewed everything. This run reviews only (1) the earlier findings below and (2) the "
-              "sections changed since run %d (commit %s), listed here in full. Read any other document only to "
-              "judge a change against it." % (r2["n"], str(r2.get("commit"))[:12]),
-              "Frozen text: a section unchanged since run %d (commit %s). The gate refuses to count a NEW finding "
-              "there unless it is a BLOCKER or MAJOR with \"exception\": \"security\", \"privacy\" or \"tenant\" "
-              "(its quote or fix names that class's terms), or a BLOCKER with \"exception\": \"upstream\" and "
-              "\"upstream\": \"path:line\" in an approved earlier phase's document it contradicts. Any other "
-              "finding there, a MAJOR included, goes to the operator's MINOR file and blocks nothing. A finding about missing text cites the nearest line where the text belongs."
-              % (r1["n"], str(r1.get("commit"))[:12])]
+              "This run reviews only (1) the earlier findings below and (2) the sections changed since %s, listed "
+              "here in full. Read any other document only to judge a change against it. In `reviewed`, list the "
+              "documents that hold a changed section or a finding you re-judge." % since,
+              "Out of scope: a section unchanged since %s. A NEW finding there keeps its severity but does not hold "
+              "the phase open, unless it is a BLOCKER (it still blocks) or a MAJOR with \"exception\": "
+              "\"security\", \"privacy\" or \"tenant\" whose quote or fix names that class's terms. Otherwise a "
+              "MINOR there goes to the operator's MINOR file and a MAJOR is carried by the gate, as a MAJOR, to a later "
+              "phase. A finding about missing text cites the nearest line where the text belongs." % since]
         memo = {}
-        ch = changed_sections(root, r2.get("commit"), hd, list(paths), memo)
+        ch = changed_sections(root, base, hd, list(paths), memo)
         if not ch:
-            L.append("- (no section changed since run %d)" % r2["n"])
+            L.append("- (no section changed since then)")
         budget = 40000
         for path, key, a, b, status in ch:
             if status == "removed":
-                L.append("- %s §%s: removed since run %d" % (path, key.split("#")[0] or "(top)", r2["n"]))
+                L.append("- %s §%s: removed since then" % (path, key.split("#")[0] or "(top)"))
                 continue
             body = "\n".join((_text(root, hd, path, memo) or "").splitlines()[a - 1:b][:120])
             if budget <= 0:
@@ -868,6 +941,13 @@ def carries_out(root, st, label, run, ev, active):
                     "rule": str(f.get("defer_rule")), "class": str(f.get("class")), "topic": str(f.get("topic")),
                     "quote": str(f.get("quote") or "")[:600], "citation": str(f.get("citation") or ""),
                     "fix": str(f.get("fix") or "")[:600], "commit": f.get("_commit") or run.get("commit")})
+    # 0.10 (item 2): the MAJORs the gate carries keep their severity, so the target phase settles a MAJOR
+    for gid, f, why in auto_carries(root, st, label, run, ev, active):
+        n += 1
+        out.append({"id": "CARRY-%s-%d" % (pre, n), "gc": gid, "from": str(label), "to": auto_target(st, label, f),
+                    "rule": "auto", "why": why, "severity": "MAJOR", "class": "other", "topic": str(f.get("topic")),
+                    "quote": str(f.get("quote") or "")[:600], "citation": str(f.get("citation") or ""),
+                    "fix": str(f.get("fix") or "")[:600], "commit": run.get("commit")})
     return out
 
 

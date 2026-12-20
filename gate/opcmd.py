@@ -667,6 +667,11 @@ def _decide_gate(root, st, answers, payload, message):
         out.append(rec)
         if eff == "strict":
             continue
+        if eff == "extra-run":  # 0.10 (item 3): one more scoped critic run in the phase's current epoch
+            ph = phases.get(it["phase"])
+            if ph and ph["status"] in state.DONE:
+                return "%s grants a critic run to phase %s, which is closed" % (did, it["phase"])
+            continue
         # a relaxation: held to the rules of the operator's own command (12.4)
         sev = str(it.get("severity") or "")
         if eff == "waive":

@@ -283,6 +283,18 @@ def replay(product_id, entries, pending=(), signed=None):
     # 0.9.10 (A5 3.2, 3.2.1): each reopen's history per issue, the open AUTO-REOPEN per scope, and the commit each
     # phase was closed on before its last reopen (phase 4's threat model is compared with it when it closes again)
     history, open_ro, prior = {}, {}, {}
+    # 0.10 (item 3): a critic epoch per phase. Every reopen that resets a phase starts a new epoch for it, and an
+    # extra-run answer grants one run in the epoch it was given in (gate/runcap.py).
+    epochs, extra_runs = {}, {}
+
+    def _bump(sc_name, sc, target):
+        at = next((p["id"] for p in sc if p["label"] == target), None)
+        if at is None:
+            return
+        for p in sc:
+            if p["id"] >= at:
+                key = (sc_name, p["label"])
+                epochs[key] = epochs.get(key, 0) + 1
     sizes = {}  # 0.9.11: features the gate reclassified (a broken XS claim): {feature: size}
     # 0.9.12 (ruling of 2026-12-05): the commit of the last release (the last APPROVE 11 in any scope, else an
     # onboarded product's APPROVE B), where a hotfix that pauses a feature starts
@@ -295,6 +307,7 @@ def replay(product_id, entries, pending=(), signed=None):
                 if p["id"] >= at and p.get("commit"):
                     prior.setdefault(sc_name, {})[p["label"]] = p["commit"]
         _carry_lines(sc_name, sc, "REOPEN", rpl, e)
+        _bump(sc_name, sc, rpl.get("phase"))
         _apply(sc, "REOPEN", e, rpl)
         open_ro.pop(sc_name, None)
 
@@ -398,6 +411,8 @@ def replay(product_id, entries, pending=(), signed=None):
                 for p in sc0 or []:
                     if at is not None and p["id"] >= at and p.get("commit"):
                         prior.setdefault(fid or "product", {})[p["label"]] = p["commit"]
+                if sc0 is not None:
+                    _bump(fid or "product", sc0, pl.get("phase"))
             if verb == "APPROVE" and pl.get("phase") == pathmap.RELEASE or (
                     verb == "APPROVE" and pl.get("phase") == "B" and not fid and last_release is None):
                 last_release = pl.get("source_commit") or last_release
@@ -483,6 +498,10 @@ def replay(product_id, entries, pending=(), signed=None):
             for a in pl.get("answers") or []:
                 if isinstance(a, dict) and a.get("id"):
                     decisions[str(a["id"])] = dict(a, seq=e["seq"], at=e["ts"])
+                    if a.get("effect") == "extra-run" and a.get("phase"):
+                        key = (fid if fid in features else "product", str(a["phase"]))
+                        ek = key + (epochs.get(key, 0),)
+                        extra_runs[ek] = extra_runs.get(ek, 0) + 1
             for w in pl.get("waivers") or []:
                 if isinstance(w, dict) and w.get("id"):
                     wid = str(w["id"])
@@ -546,6 +565,8 @@ def replay(product_id, entries, pending=(), signed=None):
         "_auto_reopen": open_ro.get(active or "product"),
         "_prior_commits": prior.get(active or "product") or {},
         "_policy_accepts": accepts,
+        "_critic_epochs": {lab: n for (sc, lab), n in epochs.items() if sc == (active or "product")},
+        "_extra_runs": {"%s@%d" % (lab, ep): n for (sc, lab, ep), n in extra_runs.items() if sc == (active or "product")},
         "_fix_lane": lanes,
         "_gate_records": records,  # 0.9.17 (GF-10)
         # 0.9.12: the hotfix pause (ruling of 2026-12-05)

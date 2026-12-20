@@ -277,12 +277,15 @@ def test_frozen():
     record(G, "a regression citing an unrelated unchanged section is demoted to a new finding (new id, frozen)",
            m.get("C5") != g1 and m.get("C5") in fz and run.get("demoted"), short(run))
     rv, ctx = approve(p, "0")
-    record(G, "APPROVE is refused only by the counted findings (the security BLOCKER and the changed-section "
-              "MAJOR), not by the frozen ones", "NOT recorded" in ctx and "[%s]" % m.get("C3") in ctx and
-           "[%s]" % m.get("C4") in ctx and "MAJOR C1 (B10)" not in ctx.split("Frozen findings")[0], short(ctx, 900))
-    record(G, "A1: the frozen BLOCKER is shown in full under its heading in the APPROVE reply and in REVIEW",
-           "Frozen findings rated BLOCKER by the critic, not blocking" in ctx and "B11" in ctx.split(
-               "Frozen findings")[-1] and "Frozen findings rated BLOCKER" in rv, short(rv, 900))
+    # 0.10 (item 2, the operator's ruling): an out-of-scope finding keeps its severity. A BLOCKER still blocks; a
+    # non-security MAJOR is carried by the gate as a MAJOR and holds nothing open.
+    # run 3 is the last of the default 3 runs, so the changed-section MAJOR is also carried (at the cap)
+    record(G, "APPROVE is refused by the security BLOCKER and the out-of-scope BLOCKERs, not by the MAJORs (out of "
+              "scope, or at the run cap)", "NOT recorded" in ctx and "[%s]" % m.get("C3") in ctx and
+           "[%s]" % m.get("C2") in ctx and "[%s]" % m.get("C6") in ctx and "open finding: MAJOR" not in ctx,
+           short(ctx, 900))
+    record(G, "0.10: the out-of-scope BLOCKER is shown as blocking in the APPROVE reply and in REVIEW",
+           "out-of-scope, still blocking" in ctx and "out-of-scope, still blocking" in rv, short(rv, 900))
     st = E.prompt(p, "STATUS")
     record(G, "STATUS counts frozen-text findings", re.search(r"frozen-text findings (\d+)", st) and
            int(re.search(r"frozen-text findings (\d+)", st).group(1)) == len(fz), short(st, 900))
@@ -292,8 +295,8 @@ def test_frozen():
         import glob
         hits = glob.glob(os.path.join(p, ".sdlc", "**", "minor", "*0.md"), recursive=True)
         mf = open(hits[0]).read() if hits else ""
-    record(G, "the frozen findings are in the operator's MINOR file, tagged [frozen]", mf.count("[frozen]") >= 3,
-           mf[:600])
+    record(G, "0.10: no out-of-scope MAJOR or BLOCKER is moved to the operator's MINOR file",
+           "B10" not in mf and "B11" not in mf and "B9)" not in mf, mf[:600])
 
 
 # ------------------------------------------------------------------ A2, MF-17, MF-22
@@ -459,11 +462,14 @@ def test_carries():
     contract_fixture.critic(E, p, "0", findings=[carry])
     gcarry = run_of(p, "0").get("map", {}).get("C1")
     E.write(p, "docs/x.md", "x\n")
+    # 0.10 (item 2): run 2 is scoped, so the MAJOR it raises sits on a section changed since run 1
+    n2 = next(i for i, ln in enumerate(lines, 1) if ln.startswith("- B9:"))
+    lines[n2 - 1] = lines[n2 - 1] + " (revised)"
+    E.write(p, "sdlc/0/COVERAGE.md", "\n".join(lines) + "\n")
     E.commit(p, "unrelated")
     prompt = launch(p)
     record(G, "run 2's brief marks the run-1 CARRY [carried]", disp_of(prompt, gcarry) == "carried",
            disp_of(prompt, gcarry))
-    n2 = next(i for i, ln in enumerate(lines, 1) if ln.startswith("- B9:"))
     contract_fixture.critic(E, p, "0", findings=[{"id": "C1", "topic": "B9", "severity": "MAJOR",
                                                   "quote": lines[n2 - 1][2:50], "citation": "sdlc/0/COVERAGE.md:%d" % n2,
                                                   "fix": "x"}])

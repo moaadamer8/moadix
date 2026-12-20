@@ -112,6 +112,14 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - at the cap: a MAJOR becomes an `AUTO-CARRY`, a BLOCKER becomes a gate inbox item, and a security MAJOR becomes a gate inbox item;
 - a phase with an unsettled auto-carry addressed to it does not auto-close.
 
+**Decisions made while building (step 3).**
+- **"Security" for carrying.** The gate never carries a finding that claims the security, privacy, tenant or upstream exception, or whose class is protected, or whose quote or fix names a protected class's catalogue terms (`critic.protected`). That holds even when the exception lacks its words, so the finding is out of scope: it still blocks, and at the cap it goes to the inbox. Carrying a finding that calls itself security would take a security decision away from the operator.
+- **Scope base.** A run's scope base is the previous run of the same epoch. A reopened phase's first run uses the commit the phase was last closed on. Each run records it (`scope_base`), and the epoch it was launched in is taken from the launch's schedule, not recomputed at ingest.
+- **Scoped `reviewed`.** For a scoped run, the required paths are the phase documents holding a section changed since the scope base, plus those holding a finding raised at the scope base.
+- **Where the carries are recorded.** `critic.carries_out` emits the auto-carries with `rule: auto` and `severity: MAJOR`. The target is the later phase the finding names in `to` when that phase is still to come, else `feature`. They are recorded by an APPROVE, a PROCEED-PAST or, new in 0.10, an AUTO-CLOSE payload's `carries`. check-verifiers prints them as `CARRIED` lines, which the summaries skip.
+- **The at-cap inbox item** has kind `critic-cap`. Its options are `keep-open` (strict) and `extra-run`. It is filed once per run (deduplicated by an evidence tag) by `runcap.escalate`, which `auto.advance` calls.
+- **Existing suites.** rel072 and rel093 encoded the 0.7.2 frozen rule: a frozen MAJOR or BLOCKER went to the MINOR file, and runs 1 and 2 were never scoped. Their tests were updated to the operator's 0.10 rulings, with comments citing them.
+
 ## 3. Run caps in gate config, the `extra-run` effect, one run after a reopen
 
 **Today.** The gate has no critic-run limit (`auto.py:441`). The cap is task-tracker's standing instruction SI-5, which the gate does not read, so each extra run costs a DECIDE and an ADOPT (MF-98). REOPEN never resets the critic registry (`.sdlc/critic/<scope>-<label>.json`).

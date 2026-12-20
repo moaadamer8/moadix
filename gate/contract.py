@@ -35,6 +35,7 @@ feedback run needs no checker program: when the ledger cannot be verified where 
 plugin directory has none), it replays the ledger unverified and says so on its first line.
 Only the gate's own run, against the verified ledger, counts (0.6.4, F-1).
 """
+import contextlib
 import datetime
 import json
 import os
@@ -1354,6 +1355,11 @@ def critic_check(root, st, label, ev, hd, citation_problem, active_waivers, run=
     frozen_runs, sev_set = run.get("frozen") or {}, run.get("severity") or {}
     frozen_minor, frozen_blockers, severity_notes = [], [], []
     uncarried = set((st or {}).get("_uncarried") or [])
+    at_cap = False
+    if run.get("n"):
+        from . import runcap
+        with contextlib.suppress(Exception):
+            at_cap = runcap.at_cap(root, st or {}, label, run)
     prios = None
     blocking, majors, minors, waived, carried, lapsed = [], [], [], [], [], []
     for i, f in enumerate(ev.get("findings") or []) if isinstance(ev.get("findings"), list) else []:
@@ -1393,15 +1399,14 @@ def critic_check(root, st, label, ev, hd, citation_problem, active_waivers, run=
         if f.get("fix"):
             line += " -> fix: %s" % str(f["fix"])[:120]
         fp = (run.get("prints") or {}).get(gid)
-        if gid in frozen_runs:
-            # 0.7.2 (§10.1, ruling A1): a new finding on frozen text without an exception blocks nothing; it goes
-            # to the MINOR file tagged frozen. One the critic rated BLOCKER is also shown in full in the summaries.
-            frozen_minor.append("[frozen] %s (%s)" % (line, frozen_runs[gid]))
-            if f.get("severity") == "BLOCKER":
-                frozen_blockers.append("%s %s (%s) at %s: \"%s\" -> fix: %s [not blocking: %s]" % (
-                    gid or fid, fid, tid, f.get("citation"), str(f.get("quote") or ""), str(f.get("fix") or ""),
-                    frozen_runs[gid]))
+        oos = gid in frozen_runs
+        if oos and sev not in ("BLOCKER", "MAJOR", CARRY_SEV):
+            # 0.10 (item 2): a new finding on text unchanged since the run's scope base keeps its severity; a MINOR
+            # there goes to the MINOR file, tagged out-of-scope
+            frozen_minor.append("[out-of-scope] %s (%s)" % (line, frozen_runs[gid]))
             continue
+        if oos and sev == "BLOCKER":
+            line += " [out-of-scope, still blocking]"
         if sev == CARRY_SEV:
             if prios is None:
                 prios = critic.story_priorities(root, st)
@@ -1421,6 +1426,10 @@ def critic_check(root, st, label, ev, hd, citation_problem, active_waivers, run=
                 lapsed.append(lapse)
             if covered:
                 waived.append(line)
+            elif gid and gid not in uncarried and not critic.protected(f) and (oos or at_cap):
+                # 0.10 (item 2): carried by the gate as a MAJOR (never to the MINOR file); the closing line records it
+                carried.append("AUTO-CARRY %s -> %s (%s)" % (line, critic.auto_target(st, label, f), (
+                    "out of scope: %s" % frozen_runs[gid]) if oos else "the phase's critic runs are used up"))
             else:
                 majors.append((line, gid))
         elif sev == "MINOR":

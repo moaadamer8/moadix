@@ -55,8 +55,9 @@ import time
 from . import state
 
 KINDS = ("finding", "broken-check", "risk", "unknown", "carry", "collapse", "proposal", "business", "budget",
-         "builder", "auto-refused")
-EFFECTS = ("strict", "waive", "proceed-past", "accept-risk", "wider-reading", "other")
+         "builder", "auto-refused", "critic-cap")
+# 0.10 (item 3): extra-run grants one more scoped gap-critic run to a critic item's phase
+EFFECTS = ("strict", "waive", "proceed-past", "accept-risk", "wider-reading", "other", "extra-run")
 KEY = re.compile(r"^[a-z0-9][a-z0-9-]{0,39}$")
 ID = re.compile(r"^D-(\d{1,4})$")
 BLOCKS = re.compile(r"^(?:nothing|all|phase (?:\d{1,2}[a-z]?|B))$")
@@ -230,6 +231,10 @@ def validate(doc, phases, fix_all=False):
         raise InboxError("an option that proceeds past a check needs `check` (the failing validator)")
     if "waive" in effects and not doc.get("finding"):
         raise InboxError("an option that waives needs `finding` (the id WAIVE would name)")
+    if "extra-run" in effects and not (kind == "critic-cap" or (kind == "finding" and
+                                                                str(doc.get("check") or "").startswith("gap-critic"))):
+        raise InboxError("extra-run grants a gap-critic run, so it is offered only on a gap-critic finding (kind finding, "
+                         "check gap-critic) or the gate's critic-cap item")
     if "accept-risk" in effects and str(doc.get("risk") or "") != "unfixed-image":
         raise InboxError("only an unfixed image finding (risk: unfixed-image) can be accepted; a code could accept "
                          "no other risk")

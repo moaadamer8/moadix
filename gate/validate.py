@@ -214,7 +214,7 @@ def pin_preflight(root, comps):
 
 def row_of(vid, cmd, c, rc, out):
     lines = [ln for ln in out.splitlines() if ln.strip() and not ln.strip().startswith(
-        ("MINOR ", "FROZEN-BLOCKER ", "DROPPED ", "ALLOWLISTED ", "UNFIXED"))]
+        ("MINOR ", "FROZEN-BLOCKER ", "DROPPED ", "ALLOWLISTED ", "UNFIXED", "CARRIED "))]
     first = lines[0] if lines else ""
     verifiers = str(c.get("module")) == "check_verifiers"
     if verifiers and rc != 0:  # 0.8.1: the line that says why, not an OK line of another verifier

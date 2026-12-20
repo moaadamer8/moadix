@@ -127,8 +127,15 @@ def test_frozen():
     record(G, "BLOCKERs unchanged: no exception is frozen, the security one is kept",
            m.get("C4") in fz and m.get("C5") not in fz, fz)
     rc, out = check_verifiers(p)
-    record(G, "the kept security MAJOR blocks (unwaived) and the frozen MAJORs do not",
-           rc == 1 and "MAJOR C1" in out and "MAJOR C2" not in out.split("[frozen]")[0], out[-1200:])
+    # 0.10 (item 2, the operator's ruling): an out-of-scope finding keeps its severity. The non-security MAJOR is
+    # carried by the gate as a MAJOR; a finding that claims a security exception is never carried by the gate, even
+    # with the class's words missing; a BLOCKER still blocks.
+    record(G, "the kept security MAJOR blocks (unwaived); the out-of-scope non-security MAJOR is auto-carried",
+           rc == 1 and "open finding: MAJOR C1" in out and "AUTO-CARRY MAJOR C2" in out and
+           "open finding: MAJOR C2" not in out, out[-1200:])
+    record(G, "0.10: a MAJOR claiming the security exception is never carried by the gate, and BLOCKERs block",
+           "open finding: MAJOR C3" in out and "open finding: BLOCKER C4" in out and "open finding: BLOCKER C5" in out,
+           out[-1200:])
     st = cur(p)
     up = critic.frozen_exception(p, st, {"severity": "MAJOR", "exception": "upstream", "upstream": BRD + ":1"},
                                  None, {})
@@ -139,8 +146,9 @@ def test_frozen():
     E.commit(q, "change Notes B")
     contract_fixture.critic(E, q, "0", findings=[fnd(q, "The fixture keeps", "B11", "MAJOR", "D2")])
     run = run_of(q)
-    record(G, "runs 1 and 2 are unaffected: a new MAJOR on unchanged text in run 2 is not frozen",
-           run.get("n") == 2 and not run.get("frozen"), run)
+    # 0.10 (item 2): every run after the first is scoped to the diff since the previous run
+    record(G, "0.10: run 2 is scoped: a new MAJOR on text unchanged since run 1 is out of scope",
+           run.get("n") == 2 and run.get("map", {}).get("D2") in (run.get("frozen") or {}), run)
     old = subprocess.run(["/usr/bin/git", "-C", REPO, "show", "%s:gate/critic.py" % OLD], capture_output=True,
                          text=True).stdout
     record(G, "control (0.9.2): only a BLOCKER could take an exception on frozen text",
@@ -204,7 +212,7 @@ def test_docs():
     src = open(os.path.join(REPO, "gate", "critic.py")).read()
     record(G, "the critic's brief says a security MAJOR may take the exception",
            "a BLOCKER or MAJOR with \\\"exception\\\": \\\"security\\\"" in src or
-           "BLOCKER or a MAJOR with" in src)
+           "BLOCKER or a MAJOR with" in src or "BLOCKER (it still blocks) or a MAJOR with" in src)
 
 
 def main():

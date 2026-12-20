@@ -250,8 +250,10 @@ def test_preflight():
 
     G = "helper"
     npm_url = "https://registry.npmjs.org/left-pad"
-    put_index(npm_url, json.dumps({"time": {"1.3.0": "2018-04-09T00:00:00Z", "1.4.0": "2026-11-01T00:00:00Z",
-                                            "1.5.0": "2026-12-01T00:00:00Z"}}).encode())
+    today = datetime.datetime.now(UTC)  # relative to the run's date: 1.4.0 is 33 days old, 1.5.0 only 3
+    put_index(npm_url, json.dumps({"time": {"1.3.0": "2018-04-09T00:00:00Z",
+                                            "1.4.0": iso(today - datetime.timedelta(days=33)),
+                                            "1.5.0": iso(today - datetime.timedelta(days=3))}}).encode())
     h = pins_product("hp", {"Dockerfile": ALPINE_DF, "package.json": json.dumps(
         {"name": "hp", "dependencies": {"left-pad": "1.3.0"}}) + "\n"})
     before = subprocess.run(["/usr/bin/git", "-C", h, "status", "--porcelain"], capture_output=True, text=True).stdout

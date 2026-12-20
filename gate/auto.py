@@ -53,7 +53,7 @@ JOURNAL = "auto.jsonl"
 CONFIG = "autonomy.yaml"
 MANDATORY = state.AUTO_MANDATORY  # one definition (gate/state.py), declared in hardcoded-state-exemptions.yaml
 AUTO_VERBS = state.AUTO_VERBS  # 0.9.1: and POLICY-ACCEPT
-KEYS = ("auto_close", "auto_collapse", "collapse_by_size", "orchestration", "auto_reopen")
+KEYS = ("auto_close", "auto_collapse", "collapse_by_size", "orchestration", "auto_reopen", "critic")
 MAX_STEPS = 20
 
 
@@ -105,6 +105,10 @@ def validate_settings(doc):
             if str(x) not in labels or str(x) in MANDATORY:
                 raise SettingsError("autonomy.yaml: collapse_by_size names %r; only a phase that is not a mandatory "
                                     "gate may be listed" % x)
+    from . import runcap  # 0.10 (item 3)
+    cprobs = runcap.validate(doc.get("critic"))
+    if cprobs:
+        raise SettingsError("autonomy.yaml: " + "; ".join(cprobs))
     if _onoff(doc.get("orchestration")):
         raise SettingsError("autonomy.yaml: orchestration is not built (Amendment 5 section 6); leave it off")
 
@@ -405,6 +409,11 @@ def clean(root, st, label):
                            ", ".join(sec))
     extras["carries_settled"] = settled
     extras["carries_closed"] = [s["id"] for s in settled]
+    with contextlib.suppress(Exception):  # 0.10 (item 2): what the close carries, as an APPROVE records it
+        ev, run, _sch = verify.current_critic(root, st, label)
+        out = critic.carries_out(root, st, label, run, ev, aw)
+        if out:
+            extras["carries"] = out
     # weakening (section 4)
     try:
         fl = weakening.judged(root, verify.base_commit(st, label), data["key"]["commit"])
@@ -584,6 +593,9 @@ def advance(root):
                 j = xs.reclassify(root)
                 if j:
                     written.append(j)
+        with contextlib.suppress(Exception):  # 0.10 (item 2): at the cap, BLOCKERs and security findings escalate
+            from . import runcap
+            runcap.escalate(root)
         if settings(root) is None:
             return written
         with _locked(root):

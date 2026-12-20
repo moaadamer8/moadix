@@ -536,19 +536,19 @@ def test_converge():
     # at the cap
     q = critic_product("ca", max_runs=1)
     contract_fixture.critic(E, q, "0", findings=[
-        fnd(q, "The fixture sends", "B9", "MAJOR", "K1"),
-        fnd(q, "The fixture keeps", "B13", "BLOCKER", "K2"),
-        dict(fnd(q, "The fixture keeps", "B14", "MAJOR", "K3", exception="security"), fix=SEC_FIX)])
+        fnd(q, "The fixture sends", "B9", "MAJOR", "C1"),
+        fnd(q, "The fixture keeps", "B13", "BLOCKER", "C2"),
+        dict(fnd(q, "The fixture keeps", "B14", "MAJOR", "C3", exception="security"), fix=SEC_FIX)])
     rc, out = check_verifiers(q)
-    record(G, "at the cap a non-security MAJOR is auto-carried, not blocking", "AUTO-CARRY MAJOR K1" in out, out[-1500:])
-    record(G, "at the cap the BLOCKER and the security MAJOR still block", rc == 1 and "BLOCKER K2" in out and
-           "AUTO-CARRY MAJOR K3" not in out and "MAJOR K3" in out, out[-1500:])
+    record(G, "at the cap a non-security MAJOR is auto-carried, not blocking", "AUTO-CARRY MAJOR C1" in out, out[-1500:])
+    record(G, "at the cap the BLOCKER and the security MAJOR still block", rc == 1 and "BLOCKER C2" in out and
+           "AUTO-CARRY MAJOR C3" not in out and "MAJOR C3" in out, out[-1500:])
     auto.advance(q)
     gate_items = [i for i in inbox.read(q) if i.get("source") == "gate" and i.get("kind") == "critic-cap"]
     run = run_of(q)
     record(G, "the gate files one critic-cap inbox item naming the BLOCKER and the security MAJOR",
-           len(gate_items) == 1 and run["map"].get("K2") in gate_items[0]["what"] and
-           run["map"].get("K3") in gate_items[0]["what"] and run["map"].get("K1") not in gate_items[0]["what"],
+           len(gate_items) == 1 and run["map"].get("C2") in gate_items[0]["what"] and
+           run["map"].get("C3") in gate_items[0]["what"] and run["map"].get("C1") not in gate_items[0]["what"],
            gate_items)
     record(G, "... with the strict option first and extra-run", gate_items and
            [o["effect"] for o in gate_items[0]["options"]] == ["strict", "extra-run"], gate_items)

@@ -1444,7 +1444,8 @@ def schedule_and_brief(root, st, name):
         "role": name, "phase": label, "base": base, "head": hd, "required": req, "brief_sha256": bh,
         "docset": dpaths, "docset_sha256": dsha, "upstream": audit_upstream(root, label, name, role),
         "audit": audit_schedule(root, label, name, role, hd),
-        "receipt_sha256": sha256(receipt), "scheduled_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())})
+        "receipt_sha256": sha256(receipt), "scheduled_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+        "epoch": int((st.get("_critic_epochs") or {}).get(label, 0))})  # 0.10: the critic epoch it was launched in
     os.makedirs(evidence_dir(root, label, name), exist_ok=True)
     return brief + "\n---\nbrief_sha256: %s\nreceipt: %s\n" % (bh, receipt), bh
 
@@ -1493,6 +1494,12 @@ def on_agent_launch(tool_input, cwd):
     if roles()[bare].get("critic"):  # 0.9.5 (task-tracker SI-4, MF-41): the gate runs the linters first
         from . import preflight
         why = preflight.refusal(root, st, label, "the gap critic's launch")
+        if why:
+            return "deny", why
+        from . import runcap  # 0.10 (item 3): the phase's run allowance, from the ledger
+        with contextlib.suppress(Exception):
+            ingest_stamped(root, st, label, bare)  # the last run counts before the next is allowed
+        why = runcap.refusal(root, st, label)
         if why:
             return "deny", why
     if roles()[bare].get("live"):
@@ -1699,7 +1706,8 @@ def check_role(root, st, name, role, base, hd, required):
         return "failing", probs, info
     if role.get("critic"):
         from . import critic
-        run = critic.ingest(root, st, label, ev, sch.get("receipt_sha256"), info["evidence_sha256"])
+        run = critic.ingest(root, st, label, ev, sch.get("receipt_sha256"), info["evidence_sha256"],
+                            epoch=sch.get("epoch"))
         return _check_critic(root, st, label, required, ev, info, run)
     reviewed = ev.get("reviewed")
     if not isinstance(reviewed, list) or not all(isinstance(x, str) for x in reviewed):
@@ -1809,6 +1817,12 @@ def _check_critic(root, st, label, required, ev, info, run=None):
     reviewed = ev.get("reviewed") if isinstance(ev.get("reviewed"), list) else []
     probs, blocking, cinfo = contract.critic_check(
         root, st, label, ev, hd, lambda c: _citation_problem(root, hd, c, memo), active_waivers(st), run)
+    if run and run.get("scope_base"):  # 0.10 (item 2): a scoped run reviews what changed and what it re-judges
+        from . import critic
+        scoped = {c[0] for c in critic.changed_sections(root, run["scope_base"], hd, list(required), memo)}
+        _r, reg = critic.latest_run(root, st, label)
+        scoped |= {f.get("path") for f in reg["findings"].values() if f.get("commit") == run["scope_base"]}
+        required = [p for p in required if p in scoped]
     miss = [p for p in required if p not in reviewed]
     if miss:
         probs.append("required paths not reviewed: %s" % ", ".join(miss[:8]))
@@ -1952,7 +1966,8 @@ def ingest_stamped(root, st, label, name):
     sch, ev, raw = _read_stamped(root, label, name)
     if not sch:
         return None
-    return critic.ingest(root, st, label, ev, sch.get("receipt_sha256"), hashlib.sha256(raw).hexdigest())
+    return critic.ingest(root, st, label, ev, sch.get("receipt_sha256"), hashlib.sha256(raw).hexdigest(),
+                         epoch=sch.get("epoch"))
 
 
 def current_critic(root, st, label):
