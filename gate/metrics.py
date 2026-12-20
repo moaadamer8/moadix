@@ -22,7 +22,7 @@ LAST = "last-message.json"
 SAME_WINDOW = 600  # Claude Code may run the prompt hook twice for one message: count it once
 BUDGET_PER_DAY = 1
 DAYS = 7
-NOT_COUNTED = ("STATUS", "REVIEW", "INIT", None)
+NOT_COUNTED = ("STATUS", "REVIEW", "INIT", "REOPEN-PREVIEW", None)
 
 
 def _dir(root):

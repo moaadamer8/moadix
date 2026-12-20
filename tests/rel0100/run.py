@@ -25,6 +25,10 @@ Groups (one per design item; each is added red before its fix):
            an fyi item within the fixed limits; real users' data decided by the gate; revoke
   batch    item 5: the Stop hook blocks once per turn while work is left, allows the second stop (logged), and gives
            the operator the DECIDE message (one D-n line per open item); DECIDE takes up to 60 lines
+  pins     item 8: packages follow a digest-pinned image; preflight-pins checks the digest; the index is fetched
+           again before a pin is reported gone (MF-101); a build records its image's package list
+  prompts  item 12: MOADIX's prompts (commands, agents, the briefs and hook messages) carry no release tags, amendment
+           or finding references and no shouting; contract.py prompt-lint keeps it so
   reopen   item 6: REOPEN <ph> is a free preview of the price; a coded REOPEN needs it; the later closed phases are
            held, then restored, re-validated (SUSPECT) or reset by what changed in the target (the ID index)
 
@@ -991,11 +995,13 @@ HOLD_DOCS = {
 
 def hold_product(name, at):
     p = E.repo(name, docs=("00-brd.md", "01-research.md"))
-    write_files = dict(HOLD_DOCS)
-    for rel, text in write_files.items():
-        E.write(p, rel, text)
+    for rel, text in HOLD_DOCS.items():
+        if not rel.startswith("src/"):
+            E.write(p, rel, text)
     E.commit(p, "phase documents")
-    E.init(p, name + "fx")
+    E.init(p, name + "fx")  # a greenfield product: its code comes after INIT
+    E.write(p, "src/app.js", HOLD_DOCS["src/app.js"])
+    E.commit(p, "code")
     approve_until(p, name + "fx", at)
     return p, name + "fx"
 
@@ -1101,10 +1107,134 @@ def test_reopen():
            (holds(m), statuses(m, ("5", "6", "6b"))))
 
 
+def test_pins():
+    G = "pins"
+    import hashlib
+    import io
+    import re as _re
+    import tarfile
+    from gate import confined, pins
+    dg = "sha256:" + "cd" * 32
+    ok = "FROM alpine:3.20@%s\nRUN apk add --no-cache busybox curl\n" % dg
+    record(G, "under a FROM pinned by digest, apk add without versions passes the confined check",
+           confined.dockerfile_problems(ok) == [], confined.dockerfile_problems(ok))
+    deb = ("FROM debian:bookworm-slim@%s\nRUN apt-get update && apt-get install -y --no-install-recommends "
+           "ca-certificates\n" % dg)
+    record(G, "... and so does apt-get install", confined.dockerfile_problems(deb) == [], confined.dockerfile_problems(deb))
+    multi = "FROM alpine:3.20@%s AS base\nFROM base\nRUN apk add --no-cache tini\n" % dg
+    record(G, "a stage built FROM an earlier digest-pinned stage follows the same image",
+           confined.dockerfile_problems(multi) == [], confined.dockerfile_problems(multi))
+    bad = confined.dockerfile_problems("FROM node:22-alpine\nRUN apk add --no-cache busybox\n")
+    record(G, "the same install under a FROM without a digest still needs exact versions",
+           any("not pinned to an exact version" in x for x in bad), bad)
+    up = confined.dockerfile_problems("FROM alpine:3.20@%s\nRUN apk upgrade --no-cache\n" % dg)
+    rp = confined.dockerfile_problems("FROM alpine:3.20@%s\nRUN apk add --no-cache --repository "
+                                      "https://dl-cdn.alpinelinux.org/alpine/edge/main busybox\n" % dg)
+    src = confined.dockerfile_problems("FROM debian:bookworm-slim@%s\nRUN echo 'deb http://x sid main' >> "
+                                       "/etc/apt/sources.list && apt-get install -y curl\n" % dg)
+    record(G, "apk upgrade, --repository and another package source are still refused",
+           any("upgrade" in x for x in up) and any("repository" in x for x in rp) and
+           any("source" in x for x in src), (up, rp, src))
+    # preflight-pins and the registry double
+    reg = os.path.join(E.base, "registry")
+    os.makedirs(reg, exist_ok=True)
+    os.environ["MOADIX_FIXTURE_REGISTRY"] = reg
+    idx = os.path.join(E.base, "index0100")
+    os.makedirs(idx, exist_ok=True)
+    os.environ["MOADIX_FIXTURE_INDEX"] = idx
+
+    def apkindex(pkgs):
+        text = "".join("C:Q1x=\nP:%s\nV:%s\nA:aarch64\n\n" % (n, v) for n, v in pkgs).encode()
+        buf = io.BytesIO()
+        with tarfile.open(fileobj=buf, mode="w:gz") as tf:
+            ti = tarfile.TarInfo("APKINDEX")
+            ti.size = len(text)
+            tf.addfile(ti, io.BytesIO(text))
+        return buf.getvalue()
+
+    def product(name, df):
+        q = E.repo(name, docs=())
+        with open(os.path.join(q, ".git", "info", "exclude"), "a") as f:
+            f.write(".sdlc/\n")
+        E.write(q, "Dockerfile", df)
+        E.commit(q, "dockerfile")
+        return q
+    q = product("pg", ok)
+    probs, _notes = pins.preflight(q)
+    record(G, "preflight-pins fails a FROM digest the registry no longer has",
+           any("cd" * 8 in x and "registry" in x for x in probs), probs)
+    open(os.path.join(reg, "cd" * 32), "w").close()
+    probs, _notes = pins.preflight(q)
+    record(G, "... and passes it once the registry has the digest", probs == [], probs)
+    # MF-101: a cached index without the revision is fetched again before the pin is reported
+    url = pins.index_urls("alpine", "v3.20")[0]
+    for u in pins.index_urls("alpine", "v3.20"):
+        with open(os.path.join(idx, _re.sub(r"[^A-Za-z0-9.-]", "_", u)), "wb") as f:
+            f.write(apkindex([("busybox", "1.37.0-r35")] if u == url else []))
+    os.environ["MOADIX_FIXTURE_INDEX_CACHE"] = "1"  # the fixture honours the on-disk cache for this test
+    try:
+        for u in pins.index_urls("alpine", "v3.20"):
+            with open(pins.cache_file(u), "w") as f:
+                json.dump({"at": time.time() - 60, "url": u, "index": {"busybox": ["1.37.0-r32"]} if u == url else {}}, f)
+        r = product("pr", "FROM alpine:3.20@%s\nRUN apk add --no-cache busybox=1.37.0-r35\n" % dg)
+        probs, notes = pins.preflight(r)
+        record(G, "a pin missing from the cached index is checked against a fresh fetch, and passes",
+               probs == [] and any("fetched" in n for n in notes), (probs, notes))
+        bad = product("ps", "FROM alpine:3.20@%s\nRUN apk add --no-cache busybox=1.37.0-r30\n" % dg)
+        probs, _n = pins.preflight(bad)
+        record(G, "a pin the fresh index lacks fails, and the line names the index's fetch time",
+               len(probs) == 1 and _re.search(r"index fetched \d\d:\d\dZ", probs[0]) is not None, probs)
+    finally:
+        os.environ.pop("MOADIX_FIXTURE_INDEX_CACHE", None)
+    record(G, "the index cache lasts at most an hour", pins.INDEX_TTL_S <= 3600, pins.INDEX_TTL_S)
+    log = "ERROR: unable to select packages:\n  busybox-1.37.0-r30:\n    breaks: world[busybox=1.37.0-r30]\n"
+    text = pins.after_build_failure(bad, log)
+    record(G, "a build that fails with `unable to select packages` fetches the index again and says what it has",
+           text is not None and "fetched again" in text and "1.37.0-r35" in text, text)
+    record(G, "... and a build that failed for another reason does not", pins.after_build_failure(bad, "exit 1") is None)
+    inst = "C:Q1a=\nP:busybox\nV:1.37.0-r35\nA:aarch64\n\nC:Q1b=\nP:musl\nV:1.2.5-r10\n\n"
+    status = "Package: libc6\nStatus: install ok installed\nVersion: 2.36-9+deb12u10\n\n"
+    record(G, "the image's package list is read from its package database (apk and dpkg)",
+           pins.parse_installed(inst, "apk") == ["busybox 1.37.0-r35", "musl 1.2.5-r10"] and
+           pins.parse_installed(status, "dpkg") == ["libc6 2.36-9+deb12u10"],
+           (pins.parse_installed(inst, "apk"), pins.parse_installed(status, "dpkg")))
+    src = open(os.path.join(E.home, "gate", "v1", "check_exec.py")).read()
+    record(G, "every gate build writes its image's package list into the run's evidence",
+           "image_packages" in src and "pins.image_packages(" in src, "")
+    _ = hashlib
+
+
+def test_prompts():
+    G = "prompts"  # the repository's prompts (the fixture's installed home holds the gate only)
+    from gate import contract
+    hits = contract.prompt_lint(REPO)
+    record(G, "prompt-lint passes on every MOADIX prompt in scope (commands, agents, reflect-queue, and the strings the "
+              "briefs, the session text and the hook messages are built from)", hits == [], hits[:12])
+    files = contract.prompt_files(REPO)
+    record(G, "... and its scope holds the commands, the agents and the gate modules that write briefs and refusals",
+           any(f.startswith("commands/") for f in files) and any(f.startswith("agents/") for f in files) and
+           all(m in files for m in ("gate/verify.py", "gate/critic.py", "gate/session.py", "gate/pretool.py")), files)
+    bad = contract.prompt_lint_text("x.md", "**Small fixes (0.9.8).** Take the argument as given (MF-72).\n"
+                                    "Follow Amendment 5 section 4. You MUST stop.\n")
+    record(G, "it fails a planted line with a release tag and a finding id, an Amendment reference and shouting",
+           len(bad) >= 3 and any("0.9.8" in h for h in bad) and any("Amendment" in h for h in bad) and
+           any("MUST" in h for h in bad), bad)
+    ok = contract.prompt_lint_text("x.md", "Bind 127.0.0.1 or 0.0.0.0; the Target Platform Ruling is read from B19; "
+                                   "write `### SEC-1 §2`; confidence 0.85.\n")
+    record(G, "addresses, a document's section sign, a BRD field and a plain decimal are not flagged", ok == [], ok)
+    with open(os.path.join(REPO, "commands", "coverage.md")) as f:
+        record(G, "commands/coverage.md is what the generator writes from the coverage topics",
+               f.read() == contract.coverage_doc(), "")
+    rc = subprocess.run([sys.executable, "-I", os.path.join(REPO, "gate", "contract.py"), "prompt-lint", REPO],
+                        capture_output=True, text=True)
+    record(G, "`contract.py prompt-lint` runs from the command line and passes", rc.returncode == 0,
+           (rc.returncode, rc.stdout[-400:], rc.stderr[-400:]))
+
+
 GROUPS = (("format", test_format), ("metrics", test_metrics), ("weaken", test_weaken), ("lane", test_lane),
           ("redact", test_redact), ("caps", test_caps), ("converge", test_converge), ("route", test_route),
           ("waiver", test_waiver), ("appetite", test_appetite), ("batch", test_batch),
-          ("reopen", test_reopen))
+          ("reopen", test_reopen), ("pins", test_pins), ("prompts", test_prompts))
 
 
 def main():

@@ -336,7 +336,7 @@ def claim_rule(root, f, commit, ids, memo):
                      "with that id at the reviewed commit)" % dec)
     terms = [w for k in ("security", "privacy", "tenant-isolation") for w in rules()["class_keywords"].get(k) or []]
     if cls in CLAIM_CLASSES and cls != "security" and _kw(terms, f.get("quote") or ""):
-        probs.append("the quote names security, privacy or tenant terms, so claim_class is security (§10.3)")
+        probs.append("the quote names security, privacy or tenant terms, so claim_class is security")
     big, dep = cls in BIG_CLASSES, dec not in ("", "none")
     table = "BLOCKER" if big and dep else "MAJOR" if (big or dep) else "MINOR"
     m = CITATION.match(str(f.get("citation") or "").strip())
@@ -353,13 +353,13 @@ def claim_rule(root, f, commit, ids, memo):
             probs.append("an uncited claim has basis no-citation, not %s" % basis)
         if text is not None and _line_cited(lines, a, b, text):
             probs.append("the cited line carries a source (a URL with a date, or a footnote with one), which "
-                         "cite-lint accepts: it is not uncited; judge its support from a quoted sentence (§10.4)")
+                         "cite-lint accepts: it is not uncited; judge its support from a quoted sentence")
     elif kind == "support":
         if basis not in ("quote-contradicts", "quote-insufficient", "no-quote"):
             probs.append("kind support needs basis quote-contradicts, quote-insufficient or no-quote")
         elif basis != "no-quote" and not hasq:
             probs.append("basis %s, but the cited section quotes no source text: you cannot see the page, so "
-                         "support is judged only from a quote in the document (§10.4)" % basis)
+                         "support is judged only from a quote in the document" % basis)
         elif basis == "no-quote":
             if hasq:
                 probs.append("basis no-quote, but the cited section quotes its source")

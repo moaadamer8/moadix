@@ -1,7 +1,7 @@
 ---
 description: How MOADIX phase 13 (Operate) works after a release: the operate record, incidents, the gate's CVE watch and what STATUS shows. Changes no gate state.
 ---
-Phase 13 is the site reliability record of a released product (Amendment 4 section 3). It opens with the product's first release (the first `APPROVE 11`, or an onboarded product's `APPROVE B`) and stays open. Nothing approves it, and it is not a ledger phase. The gate reads it when the operator sends STATUS or opens a session, never on an agent schedule. Continuous monitoring belongs in the product's own CI and hosting.
+Phase 13 is the site reliability record of a released product. It opens with the product's first release (the first `APPROVE 11`, or an onboarded product's `APPROVE B`) and stays open. Nothing approves it, and it is not a ledger phase. The gate reads it when the operator sends STATUS or opens a session, never on an agent schedule. Continuous monitoring belongs in the product's own CI and hosting.
 
 **Where it lives.** `sdlc/operate/` is writable in every scope from the release on, during a feature or a hotfix too. Templates are in the plugin's `templates/operate/`. The gate reads the files **as committed**, so commit them.
 

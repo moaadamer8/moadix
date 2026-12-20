@@ -555,7 +555,7 @@ def audit_brief(root, st, name, role, base, hd, required):
          "role: %s" % name,
          "method: load the skill %s:%s with the Skill tool and follow it as adapted in its section \"Under MOADIX\"; "
          "your part is %s" % (PLUGIN, role["method"], job),
-         "audit: SV18, the deep security audit (Amendment 4 section 12), profile standard",
+         "audit: SV18, the deep security audit, profile standard",
          "product: %s" % st["product"],
          "phase: %s (%s)" % (label, ph["name"]),
          "source_commit: %s" % hd,
@@ -935,8 +935,8 @@ def sec_brief_lines(root, st=None):
     secs = sec_criteria(root, st)
     L = ["## SEC-IDs a test must verify (%s, owner phase 5 or 7)" % THREAT_MODEL,
          "Each is a criterion of your map like an acceptance criterion: cite the test cases that carry out its "
-         "verification method. A test that calls none of the product's routes verifies no SEC-ID that names one "
-         "(task-tracker MF-73), and the gate checks that."]
+         "verification method. A test that calls none of the product's routes verifies no SEC-ID that names one, "
+         "and the gate checks that."]
     L += ["- %s: verification method: %s" % (sid, m[:300]) for sid, m in secs] or [
         "- (none: no SEC-ID with owner phase 5 or 7)"]
     return L
@@ -1012,7 +1012,7 @@ def sec_coverage(root, hd, got, routes, memo=None, exempt=None):
             continue
         if not any(p.search(_case_text(root, hd, c, memo)) for c in tests for p in pats):
             blocking.append("%s: its tests (%s) reach no route the product's surface lists, so they do not carry out "
-                            "its verification method (MF-73). Cite a test that calls the route, or exempt it "
+                            "its verification method. Cite a test that calls the route, or exempt it "
                             "(`kind: untested-sec`) with a reason" % (sid, ", ".join(str(c) for c in tests[:4])))
     return probs, blocking
 
@@ -1301,7 +1301,7 @@ def weakening_section(root, st, label, hd):
         return ["", "## Changes that loosen a check", "- (the gate could not read the phase's commits: %s)" % e]
     if not fl:
         return []
-    return ["", "## Changes that loosen a check (Amendment 5 section 4)",
+    return ["", "## Changes that loosen a check",
             "The gate flagged these changes in the phase's commits. Review each one: a change that weakens what a "
             "check verifies, with no reason the phase's documents give, is a MAJOR on the topic it affects. A flag "
             "with no ADR naming its commit keeps the phase from closing by itself; the ADR is the builder's to write, "
@@ -1391,7 +1391,7 @@ def critic_brief(root, st, name, role, base, hd, required):
           "- findings: [{\"id\": \"C1\", \"topic\": \"<topic ID or carry id>\", \"severity\": \"BLOCKER\" | "
           "\"MAJOR\" | \"MINOR\" | \"CARRY\", \"quote\": \"<the exact words of the document you object to>\", "
           "\"citation\": \"path:line\" or \"path:start-end\", \"fix\": \"<what would close the gap, at most 1,000 "
-          "characters (0.8.1: the gate cuts a longer one)>\"}]; findings "
+          "characters (the gate cuts a longer one)>\"}]; findings "
           "may be []. A CARRY adds \"defer_rule\" (a defers rule above), \"to\" (the phase it names) and \"class\" "
           "(security, privacy, tenant-isolation or other); a known issue adds \"ac\". A finding the gate listed under "
           "earlier runs adds \"same_as\": \"<GC id>\" (raised again) or \"regression_of\": \"<GC id>\" (a fix or "

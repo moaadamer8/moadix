@@ -286,9 +286,11 @@ def test_request():
            "AUTO-REOPEN 3" in journal_actions(p) and not req_left(p) and
            (auto.read(p)[-1]["payload"].get("cycle"), auto.read(p)[-1]["payload"].get("budget")) == (2, 3),
            (journal_actions(p), j, reopen.request_errors(p)))
-    record(G, "phase 3 is current again and phases 4 to 7 are draft; the integrity check is clean",
-           st["current_phase"] == "3" and stat["3"] == "REOPENED" and all(stat[x] == "draft" for x in upto("8", "4"))
-           and not pr, (st["current_phase"], stat, pr))
+    # 0.10 (item 6): an AUTO-REOPEN holds the later closed phases (4 to 6b) until phase 3 closes again; 7 was open
+    record(G, "phase 3 is current again, phases 4 to 6b are HELD and 7 is draft; the integrity check is clean",
+           st["current_phase"] == "3" and stat["3"] == "REOPENED" and
+           all(stat[x] == "HELD" for x in upto("7", "4")) and stat["7"] == "draft" and not pr,
+           (st["current_phase"], stat, pr))
     d1, _w = E.pretool(p, "Write", {"file_path": os.path.join(p, "sdlc", "03-hld.md"), "content": "x\n"})
     d2, _w = E.pretool(p, "Write", {"file_path": os.path.join(p, "sdlc", "02-prd.md"), "content": "x\n"})
     record(G, "phase 3's paths are writable after the reopen (denied before), phase 2's are not",

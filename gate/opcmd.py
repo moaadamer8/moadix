@@ -72,6 +72,7 @@ COMMANDS = [
 # 0.9.1 (Amendment 5 12.4): DECIDE <code>, then one line per inbox item, `D-n <option key>`, in the same message
 DECIDE_RX = re.compile(r"^DECIDE (?P<code>\d{6})(?P<lines>(?:\n[ \t]*D-\d{1,4}[ \t]+[a-z0-9][a-z0-9-]{0,39}[ \t]*)+)$")
 DECIDE_LINE = re.compile(r"^[ \t]*(D-\d{1,4})[ \t]+([a-z0-9][a-z0-9-]{0,39})[ \t]*$")
+REOPEN_PREVIEW = re.compile(r"^REOPEN " + PH + r"$")
 DECIDE_MAX = 60  # 0.10 (item 5): the operator answers everything open under one code
 VERBS = {name for name, _ in COMMANDS} | {"DECIDE"}
 USAGE = {
@@ -102,7 +103,7 @@ HELP = {
                "commit. With WITH-WAIVERS it also records, under the same code, exactly the waivers the agent proposed "
                "in `.sdlc-proposals/waivers.yaml` (REVIEW shows them); refused if one names a BLOCKER or an unknown id. "
                "`APPROVE 12 HF-<id>` approves the follow-up of a hotfix that paused a feature, while the feature runs.",
-    "REOPEN": "Reopens an approved (frozen) phase.",
+    "REOPEN": "Reopens a closed phase. `REOPEN <phase>` alone first shows, free, which later phases it would hold.",
     "WAIVE": "Waives findings for at most 180 days; owner defaults to operator, scope to the finding's document "
              "and expiry to 30 days. A gap-critic finding is named `gap-critic.<GC id>`, a carry `CARRY-<phase>-<n>`. BLOCKERs, high or critical security findings, and security, privacy or "
              "tenant-isolation carries can't be waived.",
@@ -276,6 +277,9 @@ def _parse_exact(msg):
         m = rx.match(msg)
         if m:
             return name, m.groupdict()
+    m = REOPEN_PREVIEW.match(msg)
+    if m:  # 0.10 (item 6): REOPEN <phase> alone is the free preview of the price
+        return "REOPEN-PREVIEW", m.groupdict()
     first = msg.split(" ", 1)[0] if msg else ""
     if first in VERBS and "\n" not in msg:
         return "MALFORMED", {"verb": first}
@@ -1625,7 +1629,7 @@ def onboarding_mode(root):
 
 ONCE_FILE = "last-command.json"  # 0.9.17 (task-tracker MF-92): the last recorded operator message
 ONCE_WINDOW = 600  # seconds in which a second check of the same message is the same command, not a new one
-NOT_RECORDING = (None, "STATUS", "REVIEW", "MALFORMED", "INIT")
+NOT_RECORDING = (None, "STATUS", "REVIEW", "MALFORMED", "INIT", "REOPEN-PREVIEW")
 
 
 def _once_paths(root):
@@ -1730,7 +1734,7 @@ def _handle(hook_input):
         return None
     from . import ccversion  # 0.9.13 (A4 section 9): only on a Claude Code version the full corpus passed on
     cc = ccversion.running() if ccversion.verified() is not None else (None, "no list")
-    if name not in ("STATUS", "REVIEW", "MALFORMED"):
+    if name not in ("STATUS", "REVIEW", "MALFORMED", "REOPEN-PREVIEW"):
         why = ccversion.problem(cc)
         if why:
             _burn_all(message)
@@ -1841,6 +1845,12 @@ def _handle(hook_input):
             with open(os.path.join(root, state.SDLC, "cache", "claude-code.json"), "w") as f:
                 json.dump({"version": cc[0], "how": cc[1], "verified": ccversion.problem(cc) is None}, f)
         return _ctx("STATUS. %s. %s.%s Relay this to the operator verbatim." % (integrity, _summary(st), val))
+    if name == "REOPEN-PREVIEW":
+        if problems:
+            return _ctx("REOPEN %s: gate state failed its integrity check (%s). Relay this to the operator verbatim." % (
+                g["phase"], "; ".join(problems)))
+        from . import hold
+        return _ctx("%s Relay this to the operator verbatim." % hold.preview_text(root, st, g["phase"]))
     if name == "REVIEW":
         ph = _phase(st, g["phase"])
         if ph is None:
@@ -1897,6 +1907,9 @@ def _handle(hook_input):
         return _ctx("%s NOT recorded: gate state failed its integrity check (%s). Nothing changed; the code is spent. "
                     "Tell the operator to run STATUS." % (name, "; ".join(problems)))
     why = _precheck(name, g, st)
+    if not why and name == "REOPEN":  # 0.10 (item 6, D5): the price is seen before the code is spent
+        from . import hold
+        why = hold.preview_missing(root, g["phase"])
     payload = dict(g, source_commit=_git_head(root))
     if name == "FEATURE":
         payload["feature"] = g["id"]
@@ -2226,6 +2239,13 @@ def _handle(hook_input):
                         hotfix.branch_of(g["id"]), pathmap.RELEASE, payload["paused"]["branch"] or "its commit"))
     if name == "REOPEN":
         nxt = " Phase %s is open again; continue from there." % g["phase"]
+        with contextlib.suppress(Exception):  # 0.10 (item 6): the price, repeated
+            from . import hold
+            held = [p for p in st2["phases"] if p.get("status") == "HELD"]
+            if held:
+                nxt += (" HELD until phase %s closes again (each keeps its closure unless what changes affects it): "
+                        "%s." % (g["phase"], ", ".join("phase %s (%s)" % (p["label"], (p.get("held") or {}).get(
+                            "status")) for p in held)))
     if name == "APPROVE" and payload.get("policies"):
         from . import policy
         nxt += " It adopts the product's policies: %s (.sdlc/config/policies.yaml, sha256 %s)." % (

@@ -76,7 +76,7 @@ Open Claude Code in a product's git repo and type these **as the whole message**
 | `STATUS` | Shows the gate's state. It starts with `INTEGRITY OK` when the ledger and state verify. |
 | `REVIEW <phase> [HF-<id>]` | Read-only. Shows the latest validator result for a phase and its digest. |
 | `APPROVE <phase> [HF-<id>] [WITH-WAIVERS] <code>` | Approves a phase. Refused, with the findings, unless the phase's validators passed on the current commit. With WITH-WAIVERS it also records, under the same code, exactly the waivers the agent proposed in `.sdlc-proposals/waivers.yaml` (REVIEW shows them); refused if one names a BLOCKER or an unknown id. `APPROVE 12 HF-<id>` approves the follow-up of a hotfix that paused a feature, while the feature runs. |
-| `REOPEN <phase> <reason> <code>` | Reopens an approved (frozen) phase. |
+| `REOPEN <phase> <reason> <code>` | Reopens a closed phase. `REOPEN <phase>` alone first shows, free, which later phases it would hold. |
 | `WAIVE <id>[,<id>...] [owner=<name>] [scope=<what it covers>] [expiry=YYYY-MM-DD] reason=<text> <code>` | Waives findings for at most 180 days; owner defaults to operator, scope to the finding's document and expiry to 30 days. A gap-critic finding is named `gap-critic.<GC id>`, a carry `CARRY-<phase>-<n>`. BLOCKERs, high or critical security findings, and security, privacy or tenant-isolation carries can't be waived. |
 | `UNWAIVE <id> <code>` | Withdraws a waiver. |
 | `UNCARRY <GC id or CARRY id> <code>` | Pulls a carried finding back into the current phase (a GC id counts as a MAJOR; a CARRY id is readdressed to this phase). |
@@ -137,6 +137,7 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel0916/run.py      # 0.9.16: task-tracker's 10a findings MF-87 (Lighthouse by the gate), MF-88 (axe and the inventory), MF-89 (10a verdict headings), MF-90 (stamping captures), GF-11 (the preflight honours DECIDE rulings), GF-12 (STAMP, the operator's stamp on evidence)
 /usr/bin/python3 tests/rel0917/run.py      # 0.9.17: GF-10, operator-free stack control (/moadix:stack, the dotenvx key from the Keychain, the side doors closed) and CLEAN (/moadix:clean: the agent's own files removed and own uncommitted edits restored, from the gate's write log)
 /usr/bin/python3 tests/rel0918/run.py      # 0.9.18: GF-13, Claude Code's background update off in the managed policy; pin back to the newest verified version (managed/install.sh --pin-claude, managed/doctor.sh --pin); deliberate updates (managed/install.sh --update-claude runs the corpus on the new version)
+/usr/bin/python3 tests/rel0100/run.py      # 0.10: operator load: at most one code a day outside the mandatory gates (codes per phase in STATUS, severity routing and auto-carry, critic run caps and scoped runs, waivers, risk appetite, batching and the Stop hook, REOPEN hold and restore, pins by digest, prompt-lint)
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

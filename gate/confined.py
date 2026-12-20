@@ -515,14 +515,50 @@ def _package_command(words):
     return fam, tool, sub, pkgs, probs
 
 
+PLAIN_PACKAGE = re.compile(r"^[a-z0-9][a-z0-9+._-]*$")
+EXTRA_SOURCE_OPTS = {"apk": ("-X", "--repository", "--repositories-file"),
+                     "apt": ("-t", "--target-release", "--default-release")}
+SOURCE_FILES = re.compile(r"/etc/apk/repositories|/etc/apt/sources\.list|add-apt-repository|\bapt-add-repository\b")
+
+
+def digest_stages(ins):
+    """0.10 (item 8): [(first line, pinned)] of a Dockerfile's stages; a stage is pinned when its FROM names an image
+    by @sha256: digest, or an earlier stage that is pinned."""
+    out, alias = [], {}
+    for line, kw, rest in ins:
+        if kw != "FROM":
+            continue
+        m = re.match(r"(?i)(?:--platform=\S+\s+)?(\S+)(?:\s+AS\s+(\S+))?", rest.strip())
+        ref, name = (m.group(1), m.group(2)) if m else (rest.strip(), None)
+        pinned = bool(DIGEST_REF.match(ref)) or alias.get(ref.lower(), False)
+        if name:
+            alias[name.lower()] = pinned
+        out.append((line, pinned))
+    return out
+
+
+def _stage_of(stages, line):
+    return next((i for i in range(len(stages) - 1, -1, -1) if stages[i][0] <= line), None)
+
+
 def os_package_problems(text, product_tools=None, pins=None):
     """0.8.3: the OS package installs of a Dockerfile, each problem naming its line. 0.9.4: `pins`, when a list,
-    receives (line, family, name, version) for every exactly pinned package (gate/pins.py)."""
+    receives (line, family, name, version) for every exactly pinned package (gate/pins.py). 0.10 (item 8, D6):
+    packages follow the image: in a stage whose FROM is pinned by digest, a package may be named without a version;
+    it comes from the repositories of the image's own release, which the digest fixes. Such a stage may add no
+    other package source (--repository, a target release, an edit of the repository list); an upgrade is refused
+    everywhere, and a stage without a digest still names every version."""
     probs = []
     ins = dockerfile_instructions(text)
+    stages = digest_stages(ins)
+    follows, sources = set(), {}
     for line, kw, rest in ins:
         if kw != "RUN":
             continue
+        si = _stage_of(stages, line)
+        pinned_stage = si is not None and stages[si][1]
+        if pinned_stage and SOURCE_FILES.search(rest):
+            sources.setdefault(si, line)
         rest = re.sub(r"^(--\S+\s+)+", "", rest + " ").strip() if rest.startswith("--") else rest
         vals = _arg_values(ins, line, product_tools)
         cmds = None
@@ -572,8 +608,16 @@ def os_package_problems(text, product_tools=None, pins=None):
                 continue
             for p in cprobs:
                 probs.append("line %d: %s" % (line, p))
+            extra = [w.split("=", 1)[0] for w in words[1:] if w.split("=", 1)[0] in EXTRA_SOURCE_OPTS[fam]]
             for p in pkgs:
                 why = _pin_problem(p)
+                if why and pinned_stage and PLAIN_PACKAGE.match(p):
+                    follows.add(si)  # it follows the digest-pinned image's own release
+                    if extra:
+                        probs.append("line %d: %s: %s adds another package source; under an image pinned by digest "
+                                     "packages come only from the image's own repositories" % (line, shown, extra[0]))
+                        extra = []
+                    continue
                 if why:
                     probs.append("line %d: %s: %s" % (line, shown, why))
                 elif pins is not None:
@@ -590,6 +634,10 @@ def os_package_problems(text, product_tools=None, pins=None):
             elif ";" in rest_ops and not set_e:
                 probs.append("line %d: %s is followed by ; with no set -e before it, so its failure would not fail "
                              "the build (use &&)" % (line, shown))
+    for si in sorted(follows & set(sources)):
+        probs.append("line %d: the stage changes its package sources, but it installs packages without versions, "
+                     "which must come from the digest-pinned image's own repositories (pin each version, or keep the "
+                     "image's sources)" % sources[si])
     return probs
 
 

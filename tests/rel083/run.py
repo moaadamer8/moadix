@@ -81,16 +81,25 @@ def probs(text, tools=None):
     return confined.dockerfile_problems(text, tools)
 
 
+# 0.10 (item 8, D6): under a FROM pinned by digest a package may be named without a version (it follows the image), so
+# the unpinned-install cases are checked in a stage whose FROM has no digest (only the package lines are linted here)
+U = "FROM node:22-alpine\n"
+
+
+def pkg_probs(text, tools=None):
+    return confined.os_package_problems(text, tools)
+
+
 # ------------------------------------------------------------------ lint
 def test_lint():
     G = "lint"
     old = old_confined()
-    df = F + "RUN apk add --no-cache curl\n"
-    p = probs(df)
+    df = U + "RUN apk add --no-cache curl\n"
+    p = pkg_probs(df)
     record(G, "an unpinned apk add fails, naming the line and the package",
            p == ["line 2: apk add --no-cache curl: curl is not pinned to an exact version (write curl=<version>)"], p)
-    record(G, "control (0.8.2): the same Dockerfile passed", old.dockerfile_problems(df) == [],
-           old.dockerfile_problems(df))
+    record(G, "control (0.8.2): the same install passed", old.dockerfile_problems(F + df[len(U):]) == [],
+           old.dockerfile_problems(F + df[len(U):]))
     p = probs(F + "\nRUN apk update \\\n    && apk upgrade --no-cache\n")
     record(G, "apk upgrade fails, naming the line its RUN starts on",
            len(p) == 1 and p[0].startswith("line 3: apk upgrade --no-cache upgrades packages to whatever is newest"), p)
@@ -108,7 +117,7 @@ def test_lint():
               "curl=7.88.1-10+deb12u12 2>/dev/null \\\n  && rm -rf /var/lib/apt/lists/*\n")
     record(G, "a pinned apt-get install passes (options with values, an environment prefix, a redirection, a comment line)",
            p == [], p)
-    p = probs(F + "RUN apt-get install -y curl tzdata=2024* bash/bookworm 'jq>=1.6' && apk add 'busybox~1.36'\n")
+    p = pkg_probs(U + "RUN apt-get install -y curl tzdata=2024* bash/bookworm 'jq>=1.6' && apk add 'busybox~1.36'\n")
     record(G, "unpinned, wildcard, release and range installs fail, one line each (apt-get and apk)",
            len(p) == 5 and all(x.startswith("line 2: ") for x in p) and
            [re.search(r": (\S+) is not pinned", x).group(1) for x in p] ==
@@ -118,7 +127,7 @@ def test_lint():
            len(p) == 1 and "jq=$JQ_V has an unresolved variable" in p[0] and p[0].startswith("line 3: "), p)
     p = probs(F + "ARG JQ_V\nRUN apk add jq=$JQ_V\n", {"build": {"args": {"JQ_V": "1.8.0-r0"}}})
     record(G, "an ARG given by the adopted build.args is read", p == [], p)
-    p = probs(F + 'RUN ["apk", "add", "curl"]\nRUN <<EOF\nset -e\napk add jq=1.8.0-r0\napk add bash\nEOF\n'
+    p = pkg_probs(U + 'RUN ["apk", "add", "curl"]\nRUN <<EOF\nset -e\napk add jq=1.8.0-r0\napk add bash\nEOF\n'
               "RUN --mount=type=cache,target=/var/cache/apk apk add git\n")
     record(G, "exec form, a heredoc and RUN flags are read too",
            len(p) == 3 and p[0].startswith("line 2: apk add curl:") and "bash is not pinned" in p[1] and
@@ -146,13 +155,15 @@ def test_lint():
     with open(os.path.join(tdir, "canned-image.json"), "w") as f:
         json.dump({"SchemaVersion": 2, "Results": []}, f)
     n0 = len(double_calls())
-    p = built_product("lunpinned", {"Dockerfile": F + "RUN apk add --no-cache curl\nUSER 65534\nCMD [\"app\"]\n"})
+    p = built_product("lunpinned", {"Dockerfile": F + "RUN apk add --no-cache --repository https://x/edge curl\n"
+                                                      "USER 65534\nCMD [\"app\"]\n"})
     rc, out = trivy(p)
     builds = [c for c in double_calls()[n0:] if c and c[0] == "build"]
-    record(G, "through the gate: check-trivy refuses to build a Dockerfile with an unpinned apk add (no engine build), "
-              "names the line, and fails",
+    # 0.10 (item 8): an unversioned apk add follows the digest-pinned image; another package source is still refused
+    record(G, "through the gate: check-trivy refuses to build a Dockerfile whose apk add adds a package source (no "
+              "engine build), names the line, and fails",
            rc == 1 and "could not be built, so it was not scanned" in out and
-           "line 2: apk add --no-cache curl: curl is not pinned" in out and not builds, (rc, builds, out[-700:]))
+           "line 2: apk add --no-cache --repository" in out and not builds, (rc, builds, out[-700:]))
     n0 = len(double_calls())
     q = built_product("lpinned", {"Dockerfile": F + "RUN apk add --no-cache curl=8.14.1-r2\nUSER 65534\nCMD [\"app\"]\n"})
     rc, out = trivy(q)

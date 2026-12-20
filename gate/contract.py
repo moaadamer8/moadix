@@ -1653,7 +1653,7 @@ def coverage_doc():
          "released product's promised behaviour is a hotfix instead (`/moadix:hotfix`)." % (
              ", ".join(size_collapses("XS")) or "none"),
          "",
-         "**A hotfix pauses the feature (0.9.12).** When the operator types HOTFIX during a feature, the feature is "
+         "**A hotfix pauses the feature.** When the operator types HOTFIX during a feature, the feature is "
          "paused where it stands (commit its work first: HOTFIX is refused on an uncommitted tree). The gate moves "
          "the work tree to branch `hotfix/<id>` at the last release, keeping its own state; the hotfix holds only its "
          "fix, never the feature's commits. The hotfix's APPROVE 11 puts the work tree back on the feature's branch "
@@ -1663,7 +1663,7 @@ def coverage_doc():
          "check out, merge or rebase yourself. The hotfix's follow-up, `sdlc/hotfixes/<id>/12-*.md`, stays writable "
          "while the feature runs; the operator approves it with `APPROVE 12 HF-<id> <code>`.",
          "",
-         "**Phase 13, Operate (0.9.12).** From the product's first release, `sdlc/operate/` is writable in every "
+         "**Phase 13, Operate.** From the product's first release, `sdlc/operate/` is writable in every "
          "scope: `13-operate.md` (OP1 SLOs with alert thresholds, OP2 synthetic checks of the top three journeys, OP3 "
          "error tracking and a dated deliberate-error test, OP6 the restore drill, OP8 the cost review, OP9 feedback "
          "items, OP10 the tool-pin and Claude Code review, each review on a stated cadence) and "
@@ -1723,9 +1723,9 @@ def coverage_doc():
          "reason: ...}` for a whole story, or `{kind: untested-ac, ac: US-001/AC-2, reason: ...}` for one criterion. "
          "The ac-coverage-critic's check (check-verifiers) then accepts it with no test and prints it as exempt.",
          "",
-         "**Phases that close themselves (0.9.0, Amendment 5).** When the operator has adopted "
+         "**Phases that close themselves.** When the operator has adopted "
          "`.sdlc-proposals/config/autonomy.yaml` (`auto_close: on`, `auto_collapse: on`, optional `collapse_by_size: "
-         "[...]`, and always `auto_reopen: on` (0.9.10) in the same proposal, so it is one ADOPT; also when you propose "
+         "[...]`, and always `auto_reopen: on` in the same proposal, so it is one ADOPT; also when you propose "
          "it again for a product that adopted autonomy before), the gate closes a phase that is not a mandatory gate (0, 2, 6, 11, 11b, 12, B) by itself once its "
          "validators pass on your last commit and nothing awaits the operator. You never ask for it: commit, end your "
          "turn, and REVIEW says `Auto-close: ready` or why not. A carry addressed to the phase is settled by a section "
@@ -1735,7 +1735,7 @@ def coverage_doc():
          "keeps the phase open until an ADR names that commit (7 or more hex digits) and says why the check did not "
          "lose anything it needs; never loosen a check to make a fix pass.",
          "",
-         "**The decision inbox (0.9.1, Amendment 5 section 12).** Never stop for a decision outside the operator's "
+         "**The decision inbox.** Never stop for a decision outside the operator's "
          "policies. Take the strictest option, apply it, and propose the item in "
          "`.sdlc-proposals/inbox/<name>.yaml`: `phase`, `kind` (finding, broken-check, risk, unknown, carry, "
          "collapse, proposal, business, budget, builder, auto-refused), `what` (with path:line), `evidence` (a list), "
@@ -1753,14 +1753,12 @@ def coverage_doc():
          "the product meets the check's intent); a risk outside the policy is not accepted; an UNKNOWN counts as "
          "FAIL. Under the fix-all policy a MAJOR is never waived; under no-skipping PROCEED-PAST is refused unless a "
          "DECIDE ruled the check broken. Work on what does not depend on the item; stop only when every remaining "
-         "path depends on one. The gate's Stop hook holds your first stop while work is left and says what; when "
-         "you stop, it shows the operator one DECIDE message for every open item. **Fix before escalating (0.9.10, "
-         "section 3.1):** on any finding, first try to fix it, re-run the checks and re-verify. An item that offers a "
+         "path depends on one (/moadix:request-review says how the gate holds a stop while work is left). **Fix before escalating:** on any finding, first try to fix it, re-run the checks and re-verify. An item that offers a "
          "waiver or a PROCEED-PAST lists every attempt: `attempts: [{fix, rerun, failed}]` (what you changed, the "
          "checks you ran again, why it did not clear the finding; optionally `commit`). Under fix-all an item never "
          "offers a MAJOR for waiver.",
          "",
-         "**AUTO-REOPEN (0.9.10, sections 3.2 and 3.2.1, rulings R6 and R7).** When the operator has adopted "
+         "**AUTO-REOPEN.** When the operator has adopted "
          "`auto_reopen: on` in autonomy.yaml, you may reopen an earlier closed phase without a code when a "
          "correction belongs there. Write one request, `.sdlc-proposals/reopen/<name>.yaml`: `phase`, `finding` (a "
          "verifier or critic finding `<role>.<id>`, SF-n, SEC-nnn, CARRY-..., a validator failing in the current "
@@ -1782,7 +1780,7 @@ def coverage_doc():
          "keeps phase 4 open for the operator: propose an inbox item (kind risk). A check ruled broken never passes "
          "a phase 4 you reopened.",
          "",
-         "**The fix lane (0.9.2, Amendment 4 proposal 8).** In phases 8, 9, 10a, 10b and 10c you fix the defect you "
+         "**The fix lane.** In phases 8, 9, 10a, 10b and 10c you fix the defect you "
          "find in phase 7's code without REOPEN 7: you may write phase 7's code paths and the tests (never phase 7's "
          "documents). Record the defect first (DEF-n in the defect register in phases 8 and 10; SF-n, SEC-n or the "
          "CVE in the phase 9 report), then commit the fix together with a test that fails without it, one defect per "
@@ -1793,23 +1791,22 @@ def coverage_doc():
          "FIX-LANE-<commit>. check-lane-<phase> runs your tests on the parent and on the commit; phase 7's code "
          "reviewer reviews the lane's files before the phase closes. A larger change is REOPEN 7.",
          "",
-         "**Pins (0.9.4).** Before a validator run that builds an image, the gate looks up every `apk add "
+         "**Pins.** Before a validator run that builds an image, the gate looks up every `apk add "
          "name=version` and `apt-get install name=version` of your Dockerfiles in its branch's package index; a pin "
          "the index no longer has stops the run (`preflight-pins` in REVIEW names the versions the index has). The "
          "branch comes from the stage's FROM tag (alpine:3.20, *-alpine3.20, debian:bookworm-slim); when the tag does "
          "not say (postgres:18-alpine, node:22-slim), the gate reads it from the image's own os-release if the FROM "
-         "is pinned by digest (0.9.8). A `# moadix-os: alpine v3.20` or `# moadix-os: debian bookworm` line in the "
+         "is pinned by digest. A `# moadix-os: alpine v3.20` or `# moadix-os: debian bookworm` line in the "
          "stage still overrides, and fails the preflight when it disagrees with the image. Build with "
-         "`--no-cache` before you commit evidence, so a cached layer never hides a pin that is gone (MF-82). To find "
+         "`--no-cache` before you commit evidence, so a cached layer never hides a pin that is gone. To find "
          "newer pins, run `python3 -I \"${CLAUDE_PLUGIN_ROOT}/gate/pins.py\" propose .`: it writes "
          "`.sdlc-proposals/pins.yaml` (OS packages, exact npm versions at least 14 days old, image digests) and "
          "changes nothing else. Apply it in your own commit (the fix lane after phase 7), as written: the gate "
          "checks that each pin it names is at its current or proposed version. Never ADOPT it. The vulnerability "
          "database check-trivy reads must be at most 3 days old in phase 9 and at release, 7 days elsewhere.",
          "",
-         "**The preflight (0.9.5).** When you launch the gap critic or call /moadix:request-review, the gate first "
-         "runs the phase's linters and refuses while any of them FAILs, printing every FAIL line (task-tracker "
-         "SI-4). It runs the contract lints above; from phase 7 on, the task format check-traceability applies in "
+         "**The preflight.** When you launch the gap critic or call /moadix:request-review, the gate first "
+         "runs the phase's linters and refuses while any of them FAILs, printing every FAIL line. It runs the contract lints above; from phase 7 on, the task format check-traceability applies in "
          "phase 8 (each task's **Implements stories:**, **Design:** naming a file that exists, **Satisfies "
          "SEC-IDs:**, and a task for every story) and a check that every test case in your committed test files "
          "names a story, an SF-n or a SEC-ID in its title or in a describe block around it; and every file in "
@@ -1818,62 +1815,59 @@ def coverage_doc():
          "<phase>` after you write a proposal. In `.sdlc-proposals/waivers.yaml` each field has one rule:",
          *["- `%s`: %s" % kv for kv in _waiver_fields()],
          "",
-         "**SEC-IDs in phase 8's map (0.9.5).** Each SEC-ID the threat model gives owner phase 5 or 7 is a "
+         "**SEC-IDs in phase 8's map.** Each SEC-ID the threat model gives owner phase 5 or 7 is a "
          "criterion of the ac-coverage critic's map, like an acceptance criterion. Name its tests after it "
          "(`SEC-001 ...`), and make them carry out its verification method: when the product declares an API "
-         "contract in product-surface.yaml, a SEC-ID whose tests call none of its routes is a blocking finding "
-         "(task-tracker MF-73).",
+         "contract in product-surface.yaml, a SEC-ID whose tests call none of its routes is a blocking finding.",
          "",
-         "**Small fixes (0.9.8).** /moadix:request-review takes the gate's current phase as its only argument; any "
-         "other argument is refused (MF-72). It starts the gate's validators, not the verifier agents: after a fix "
-         "commit, launch the gap critic again first (MF-35). In phase 6b, an env file check-env reads (`env.files`) "
-         "that dotenvx has fully encrypted is not a secret file to check-provisioning, and its keys count as present "
-         "(MF-34). Phase 7 may write `compose.yaml`, `compose.yml`, `docker-compose.yaml`, `knip.json` and "
-         "`tsconfig.*.json` (MF-37). An accepted-risk row of SEC-CONTROLS.csv needs a well-formed `asvs_id`, or `none` "
-         "(MF-29).",
-         "**Running the tests (0.9.9).** From phase 7 on (and in onboarding phase B), call /moadix:run-tests: the gate "
+         "**Review requests, env files and phase 7's files.** /moadix:request-review takes the gate's current phase as its only argument; any "
+         "other argument is refused. It starts the gate's validators, not the verifier agents: after a fix "
+         "commit, launch the gap critic again first. In phase 6b, an env file check-env reads (`env.files`) "
+         "that dotenvx has fully encrypted is not a secret file to check-provisioning, and its keys count as present. "
+         "Phase 7 may write `compose.yaml`, `compose.yml`, `docker-compose.yaml`, `knip.json` and "
+         "`tsconfig.*.json`. An accepted-risk row of SEC-CONTROLS.csv needs a well-formed `asvs_id`, or `none`.",
+         "**Running the tests.** From phase 7 on (and in onboarding phase B), call /moadix:run-tests: the gate "
          "runs the committed tree's tests in its confined container and writes the result to "
          "`.sdlc/cache/testrun.json` (status, each target's counts, the failures, the images used, the log). Your "
          "session cannot reach a database on 127.0.0.1 and must not start containers: this is the supported way to "
-         "run integration tests (MF-38, MF-39, MF-40). It runs product-tests.yaml's unit-level targets, else "
+         "run integration tests. It runs product-tests.yaml's unit-level targets, else "
          "product-tools.yaml `tests.command`; a `ui` target is left to the phase 8 gate. The run is never evidence "
          "for APPROVE. The tests gate, Stryker and /moadix:run-tests run on the gate's Node image and its postgres:17 "
          "unless product-tools.yaml says otherwise: `tests.runner.build` (context, dockerfile, target) is the image "
          "the suite runs in, and a `tests.services` entry with `name: postgres`, `build:` and `user: <uid:gid>` runs the "
          "gate's postgres service on the product's own image. The gate builds them from the product's Dockerfiles at "
          "HEAD under its build rules, check-trivy scans them, and every run names its images; when the product ships "
-         "another Node or PostgreSQL major than the gate's image used, the run says WARN (MF-69, MF-45). Write these "
+         "another Node or PostgreSQL major than the gate's image used, the run says WARN. Write these "
          "keys in block style (`build:` on its own line, then `dockerfile: ...`), not `{...}`.",
-         "**Small fixes (0.9.15).** A test service's data volume goes where its image keeps the data: the image's "
+         "**Test services, JUnit files and Lighthouse.** A test service's data volume goes where its image keeps the data: the image's "
          "`PGDATA` (PostgreSQL 18 keeps it under `/var/lib/postgresql/18/docker`), else its one VOLUME, else "
-         "`/var/lib/postgresql/data`; the run names the path (MF-83). /moadix:run-tests keeps each target's JUnit "
+         "`/var/lib/postgresql/data`; the run names the path. /moadix:run-tests keeps each target's JUnit "
          "file and the test database's log in `.sdlc/cache/testrun/<run>/` (the last 5 runs); `kept` in testrun.json "
-         "names them, so read them after a failing run (MF-84). Lighthouse (10a) measures `/` unless product-tools.yaml "
+         "names them, so read them after a failing run. Lighthouse (10a) measures `/` unless product-tools.yaml "
          "declares the pages, adopted by ADOPT: `lighthouse:` then `urls: [\"/\", \"/pricing\"]` (app-relative "
          "pages served without a session, at most 10). A page that redirects (to a sign-in page) fails and is not "
-         "scored (GF-3). When the live verifier signs up its own throwaway account, say so in phase 6b's document "
+         "scored. When the live verifier signs up its own throwaway account, say so in phase 6b's document "
          "with the line `- **Live verifier account:** signs up`; once 6b is approved, the gate writes an empty "
          "`.auth/storage-state.json` at the verifier's launch and its brief tells it to sign up, so the operator "
-         "prepares no session (GF-5). Check an inbox proposal with `contract.py proposals` after you write it: option "
-         "keys are lower case, since the operator types them in DECIDE (GF-6). A DECIDE, or any command with a code, "
+         "prepares no session. Check an inbox proposal with `contract.py proposals` after you write it: option "
+         "keys are lower case, since the operator types them in DECIDE. A DECIDE, or any command with a code, "
          "sent with other text in the same message is refused and its code spent: the operator sends the command "
-         "alone (GF-7). In phases 8 to 10c a commit that touches only docs/, .gitignore, README.md or CLAUDE.md is "
-         "not a fix-lane commit and needs no Fix-Lane trailer (MF-86). **Operator texts** are the texts the product "
+         "alone. In phases 8 to 10c a commit that touches only docs/, .gitignore, README.md or CLAUDE.md is "
+         "not a fix-lane commit and needs no Fix-Lane trailer. **Operator texts** are the texts the product "
          "ships that the operator completes: terms, privacy and other legal files, and every text file under "
          "design/copy/ or content/. A template placeholder in one (`[Company name]`, `[...]`) is listed in phase 6b: "
          "name each such file in an sdlc/06b-*.md document as an operator text to fill (check-operator-texts-6b). "
          "None may remain at 10a or 11 (check-operator-texts-10a, -11), and the live verifier's launch is refused "
          "while one does (DEF-1).",
-         "**Phase 10a and evidence (0.9.16).** The `### US-n` and `### NFR-n` verdict headings of "
-         "sdlc/10a-live-verification.md are references, not second definitions (MF-89). Lighthouse is measured by the "
-         "gate's own check-exec-lhci-10a, which now also judges the category scores of quality-thresholds.yaml; "
-         "check-live-verification no longer asks for a report under evidence/live/, and reads one only if it is there "
-         "(MF-87). A row of sdlc/10a/LV-INVENTORY.csv with no URL is covered by axe.checked_elsewhere as a "
-         "design/screen-states.csv row is, matched on its target and state (MF-88). **Stamp each capture as you make "
+         "**Phase 10a and evidence.** The `### US-n` and `### NFR-n` verdict headings of "
+         "sdlc/10a-live-verification.md are references, not second definitions. Lighthouse is measured by the "
+         "gate's own check-exec-lhci-10a, which also judges the category scores of quality-thresholds.yaml; "
+         "check-live-verification reads a report under evidence/live/ only if one is there. A row of sdlc/10a/LV-INVENTORY.csv with no URL is covered by axe.checked_elsewhere as a "
+         "design/screen-states.csv row is, matched on its target and state. **Stamp each capture as you make "
          "it**, never afterwards (the stamp records the commit and the time): `python3 -I "
          "\"${CLAUDE_PLUGIN_ROOT}/gate/stamp.py\" . --for 10a:US-3 --by \"the agent's pass (Playwright MCP)\" "
          "--method \"browser_take_screenshot\" evidence/live/us3.png` writes the sidecar the release gate needs; the "
-         "capture's own files never count as uncommitted changes (MF-90). Evidence the operator makes (Lighthouse "
+         "capture's own files never count as uncommitted changes. Evidence the operator makes (Lighthouse "
          "signed in, a Firefox or Safari check) is committed under evidence/, proposed in "
          "`.sdlc-proposals/stamps.yaml` (`stamps:`, each with `path`, `for` (claims such as 10a:lighthouse or "
          "10a:US-3:firefox) and `method`, how the operator made it) and stamped by the operator with `STAMP <code>`. "
@@ -1882,7 +1876,7 @@ def coverage_doc():
          "the gap critic's launch or request-review in that phase: the preflight leaves out its lines and "
          "`contract.py preflight` names the ruling.",
          "",
-         "**The live stack, CLEAN and TESTS-ONLY (0.9.17).** Once the operator has adopted `stack:`, start, stop, "
+         "**The live stack, CLEAN and TESTS-ONLY.** Once the operator has adopted `stack:`, start, stop, "
          "restart or ask the status of the live stack with `/moadix:stack <verb>` and read `.sdlc/cache/stack.json`; "
          "never reach its containers or env files another way (the hook refuses docker inspect, exec, cp, export and "
          "commit on them, compose exec, config and cp on its project, and dotenvx run, get and decrypt with its "
@@ -1891,12 +1885,12 @@ def coverage_doc():
          "operator the `operator_command` of each refusal. In sdlc/10a-live-verification.md a story verified by "
          "automated tests and not observed live is `- **Verdict:** TESTS-ONLY`, with `- **Tests:** <test files>` and "
          "`- **Decision:** D-n`, the operator's DECIDE answer of phase 10a that accepts it (any effect but strict); "
-         "check-live-verification counts it and notes the live observation as owed (MF-93). Never write PASS for a "
+         "check-live-verification counts it and notes the live observation as owed. Never write PASS for a "
          "story you did not observe live. A command the operator sent is judged once: when Claude Code checks the "
-         "same message twice, the gate's second reply repeats the first (MF-92). An operator text counts only when the "
+         "same message twice, the gate's second reply repeats the first. An operator text counts only when the "
          "product ships it: the image's build context holds it (less .dockerignore) or a Compose bind mount includes "
-         "it, so a draft kept in design/copy/ that the image leaves out blocks nothing and needs no move (MF-94). A "
-         "fix-lane commit whose fix is in docs/ or .gitignore, with its test, is a fix, not \"only tests\" (MF-95).",
+         "it, so a draft kept in design/copy/ that the image leaves out blocks nothing and needs no move. A "
+         "fix-lane commit whose fix is in docs/ or .gitignore, with its test, is a fix, not \"only tests\".",
          "",
          "**Claude Code memory is off in a product.** The gate refuses writes to `~/.claude/projects/*/memory/`: a "
          "note there would reach later sessions without the operator. A lasting instruction goes in "
@@ -1936,10 +1930,81 @@ def coverage_doc():
     return "\n".join(L)
 
 
+# ------------------------------------------------------------------ prompt-lint
+# 0.10 (item 12): MOADIX's own prompts say what to do. Release tags, amendment and section references, ruling and
+# finding ids are history (kept in docs/), and shouting adds nothing; this lint keeps them out of the files and the
+# strings agents read. Vendored skills are upstream copies and are not in scope.
+PROMPT_GLOBS = ("commands/*.md", "agents/*.md", "skills/reflect-queue/SKILL.md")
+PROMPT_MODULES = ("gate/verify.py", "gate/critic.py", "gate/session.py", "gate/pretool.py", "gate/policy.py",
+                  "gate/mainguard.py", "gate/bashcls.py", "gate/contract.py")
+PROMPT_RULES = (
+    ("a release tag", re.compile(r"(?<![\w.])0\.\d{1,2}\.\d{1,2}(?![\w.])|\(0\.\d{1,2}[,)]|\b[Rr]ound 0\.\d")),
+    ("an amendment or section reference", re.compile(r"\bAmendments?\b|\(§\s?\d|\bsections? \d+\.\d")),
+    ("a ruling id", re.compile(r"\brulings? (?:R?\d|[A-Z]\d)")),
+    ("a finding id", re.compile(r"\b(?:MF|GF|SI)-\d+")),
+    ("shouting", re.compile(r"\b(?:%s)\b" % "|".join(w.upper() for w in ("must", "never", "always", "important",
+                                                                          "critical")))),
+)
+
+
+def prompt_files(root):
+    import glob
+    out = []
+    for g in PROMPT_GLOBS:
+        out += sorted(os.path.relpath(f, root) for f in glob.glob(os.path.join(root, g)))
+    return out + [m for m in PROMPT_MODULES if os.path.exists(os.path.join(root, m))]
+
+
+def prompt_lint_text(name, text):
+    """["name:line: <what>: <the line>"] for each line of `text` that breaks a prompt rule."""
+    out = []
+    for i, ln in enumerate((text or "").splitlines(), 1):
+        for what, rx in PROMPT_RULES:
+            m = rx.search(ln)
+            if m:
+                out.append("%s:%d: %s (%s): %s" % (name, i, what, m.group(0), ln.strip()[:160]))
+    return out
+
+
+def _module_strings(path):
+    """The string constants of a gate module that agents can read (briefs, refusals, session text): every string
+    literal but docstrings, and each f-string's literal parts."""
+    import ast
+    with open(path) as f:
+        tree = ast.parse(f.read())
+    docs = set()
+    for n in ast.walk(tree):
+        if isinstance(n, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)) and n.body and \
+                isinstance(n.body[0], ast.Expr) and isinstance(n.body[0].value, ast.Constant):
+            docs.add(id(n.body[0].value))
+    return [(n.lineno, n.value) for n in ast.walk(tree) if isinstance(n, ast.Constant) and isinstance(n.value, str)
+            and id(n) not in docs]
+
+
+def prompt_lint(root):
+    out = []
+    for rel in prompt_files(root):
+        path = os.path.join(root, rel)
+        if rel.endswith(".py"):
+            for line, text in _module_strings(path):
+                out += ["%s:%d: %s" % (rel, line, h.split(": ", 1)[1]) for h in prompt_lint_text(rel, text)]
+        else:
+            with open(path) as f:
+                out += prompt_lint_text(rel, f.read())
+    return out
+
+
 def main(argv):
     if len(argv) == 1 and argv[0] == "doc":
         sys.stdout.write(coverage_doc())
         return 0
+    if len(argv) == 2 and argv[0] == "prompt-lint":
+        hits = prompt_lint(argv[1])
+        for h in hits:
+            print("FAIL prompt-lint: %s" % h)
+        if not hits:
+            print("OK prompt-lint: %d file(s)" % len(prompt_files(argv[1])))
+        return 1 if hits else 0
     if len(argv) != 3:
         print("usage: contract.py <coverage|discovery|adr|trace|ears|cite|skeleton|preflight|proposals> <product-root> "
               "<phase-label>")

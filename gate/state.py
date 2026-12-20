@@ -161,10 +161,12 @@ AUTO_VERBS = ("AUTO-CLOSE", "AUTO-COLLAPSE", "POLICY-ACCEPT",  # 0.9.1: POLICY-A
               "RECLASSIFY",  # 0.9.11: a broken XS claim reclassifies the feature to S (gate/xs.py, A4 section 2)
               "STACK", "CLEAN",  # 0.9.17 (GF-10): the agent's stack commands and CLEANs, recorded; they change no phase
               "AUTO-CARRY",  # 0.10 (item 1): MINOR, low and info findings the gate carried (gate/route.py)
-              "MIGRATE")  # 0.10 (item 7): the release's one-time migration, once per product (gate/waiverwatch.py)
+              "MIGRATE",  # 0.10 (item 7): the release's one-time migration, once per product (gate/waiverwatch.py)
+              "RESTORE", "SUSPECT", "RESET")  # 0.10 (item 6): a held phase restored, re-validated or reset (gate/hold.py)
+HOLD_VERBS = ("RESTORE", "SUSPECT", "RESET")
 RECORD_VERBS = ("STACK", "CLEAN")  # 0.9.17: journal lines that only record what the gate did (gate/stack.py, clean.py)
 AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B", "HF"})  # 0.9.11: HF, the hotfix's one approval
-PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE")
+PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE") + HOLD_VERBS
 
 
 def _fresh_phases(table):
@@ -178,6 +180,8 @@ def _apply(phases, verb, e, pl):
     ph = next((p for p in phases if p["label"] == pl.get("phase")), None)
     if ph is None:
         return
+    if verb in ("APPROVE", "PROCEED-PAST", "AUTO-CLOSE", "AUTO-COLLAPSE", "COLLAPSE"):
+        ph.pop("held", None)  # 0.10 (item 6): a held phase closed the normal way
     if verb == "APPROVE":
         val = pl.get("validation") or {}
         ph.update(status="APPROVED", seq=e["seq"], at=e["ts"], note=None, commit=pl.get("source_commit"),
@@ -208,10 +212,32 @@ def _apply(phases, verb, e, pl):
                   evidence=[{"validator": v, "result": "not-run (collapsed)"} for v in (pl.get("checks_not_run") or [])]
                   or None)
     elif verb == "REOPEN":
+        # 0.10 (item 6): every closed phase after the target is HELD, its closure kept, until the target closes
+        # again and the gate restores, re-validates or resets it (gate/hold.py); the rest return to draft
+        target_commit = ph.get("commit")
         for p in phases:
-            if p["id"] >= ph["id"]:
+            if p["id"] > ph["id"] and not pl.get("reset") and (p["status"] in DONE or p["status"] in ("HELD", "SUSPECT")):
+                held = p.get("held") or {k: p.get(k) for k in ("status", "seq", "at", "note", "commit", "evidence")}
+                p.update(status="HELD", held=dict(held, target=ph["label"], target_commit=target_commit,
+                                                  reopen_seq=e["seq"]),
+                         note="held by REOPEN %s; it keeps its %s closure unless what changed affects it" % (
+                             ph["label"], held.get("status")))
+            elif p["id"] >= ph["id"]:
                 p.update(status="draft", seq=None, at=None, note=None, commit=None, evidence=None)
+                p.pop("held", None)
         ph.update(status="REOPENED", seq=e["seq"], at=e["ts"], note=pl.get("reason"))
+    elif verb == "RESTORE":
+        h = ph.pop("held", None) or {}
+        ph.update(status=h.get("status") or "APPROVED", seq=h.get("seq"), at=h.get("at"), commit=h.get("commit"),
+                  evidence=h.get("evidence"), restored=e["seq"],
+                  note="RESTORED by the gate (%s): %s" % ("ledger seq %s" % e["seq"] if e.get("seq") else
+                                                         "awaiting countersignature", pl.get("reason") or ""))
+    elif verb == "SUSPECT":
+        ph.update(status="SUSPECT", note="SUSPECT: %s; its validators run on the new commit" % (pl.get("reason") or ""))
+    elif verb == "RESET":
+        ph.pop("held", None)
+        ph.update(status="draft", seq=None, at=None, commit=None, evidence=None,
+                  note="reset by the gate: %s" % (pl.get("reason") or ""))
 
 
 def _current(phases):
@@ -258,14 +284,16 @@ def replay(product_id, entries, pending=(), signed=None):
 
     def _carry_lines(scope_name, phases, verb, pl, e):
         ids = {p["label"]: p["id"] for p in phases}
-        if verb == "REOPEN":
+        if verb in ("REOPEN", "RESET"):
+            # 0.10 (item 6): a REOPEN voids only the target's carries (the held phases keep theirs until the gate
+            # restores or resets them); a RESET voids the reset phase's
             at = ids.get(pl.get("phase"))
             for c in carries.values():
                 if c["scope"] != scope_name or at is None:
                     continue
-                if ids.get(c["from"], -1) >= at and c["status"] != "voided":
+                if ids.get(c["from"], -1) == at and c["status"] != "voided":
                     c.update(status="voided", voided_seq=e["seq"])  # its phase will be approved again
-                elif c["status"] == "closed" and ids.get(c.get("closed_by"), -1) >= at:
+                elif c["status"] == "closed" and ids.get(c.get("closed_by"), -1) == at:
                     c.update(status="open", closed_seq=None, closed_by=None)
             return
         if verb not in ("APPROVE", "PROCEED-PAST", "AUTO-CLOSE"):
@@ -356,7 +384,9 @@ def replay(product_id, entries, pending=(), signed=None):
                         pl.get("phase")))
                     continue
             elif (fid0 and (fid0 not in features or features[fid0]["status"] != "active")) or cur is None or \
-                    cur["label"] != pl.get("phase") or (verb == "AUTO-CLOSE" and pl.get("phase") in AUTO_MANDATORY):
+                    cur["label"] != pl.get("phase") or (verb == "AUTO-CLOSE" and pl.get("phase") in AUTO_MANDATORY) or \
+                    (verb in HOLD_VERBS and cur["status"] not in ("HELD", "SUSPECT")) or \
+                    (verb == "RESTORE" and pl.get("phase") in AUTO_MANDATORY):
                 rejected.append("%s (%s): phase %s is not the current phase%s" % (
                     e["action"], "pending" if e.get("_auto") == "pending" else "ledger seq %s" % e["seq"],
                     pl.get("phase"), " or is a mandatory gate" if verb == "AUTO-CLOSE" else ""))
@@ -484,8 +514,11 @@ def replay(product_id, entries, pending=(), signed=None):
             # 0.9.11 (A4 section 2): the feature is S from here; the first phase XS skipped and S does not reopens
             sizes[fid] = str(pl.get("size_to") or "S")
             if pl.get("phase"):
+                # 0.10 (item 6): a reclassification resets the later phases, never holds them: phases closed or
+                # collapsed under the broken XS claims must run again under S
                 _reopen(fid, features[fid]["phases"], e, {
-                    "phase": pl["phase"], "reason": "RECLASSIFY XS to S: %s" % "; ".join(pl.get("claims") or [])})
+                    "phase": pl["phase"], "reason": "RECLASSIFY XS to S: %s" % "; ".join(pl.get("claims") or []),
+                    "reset": True})
         elif verb == "AUTO-REOPEN":
             # 0.9.10 (A5 3.2): the agent's request, checked by the gate (gate/reopen.py); counted toward R6
             sc_name = fid if fid in features else "product"

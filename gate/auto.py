@@ -607,6 +607,10 @@ def advance(root):
                 j = xs.reclassify(root)
                 if j:
                     written.append(j)
+        with contextlib.suppress(Exception), _locked(root):  # 0.10 (item 6): held phases restored, re-run or reset
+            if not check(root)[2]:
+                from . import hold
+                written += hold.process(root)
         with contextlib.suppress(Exception):  # 0.10 (item 2): at the cap, BLOCKERs and security findings escalate
             from . import runcap
             runcap.escalate(root)
@@ -634,6 +638,8 @@ def advance(root):
                     break
                 label = st["current_phase"]
                 ph = _scope_phase(st, label)
+                if ph and ph["status"] in ("HELD", "SUSPECT"):
+                    break  # 0.10 (item 6): decided by gate/hold.py, never auto-closed or collapsed
                 from . import hotfix  # 0.9.12: a resumed feature closes nothing until it holds the hotfix's change
                 if hotfix.owed_reason(root, st):
                     break

@@ -14,4 +14,4 @@ Read `.sdlc/cache/stack.json` until its `status` is no longer `running` (a start
 
 Every run is recorded in the gate's journal and countersigned by the operator's next code.
 
-Once `stack:` is adopted, the live stack is reached only through this command: the gate refuses `docker inspect`, `exec`, `cp`, `export` and `commit` on its containers, `docker compose exec`, `config` and `cp` against its project (or with no `-p`), and `dotenvx run`, `get` and `decrypt` with its env files (SI-3). A test stack under its own project name (for example `<project>-test`) is not affected.
+Once `stack:` is adopted, the live stack is reached only through this command: the gate refuses `docker inspect`, `exec`, `cp`, `export` and `commit` on its containers, `docker compose exec`, `config` and `cp` against its project (or with no `-p`), and `dotenvx run`, `get` and `decrypt` with its env files. A test stack under its own project name (for example `<project>-test`) is not affected.

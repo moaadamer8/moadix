@@ -755,6 +755,9 @@ def compose_build(build):
         (str(b["target"]) if b.get("target") else None)
 
 
+BUILT_PACKAGES: dict = {}  # 0.10 (item 8): service: ["name version"] of each image the run built
+
+
 def build_image(r, pt, export_tar, tmp, name, ctx, dockerfile, tag, target=None):
     """Build one of the product's Dockerfiles from the HEAD export, tagged `tag`, in run `r` (section 3.9). 0.8.2:
     shared by the live gates and check-trivy's scan of the images the gate builds. Raises Refused (with .log on a
@@ -794,6 +797,10 @@ def build_image(r, pt, export_tar, tmp, name, ctx, dockerfile, tag, target=None)
                                timeout=confined.limits("build", pt)["wall_s"], env=dict(os.environ, **envb))
     finally:
         r.end_step(*step)  # the build's way out (proxy, networks, its volume) ends with the build
+    if p.returncode == 0:
+        with contextlib.suppress(Exception):  # 0.10 (item 8): what the build installed, for the run's evidence
+            from gate import pins
+            BUILT_PACKAGES[name] = pins.image_packages(r.d, tag)
     if p.returncode != 0:
         gone = confined.missing_pins(p.stdout.decode(errors="replace") + "\n" + p.stderr.decode(errors="replace"))
         err = confined.Refused("building %s failed (engine exit %s)%s" % (name, p.returncode, (
@@ -1592,6 +1599,8 @@ def main(argv):
             f, n, data, _dest = run_gate(root, st, gate, label)
             errs += f
             notes += n
+            if data and BUILT_PACKAGES:  # 0.10 (item 8): packages follow the image; the evidence names them
+                data["image_packages"] = dict(sorted(BUILT_PACKAGES.items()))
             if data:
                 rel, digest = toolrun.record(root, label, "exec-%s" % gate, "confined", "exec-%s.json" % gate,
                                              json.dumps({"gate": gate, "phase": label, "fails": f, "notes": n, "data": data},
@@ -1602,7 +1611,14 @@ def main(argv):
     except Stopped as e:
         unknown.append("%s: %s" % (gate, e))
     except confined.Refused as e:
-        errs.append("%s: %s" % (gate, e))
+        msg = "%s: %s" % (gate, e)
+        with contextlib.suppress(Exception):  # 0.10 (MF-101): a pinned package the mirror lacks: ask the index again
+            from gate import pins
+            log = getattr(e, "log", None)
+            again = pins.after_build_failure(root, "%s\n%s" % (log[0], log[1])) if log else None
+            if again:
+                msg += " (%s)" % again
+        errs.append(msg)
     except Exception as e:  # unknown, never a pass
         unknown.append("%s: %s: %s" % (gate, type(e).__name__, e))
     return toolrun.report("check-exec-%s (phase %s, confined)" % (gate, label), notes, [], errs, unknown)

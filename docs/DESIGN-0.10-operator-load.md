@@ -304,6 +304,20 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - replay from the ledger and signed journals reproduces the same states;
 - `RESTORE` entries are countersigned by the next line.
 
+**Decisions made while building (step 7).**
+- **D5 is built:** a coded REOPEN is refused unless a preview of the same phase was shown in the last 30 minutes. The refusal spends the code (the burn rule). The test fixture sends the preview before every coded REOPEN, as the operator would.
+- **The preview is `REOPEN <ph>` with no code.** It is read-only, like STATUS: it records nothing and is not counted in the codes-per-phase metric. A phase "can be affected" when it is phase 7 or later (its checks run on the tree), or when its documents reach an ID the target defines.
+- **HELD keeps the closure in the phase record** (`held`: status, seq, commit, evidence, the target and the target's closure commit). REOPEN now voids only the target's carries. A RESET voids the reset phase's carries.
+- **The comparison runs between the target's closure commit before the reopen and its closure commit now.** Paths under `.sdlc/` and `.sdlc-proposals/` are ignored. A phase is affected for any of these reasons:
+  - a changed path outside `sdlc/*.md`, for phases 7 and later;
+  - a changed threat model or SEC-, TH- or TB- ID, for 8, 9 and 10a;
+  - a change to a document only it owns;
+  - a reference to a changed ID.
+- **Held phases are decided one at a time, as each becomes the current phase.** This keeps the order of closures. A SUSPECT phase waits for its fresh validator result: a pass gives RESTORE, a fail gives RESET.
+- **Holds are decided whether or not autonomy settings are adopted:** they restore what was already closed, and open nothing new. Auto-close never closes a HELD or SUSPECT phase.
+- **A mandatory gate is never RESTOREd by the gate.** Replay refuses such an entry. Potentially affected, it stays HELD until `APPROVE <ph> <code>`.
+- AUTO-REOPEN and a DECIDE's reopen go through the same REOPEN rule in replay, so they hold and restore too. A RECLASSIFY (XS to S) is the exception: it resets the later phases, because phases closed or collapsed under the broken XS claims must run again under S.
+
 ## 7. Waivers within their expiry do not block auto-close; warn 3 days before
 
 **Today.** Any active waiver recorded while the phase was current blocks auto-close, except a DECIDE waiver (`auto.py:366-375`). An expired waiver silently stops counting (`verify.active_waivers`, `verify.py:1792-1800`). No warning exists.
@@ -369,6 +383,23 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - with a cached index lacking r35 and the live double having it, the preflight re-fetches and passes, and its line names the fetch time;
 - a build failure double with `unable to select packages` triggers a re-fetch;
 - the build evidence holds the package list.
+
+**Decisions made while building (step 8).**
+- **D6 is built as recommended.** A plain package name (`busybox`, no version, no wildcard, no variable) is allowed in a stage whose FROM is pinned by digest, or built FROM an earlier stage that is.
+- **Still refused:**
+  - an upgrade, anywhere;
+  - in such a stage, `--repository`, `-X` or `--repositories-file` (apk), and `-t`, `--target-release` or `--default-release` (apt), on a command that installs an unversioned package;
+  - in such a stage, a RUN that edits `/etc/apk/repositories` or `sources.list`, or runs `add-apt-repository`, when the stage installs unversioned packages;
+  - all of the fallback rules (`||`, pipes, `;` without `set -e`, `if` tests, `--ignore-missing`), which still apply to every install.
+- **preflight-pins asks the registry for each FROM digest** (a manifest HEAD by digest, with the same token flow as the helper). An answer of "not found" is a problem; a registry that cannot be asked is a note. The fixture double is `$MOADIX_FIXTURE_REGISTRY/<digest hex>`.
+- **MF-101:**
+  - a pin the cached index lacks is looked up again in a fresh index, once per branch per run, before it is reported;
+  - the TTL is 1 hour;
+  - problem lines name `index fetched HH:MMZ`;
+  - a gate build that fails with a missing-pin line (`unable to select packages`, apt's "was not found") runs the preflight again with fresh indexes, and appends what it found to the failure.
+- **The package list** is read from the built image's package database without running it (`docker create`, then `docker cp` of `/lib/apk/db/installed` or `/var/lib/dpkg/status`). It goes into the check-exec evidence JSON as `image_packages`, keyed by service.
+- **The helper still proposes revisions for exact pins a product keeps.** A product that drops its versions gets no revision proposals, because there is nothing to pin.
+- rel083's unpinned-install lint cases now use a FROM without a digest. Its through-the-gate case now checks that a package source added under a digest-pinned image is refused.
 
 ## 9. Fix lane: the full unit suite at every lane commit (and MF-100)
 
@@ -492,6 +523,17 @@ There is no MUST, NEVER, ALWAYS, IMPORTANT or CRITICAL in any MOADIX prompt. The
 - it fails on a planted fixture line `**Small fixes (0.9.8).** (MF-72)`;
 - every generated brief, rendered for each phase in a fixture, passes it;
 - `coverage.md` regenerated from the YAML matches the committed file.
+
+**Decisions made while building (step 9).**
+- **The lint is narrower than the design's regexes where a word is a name, not history:**
+  - `ruling` is flagged only with an id (`ruling R6`, `ruling 1`), because the BRD field "Target Platform Ruling" and an operator's N/A ruling are names the checks read;
+  - `§` is flagged only as a parenthesised reference (`(§10.3)`), because the critic's brief locates a product document's section as `file §2.3`;
+  - release tags are flagged as three-part versions (`0.9.12`), a parenthesised two-part one (`(0.10)`) or `round 0.N`, so addresses (127.0.0.1, 0.0.0.0) and plain decimals (a 0.85 confidence) pass.
+- **Generated text is linted at its source.** prompt-lint reads the string literals, docstrings excluded, of the modules that write briefs, session text and refusals: verify, critic, session, pretool, policy, mainguard, bashcls, and contract (which writes coverage.md). Rendering every brief for every phase in a fixture would test the same strings at many times the cost. Code comments keep their history.
+- **coverage.md:** the release-tagged heads became subject heads. "Small fixes" became "Review requests, env files and phase 7's files" and "Test services, JUnit files and Lighthouse". Finding ids and history phrasing ("now also", "no longer") were removed.
+- **The batching rule is stated once, in request-review**, before the "stop and wait" line it qualifies. The coverage guide points to it.
+- The boosters search ("make sure", "you must", "crucial" and the like) found nothing. The only rule out of order was request-review's stop line, now fixed.
+- rel098's guide check now looks for the fix's text instead of its release-tagged heading.
 
 ## 13. The monthly pin proposal
 

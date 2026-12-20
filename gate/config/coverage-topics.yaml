@@ -369,7 +369,7 @@ phases:
           what: "abuse limits as numbers"
           keywords: ["rate limit", "lockout", "attempts per", "requests per"]
         - id: D4.4
-          what: "the SEC-n security requirements (SR- is shared resources, ruling 1 on increment 7)"
+          what: "the SEC-n security requirements (SR- is shared resources)"
           keywords: ["sec-"]
         - id: D4.B
           what: "the phase's BLOCKER rules: an unmitigated high-impact authz or tenant threat"
@@ -794,7 +794,7 @@ phases:
       - id: SV17
         title: "MASVS or N/A"
       - id: SV18
-        title: "deep security audit (security-audit skill: hunter, coverage critic, verifier; 0.9.14)"
+        title: "deep security audit (security-audit skill: hunter, coverage critic, verifier)"
   "10a":
     name: "Live Verification"
     role: "QA lead / exploratory tester"
@@ -1074,7 +1074,7 @@ phases:
       - id: BL15
         title: "frozen baseline tag. Also: the gate runs the product's existing test suite in the declared non-production environment"
       - id: BL16
-        title: "deep security audit of the existing code (SV18's three roles in phase B; 0.9.14)"
+        title: "deep security audit of the existing code (SV18's three roles in phase B)"
 carry:
   # 0.7.0 (docs/critic-convergence-design.md): the hard rules every CARRY finding is held to. A gap that
   # matches no `defers` rule of its phase is judged at the current phase exactly as before 0.7.0

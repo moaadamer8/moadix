@@ -43,7 +43,8 @@ if os.path.dirname(GATE) not in sys.path:
 from gate import confined, state  # noqa: E402
 
 PROPOSAL = "pins.yaml"  # under .sdlc-proposals/: read by the gate, never adopted (gate/adopt.py pending)
-INDEX_TTL_S = 6 * 3600
+INDEX_TTL_S = 3600  # 0.10 (item 8, MF-101): an hour, and a pin the cached index lacks is checked against a fresh one
+FETCHED_AT: dict = {}  # url: when the index in use was fetched
 MAX_INDEX_BYTES = 96 * 1024 * 1024
 OS_DIRECTIVE = re.compile(r"(?im)^\s*#\s*moadix-os:\s*(alpine|debian)\s+(\S+)\s*$")
 DEBIAN = ("buster", "bullseye", "bookworm", "trixie", "forky")
@@ -304,20 +305,35 @@ def _cache_dir():
     return toolrun.cache_dir("os-index")
 
 
-def index(dist, branch):
+def cache_file(url):
+    return os.path.join(_cache_dir(), hashlib.sha256(url.encode()).hexdigest()[:24] + ".json")
+
+
+def _use_cache():
+    return not _fixture() or bool(os.environ.get("MOADIX_FIXTURE_INDEX_CACHE"))
+
+
+def fetched_text(entries):
+    """`index fetched 16:20Z`: the oldest fetch time of the index entries in use."""
+    ts = [FETCHED_AT[u] for u, _i in entries or [] if u in FETCHED_AT]
+    return "index fetched %s" % time.strftime("%H:%MZ", time.gmtime(min(ts))) if ts else "index fetch time unknown"
+
+
+def index(dist, branch, fresh=False):
     """[(url, {name: [versions]})] for the branch, newest source first (security, updates, main for Debian).
-    Raises Unavailable when no source could be read."""
+    Raises Unavailable when no source could be read. `fresh` skips the cache (0.10, MF-101)."""
     urls = index_urls(dist, branch)
     if dist == "debian":
         urls = list(reversed(urls))
     out, errs = [], []
     for url in urls:
-        cf = os.path.join(_cache_dir(), hashlib.sha256(url.encode()).hexdigest()[:24] + ".json")
+        cf = cache_file(url)
         try:
             with open(cf) as f:
                 c = json.load(f)
-            if time.time() - c["at"] < INDEX_TTL_S and not _fixture():
+            if not fresh and time.time() - c["at"] < INDEX_TTL_S and _use_cache():
                 out.append((url, c["index"]))
+                FETCHED_AT[url] = c["at"]
                 continue
         except (OSError, ValueError, KeyError):
             pass
@@ -330,9 +346,11 @@ def index(dist, branch):
         except (tarfile.TarError, lzma.LZMAError, OSError, EOFError) as e:
             errs.append("%s could not be read: %s" % (url, e))
             continue
+        now = time.time()
         with open(cf + ".tmp", "w") as f:
-            json.dump({"at": time.time(), "url": url, "index": idx}, f)
+            json.dump({"at": now, "url": url, "index": idx}, f)
         os.replace(cf + ".tmp", cf)
+        FETCHED_AT[url] = now
         out.append((url, idx))
     if not out:
         raise Unavailable("; ".join(errs) or "no index")
@@ -340,10 +358,13 @@ def index(dist, branch):
 
 
 # ---------------------------------------------------------------- the preflight
-def preflight(root):
+def preflight(root, fresh=False):
     """(problems, notes). A problem is a pin the index does not have, or a pin the helper's proposal names at a
-    version that is neither its current nor its proposed one."""
-    problems, notes, cache = [], [], {}
+    version that is neither its current nor its proposed one, or (0.10, item 8) a FROM digest the registry no
+    longer has. A pin the cached index lacks is looked up again in a freshly fetched index before it is reported
+    (MF-101); each line names the index's fetch time."""
+    problems, notes, cache, refetched = [], [], {}, set()
+    problems += digest_problems(root, notes)
     for p in os_pins(root):
         where = "%s:%d %s %s=%s" % (p["file"], p["line"], "apk add" if p["family"] == "apk" else "apt-get install",
                                     p["name"], p["version"])
@@ -359,7 +380,9 @@ def preflight(root):
         key = tuple(p["os"])
         if key not in cache:
             try:
-                cache[key] = index(*key)
+                cache[key] = index(*key, fresh=fresh)
+                if fresh:
+                    refetched.add(key)
             except Unavailable as e:
                 cache[key] = None
                 notes.append("the %s %s index could not be read, so its pins are not checked before the run: %s" % (
@@ -367,12 +390,122 @@ def preflight(root):
         if cache[key] is None:
             continue
         have = sorted({v for _u, idx in cache[key] for v in idx.get(p["name"], [])})
+        if p["version"] not in have and key not in refetched:
+            refetched.add(key)
+            try:  # MF-101: the cached index may predate the revision; ask again before reporting
+                cache[key] = index(*key, fresh=True)
+                notes.append("the %s %s index was fetched again (%s) to look for %s=%s" % (
+                    key[0], key[1], fetched_text(cache[key]), p["name"], p["version"]))
+            except Unavailable as e:
+                notes.append("the %s %s index could not be fetched again: %s" % (key[0], key[1], str(e)[:200]))
+            have = sorted({v for _u, idx in cache[key] for v in idx.get(p["name"], [])})
         if p["version"] not in have:
-            problems.append("%s: %s %s's index no longer has %s=%s (it has %s); update the pin, then build with "
-                            "--no-cache" % (where, key[0], key[1], p["name"], p["version"],
-                                            ", ".join(have) if have else "no such package"))
+            problems.append("%s: %s %s's index no longer has %s=%s (it has %s; %s); update the pin, then build "
+                            "with --no-cache" % (where, key[0], key[1], p["name"], p["version"],
+                                                 ", ".join(have) if have else "no such package",
+                                                 fetched_text(cache[key])))
     problems += proposal_problems(root)
     return problems, notes
+
+
+def digest_problems(root, notes):
+    """0.10 (item 8): every FROM pinned by digest must still resolve in its registry (a manifest request). A
+    registry that cannot be asked is a note; the build is the final check."""
+    out = []
+    for f in dockerfiles(root):
+        text = _git(root, "show", "HEAD:%s" % f)
+        for ln, kw, rest in confined.dockerfile_instructions(text):
+            if kw != "FROM":
+                continue
+            m = re.match(r"(?i)(?:--platform=\S+\s+)?(\S+)", rest.strip())
+            ref = m.group(1) if m else ""
+            dm = re.search(r"@sha256:([0-9a-f]{64})$", ref)
+            if not dm:
+                continue
+            try:
+                ok = manifest_exists(ref)
+            except Unavailable as e:
+                notes.append("%s:%d FROM %s: the registry could not be asked whether it still has the digest: %s" % (
+                    f, ln, ref.split("@", 1)[0], str(e)[:200]))
+                continue
+            if not ok:
+                out.append("%s:%d FROM %s: the registry no longer has digest sha256:%s; pin a digest it has (pins.py "
+                           "propose . names the tag's current one)" % (f, ln, ref.split("@", 1)[0], dm.group(1)[:16]))
+    return out
+
+
+def after_build_failure(root, log):
+    """0.10 (MF-101): when a gate build fails because a pinned package is not on the package server, fetch the
+    index again and run the preflight in the same run; the text for the failure, or None for another failure."""
+    if not confined.missing_pins(log):
+        return None
+    try:
+        probs, notes = preflight(root, fresh=True)
+    except Exception as e:  # noqa: BLE001 (the build failure stands; this only explains it)
+        return "the package index could not be fetched again: %s" % e
+    fetched = ", ".join(n for n in notes if "index" in n)[:300]
+    if probs:
+        return "the package index was fetched again: %s" % " | ".join(probs)
+    return ("the package index was fetched again and every pin resolves in it now (%s); the build failed on a "
+            "version the mirror had not published yet: end the turn to run it again" % (fetched or "fresh index"))
+
+
+def parse_installed(text, kind):
+    """0.10 (item 8): ["name version"] from an image's package database: apk's /lib/apk/db/installed or dpkg's
+    /var/lib/dpkg/status (installed packages only)."""
+    out, name, ver, ok = [], None, None, True
+    for ln in (text or "").splitlines() + [""]:
+        if not ln.strip():
+            if name and ver and ok:
+                out.append("%s %s" % (name, ver))
+            name, ver, ok = None, None, True
+        elif kind == "apk" and ln.startswith("P:"):
+            name = ln[2:].strip()
+        elif kind == "apk" and ln.startswith("V:"):
+            ver = ln[2:].strip()
+        elif kind == "dpkg" and ln.startswith("Package:"):
+            name = ln.split(":", 1)[1].strip()
+        elif kind == "dpkg" and ln.startswith("Version:"):
+            ver = ln.split(":", 1)[1].strip()
+        elif kind == "dpkg" and ln.startswith("Status:"):
+            ok = ln.split(":", 1)[1].strip().endswith(" installed")
+    return sorted(out)
+
+
+def image_packages(d, ref):
+    """0.10 (item 8): the built image's package list, read without running it (docker create, docker cp of its
+    package database, docker rm); [] when it has none the gate can read. A fixture reads
+    $MOADIX_FIXTURE_PACKAGES/<ref with every other character made _>."""
+    if _fixture():
+        dd = os.environ.get("MOADIX_FIXTURE_PACKAGES")
+        fp = os.path.join(dd, re.sub(r"[^A-Za-z0-9.-]", "_", ref)) if dd else None
+        if fp and os.path.exists(fp):
+            with open(fp) as f:
+                text = f.read()
+            return parse_installed(text, "apk") or parse_installed(text, "dpkg")
+        return []
+    if not d:
+        return []
+    try:
+        p = subprocess.run([d, "create", "--network", "none", "--label", "moadix.owner=gate", ref, "true"],
+                           capture_output=True, text=True, timeout=300)
+        cid = p.stdout.strip().splitlines()[-1] if p.returncode == 0 and p.stdout.strip() else None
+        if not cid:
+            return []
+        try:
+            for path, kind in (("/lib/apk/db/installed", "apk"), ("/var/lib/dpkg/status", "dpkg")):
+                c = subprocess.run([d, "cp", "-L", "%s:%s" % (cid, path), "-"], capture_output=True, timeout=60)
+                if c.returncode != 0:
+                    continue
+                with tarfile.open(fileobj=io.BytesIO(c.stdout)) as tf:
+                    mem = next((x for x in tf.getmembers() if x.isfile()), None)
+                    text = tf.extractfile(mem).read(32 << 20).decode("utf-8", "replace") if mem else ""
+                return parse_installed(text, kind)
+        finally:
+            subprocess.run([d, "rm", "-f", cid], capture_output=True, timeout=60)
+    except (OSError, subprocess.SubprocessError, tarfile.TarError):
+        return []
+    return []
 
 
 def proposal_problems(root):
@@ -448,8 +581,32 @@ def npm_latest(name, cutoff):
 IMAGE_HOSTS = ("registry-1.docker.io", "auth.docker.io", "mcr.microsoft.com", "ghcr.io", "quay.io")
 
 
+def manifest_exists(ref):
+    """0.10 (item 8): True when the registry still has `ref`'s digest, False when it answers that it does not;
+    raises Unavailable when it cannot be asked. A fixture reads $MOADIX_FIXTURE_REGISTRY/<digest hex>."""
+    dg = ref.rsplit("@", 1)[-1]
+    if _fixture():
+        d = os.environ.get("MOADIX_FIXTURE_REGISTRY")
+        if not d:
+            raise Unavailable("fixture: no registry double")
+        return os.path.exists(os.path.join(d, dg.split(":", 1)[-1]))
+    try:
+        return bool(_manifest_head(ref, dg))
+    except Unavailable as e:
+        if " 404" in str(e) or "Not Found" in str(e):
+            return False
+        raise
+
+
 def image_digest(ref):
     """The digest the tag of `ref` points to now (the registry's Docker-Content-Digest)."""
+    if _fixture():
+        raise Unavailable("fixture: the helper asks no registry")
+    return _manifest_head(ref, None)
+
+
+def _manifest_head(ref, reference):
+    """The registry's Docker-Content-Digest for `ref`'s tag, or for `reference` (a digest) when given."""
     name = ref.split("@", 1)[0]
     host, _, path = name.partition("/") if "." in name.split("/", 1)[0] else ("docker.io", "", name)
     if host == "docker.io":
@@ -457,7 +614,7 @@ def image_digest(ref):
         if "/" not in path:
             path = "library/" + path
     repo, _, tag = path.rpartition(":") if ":" in path.rsplit("/", 1)[-1] else (path, "", "latest")
-    url = "https://%s/v2/%s/manifests/%s" % (host, repo, tag)
+    url = "https://%s/v2/%s/manifests/%s" % (host, repo, reference or tag)
     if urllib.parse.urlparse(url).hostname not in IMAGE_HOSTS or _fixture():
         raise Unavailable("%s is not a registry the helper asks" % host)
     hdr = dict(UA, Accept="application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest."

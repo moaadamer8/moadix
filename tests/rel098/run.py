@@ -302,8 +302,9 @@ def test_docs():
     v = json.load(open(os.path.join(REPO, ".claude-plugin", "plugin.json")))["version"]
     record(G, "the plugin's version is 0.9.8 or later", tuple(int(x) for x in v.split(".")) >= (0, 9, 8), v)
     cov = open(os.path.join(REPO, "commands", "coverage.md")).read()
-    record(G, "the guide has the small fixes and the os-release rule", "Small fixes (0.9.8)" in cov and
-           "own os-release" in cov)
+    # 0.10 (item 12): the guide's paragraphs carry no release tags; the fixes are checked by their text
+    record(G, "the guide has the small fixes and the os-release rule",
+           "takes the gate's current phase as its only argument" in cov and "own os-release" in cov)
     record(G, "run-all.sh lists the suite", "rel098|fixture|tests/rel098/run.py" in
            open(os.path.join(REPO, "tests", "run-all.sh")).read())
 
