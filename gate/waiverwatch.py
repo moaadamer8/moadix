@@ -11,7 +11,7 @@ Each item is filed once (a tag in its evidence). Renewals go through the checks 
 """
 import datetime
 
-from . import state
+from . import clock, state
 
 WARN_DAYS = 3
 RELEASE = "0.10"
@@ -50,8 +50,8 @@ def run(root, today=None):
     if problems:
         return []
     first, _made = route.first_run(root, st)
-    install = _date(first.get("day")) or datetime.date.today()
-    today = today or datetime.date.today()
+    install = _date(first.get("day")) or clock.today()
+    today = today or clock.today()
     tags = _tags(root)
     out = []
     ws = [w for w in st.get("waivers") or [] if _date(w.get("expiry"))]

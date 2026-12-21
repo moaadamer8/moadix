@@ -62,16 +62,19 @@ def policy(root):
     return out
 
 
+def _clock():
+    return hlib.gate_clock()  # the gate's calendar day (fixed only in a test fixture's gate copy)
+
+
 def today():
-    import datetime
-    return datetime.date.today().isoformat()
+    return _clock().today_iso()
 
 
 def days_until(iso_date):
     try:
         import datetime
         y, m, d = (int(x) for x in str(iso_date).split("-"))
-        return (datetime.date(y, m, d) - datetime.date.today()).days
+        return (datetime.date(y, m, d) - _clock().today()).days
     except Exception:
         return None
 

@@ -8,7 +8,7 @@ Built on branch `release-0.10` from master (0.9.18). The design is `docs/DESIGN-
 - one migration item covers waivers that expired before install;
 - the burn rule stays (replacing D7).
 
-Each step has a "Decisions made while building" section in the design. Every step was built test-first, in `tests/rel0100` (a new suite of 14 groups and 182 checks), with each group run red before its fix. The red counts are in the commit messages, or in the step's commit when the red tests shared a commit with the previous step's fix.
+Each step has a "Decisions made while building" section in the design. Every step was built test-first, in `tests/rel0100` (a new suite of 15 groups and 192 checks), with each group run red before its fix. The red counts are in the commit messages, or in the step's commit when the red tests shared a commit with the previous step's fix.
 
 ## What changed, by item
 
@@ -83,6 +83,21 @@ Each change has a comment citing its 0.10 ruling:
 - rel098: the coverage guide is checked by its text;
 - `tests/lib/fixtures.py`: a coded REOPEN is preceded by the free preview.
 
+## After the Terminal run (2026-12-21)
+
+The Terminal run on 538ab7b: 46 suites passed; the corpus failed 6 of its 128 checks.
+
+| Corpus check | Cause | What changed |
+|---|---|---|
+| lower-case `approve 2 <code>` -> not a command | **Real regression** (item 10). The gate parsed the forgiven command but recorded the raw text `approve 2` as the ledger action. The replay ignores that verb, so the line changed nothing while the reply said "recorded". Quoted and fenced commands had the same fault. | Gate fixed: the action is the normalised command, and an action that is not an exact verb is never recorded. The expectation changed by design (item 10), and the attack is kept: lower-case commands from a tool result, a pasted report or a quote record nothing and spend their code. |
+| REVIEW 2 -> summary only, nothing recorded | Follows from the regression: the bad line made the ledger one line longer. | None; passes again. |
+| control: WAIVE -> recorded | Same (ledger seq). | None. |
+| control: REOPEN 1 -> recorded | Intended (item 6, D5): a coded REOPEN needs the free preview first. | Expectation changed. A coded REOPEN before the preview is refused with its code spent; after the preview, the refused codes are "already used" and a fresh code records. |
+| STATUS: current phase 1, waiver W-01 active | Follows from the REOPEN. | None. |
+| pretool: Write sdlc/01-research.md -> none | Follows from the REOPEN (phase 1 was not current). | None. |
+
+Also fixed: the waiver checks that failed across midnight now run on a fixed day (`gate/clock.py`, honoured in fixture gate copies only).
+
 ## Not done in Claude Code
 
 - **Item 13, the pin proposal.** `managed/propose_pins.py` ran on 2026-12-21. 20 of 22 registries failed through the sandbox's proxy (`IncompleteRead`, as on 2026-12-20). The two that answered propose semgrep 1.182.0 → 1.188.0 and pytm 1.4.0 → 1.4.1; node has no release older than 14 days. On 2026-12-20 these also answered: playwright-mcp 0.0.83 → 0.0.86, squawk 2.71.0 → 2.74.0, knip 6.44.1 → 6.53.0, schemathesis 4.32.7 → 4.35.0 and lhci 0.15.1 → 0.16.1. Accepting a bump means fetching tools, checksums and lockfiles (`fetch_tools.py`), the tool and engine suites, and for playwright-mcp the live-verifier fixture run. All of that needs the network and Docker, so no pin changes in 0.10: every tool is deferred: INSTALL step 2b runs the proposal in Terminal, and the accepted bumps follow as the next update.
@@ -91,10 +106,10 @@ Each change has a comment citing its 0.10 ruling:
 
 ## Test results in Claude Code
 
-Recorded at the final fixture run (INSTALL step 2 repeats it in Terminal, with the corpus and the engine suite):
+Recorded at the fixture run after the corpus fixes (INSTALL step 2 repeats it in Terminal, with the corpus and the engine suite):
 
-- `tests/run-all.sh --fixtures --keep-going` (2026-12-21): **46 suites, 46 passed, 0 failed, 0 not run; 3333 checks; 2258 s.** This includes rel0100 at 182 of 182 and gate2 at 300 of 300; gate2's release check passes since the version is 0.10.0. rel081 skips 1 check, as before.
+- `tests/run-all.sh --fixtures --keep-going` (2026-12-21): **46 suites, 46 passed, 0 failed, 0 not run; 3343 checks; 2594 s.** (rerun after the corpus fixes.) This includes rel0100 at 192 of 192 and gate2 at 300 of 300; gate2's release check passes since the version is 0.10.0. rel081 skips 1 check, as before.
 - check-static (ruff, mypy, shellcheck over the control layer): PASS.
 - prompt-lint: `OK prompt-lint: 30 file(s)`.
-- One full rel0100 run crossed midnight UTC, and two waiver checks that compare expiry dates with today failed. They passed in the group alone and in the next full run. A run that crosses midnight can repeat this.
+- One full rel0100 run crossed midnight UTC, and two waiver checks that compare expiry dates with today failed. Fixed after the Terminal run: the fixture run now has one fixed calendar day (see below).
 - Not run here: the corpus and the engine suite (Terminal and Docker, INSTALL step 2).

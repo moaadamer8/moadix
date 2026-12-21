@@ -123,7 +123,7 @@ def days_until(iso_date):
     try:
         import datetime
         y, m, d = (int(x) for x in iso_date.split("-"))
-        return (datetime.date(y, m, d) - datetime.date.today()).days
+        return (datetime.date(y, m, d) - hlib.gate_clock().today()).days  # fixed only in a fixture's gate copy
     except Exception:
         return None
 

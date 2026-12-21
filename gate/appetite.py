@@ -20,7 +20,7 @@ touches it when the product holds it, unless every piece of evidence is a docume
 """
 import datetime
 
-from . import pathmap, state
+from . import clock, pathmap, state
 
 DAYS = 30
 NEVER = ("blocker", "high", "critical")
@@ -69,7 +69,7 @@ def judge(root, st, item):
         return False, "a %s residual that touches real users' data is never accepted" % cls
     if real and level == "low":
         return False, "under low, a residual that touches real users' data is not accepted"
-    expiry = (datetime.date.today() + datetime.timedelta(days=DAYS)).isoformat()
+    expiry = (clock.today() + datetime.timedelta(days=DAYS)).isoformat()
     w = {"id": item["finding"], "owner": "policy", "scope": "phase-%s" % item["phase"], "expiry": expiry,
          "reason": "risk appetite %s" % level}
     why = opcmd._waive_gate(root, dict(w), {})

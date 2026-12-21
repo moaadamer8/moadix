@@ -758,9 +758,19 @@ def waiver_expired(w, today=None):
     if not re.match(r"^\d{4}-\d{2}-\d{2}$", exp):
         return True
     if today is None:
-        import datetime
-        today = datetime.date.today().isoformat()
+        today = gate_clock().today_iso()
     return exp < today
+
+
+def gate_clock():
+    """gate/clock.py, loaded by path (this module is imported both as gate.v1.hlib and as a script's hlib): the
+    gate's calendar day, fixed only in a test fixture's gate copy."""
+    import importlib.util
+    spec = importlib.util.spec_from_file_location(
+        "moadix_clock", os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "clock.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def waiver_events(w):

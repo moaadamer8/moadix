@@ -1799,9 +1799,9 @@ def check_role(root, st, name, role, base, hd, required):
 
 def active_waivers(st):
     """Waiver ids in force today (expiry not passed)."""
-    import datetime
+    from . import clock
     out = set()
-    today = datetime.date.today().isoformat()
+    today = clock.today_iso()
     for w in (st or {}).get("waivers") or []:
         if str(w.get("expiry") or "9999-12-31") >= today:
             out.add(str(w.get("id")))

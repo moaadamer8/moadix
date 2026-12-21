@@ -19,7 +19,7 @@ import os
 import re
 import time
 
-from . import state
+from . import clock, state
 
 LOW = ("minor", "low", "info")
 ROUTED_KINDS = ("finding", "broken-check", "risk", "unknown", "carry")
@@ -127,7 +127,7 @@ def first_run(root, st):
                 "at": doc.get("at")}, False
     except (OSError, ValueError, KeyError, TypeError):
         pass
-    doc = {"after_seq": int(st.get("ledger_seq") or 0), "day": time.strftime("%Y-%m-%d"),
+    doc = {"after_seq": int(st.get("ledger_seq") or 0), "day": clock.today_iso(),
            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
     os.makedirs(os.path.dirname(p), exist_ok=True)
     with open(p + ".tmp", "w") as f:

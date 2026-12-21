@@ -21,6 +21,8 @@ Groups (one per design item; each is added red before its fix):
   waiver   item 7: an active waiver does not hold auto-close; an fyi item 3 days before expiry; an expired waiver of
            a closed phase files a gate item (strict or renew); waivers that expired before 0.10 first ran file one
            migration item, and nothing is reopened until it is answered
+  clock    the gate's calendar day is fixed by MOADIX_FIXTURE_TODAY in a fixture's gate copy only, so a run that
+           crosses midnight gives the same answers; an installable gate reads the system clock
   appetite item 4: risk appetite none, low or medium (INIT risk=..., ADOPT); residuals accepted as POLICY-ACCEPT plus
            an fyi item within the fixed limits; real users' data decided by the gate; revoke
   batch    item 5: the Stop hook blocks once per turn while work is left, allows the second stop (logged), and gives
@@ -52,6 +54,10 @@ E = fixtures.Env("r0100").build()
 sys.path.insert(0, os.path.join(E.home, "gate", "v1"))
 sys.path.insert(0, E.home)
 os.environ.update(MOADIX_GUARD_ROOT=E.base, MOADIX_GUARD_REPO=REPO, MOADIX_GUARD_SHIM=E.shim)
+# One calendar day for the whole run (gate/clock.py honours it in this fixture's gate copy only), so checks that
+# compare dates with today give the same answer when the run crosses midnight.
+import datetime  # noqa: E402
+os.environ["MOADIX_FIXTURE_TODAY"] = datetime.date.today().isoformat()
 import _testguard  # noqa: E402,F401
 import check_exec as X  # noqa: E402
 import contract_fixture  # noqa: E402
@@ -200,6 +206,20 @@ def test_format():
     ctx = E.prompt(p, "DECIDE %s\nD-2 wide" % c)
     record(G, "resending that code alone is refused: it was burnt", "NOT recorded" in ctx and len(E.ledger(p)) == n1,
            ctx[-300:])
+    # A forgiven command records the command it was parsed as, never the raw text: the replay only knows the exact
+    # verbs, so a line recorded as 'approve 0' or '"APPROVE 0' would say "recorded" and change no phase.
+    for label, form in (("0", "approve 0 %s"), ("1", '"APPROVE 1 %s"'), ("2", "```\nApprove 2 %s.\n```")):
+        f = E.repo("fa" + label, docs=("00-brd.md", "01-research.md", "02-prd.md"))
+        E.init(f, "fa%sfx" % label)
+        if label != "0":
+            approve_until(f, "fa%sfx" % label, label)
+        E.review_until_fresh(f, label)
+        ctx = E.prompt(f, form % E.fresh())
+        body = json.loads(E.ledger(f)[-1]["body"])
+        record(G, "forgiven %r is recorded as the action 'APPROVE %s'" % (form % "<code>", label),
+               body["action"] == "APPROVE %s" % label, (ctx[-300:], body["action"]))
+        record(G, "... and phase %s is approved" % label, phase_status(f, label) in state.DONE and
+               cur(f)["current_phase"] != label, (phase_status(f, label), cur(f)["current_phase"]))
 
 
 # ------------------------------------------------------------------ metrics (codes per phase)
@@ -691,8 +711,9 @@ def test_route():
 
 
 def days(n):
-    import datetime
-    return (datetime.date.today() + datetime.timedelta(days=n)).isoformat()
+    """n days from the run's fixed day (MOADIX_FIXTURE_TODAY), the day the gate copy reads too."""
+    fixed = datetime.date(*(int(x) for x in os.environ["MOADIX_FIXTURE_TODAY"].split("-")))
+    return (fixed + datetime.timedelta(days=n)).isoformat()
 
 
 def waive_line(p, pid, ids, expiry):
@@ -718,6 +739,39 @@ def set_install_day(p, day):
 
 def test_waiver():
     G = "waiver"
+    # the group runs on a day that is not the system's, so a waiver path that still reads the system clock fails
+    run_day = os.environ["MOADIX_FIXTURE_TODAY"]
+    os.environ["MOADIX_FIXTURE_TODAY"] = (datetime.date.today() + datetime.timedelta(days=3)).isoformat()
+    try:
+        _test_waiver(G)
+    finally:
+        os.environ["MOADIX_FIXTURE_TODAY"] = run_day
+
+
+def test_clock():
+    G = "clock"
+    import importlib.util
+    os.environ["MOADIX_FIXTURE_TODAY"], run_day = "2031-02-03", os.environ["MOADIX_FIXTURE_TODAY"]
+    try:
+        from gate import clock
+        record(G, "a fixture's gate copy reads MOADIX_FIXTURE_TODAY", clock.today().isoformat() == "2031-02-03",
+               clock.today())
+        spec = importlib.util.spec_from_file_location("repo_clock", os.path.join(REPO, "gate", "clock.py"))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        record(G, "the repository's gate (installable, no _testguard.py) ignores it and reads the system clock",
+               mod.today() == datetime.date.today() and not mod.FIXTURE, (mod.today(), mod.FIXTURE))
+        import waivers as W
+        record(G, "the v1 waiver checks read the same day", W.today() == "2031-02-03" and
+               W.days_until("2031-02-13") == 10, (W.today(), W.days_until("2031-02-13")))
+        record(G, "... and the active-waiver check", verify.active_waivers({"waivers": [{"id": "a", "expiry": "2031-02-02"},
+                                                                              {"id": "b", "expiry": "2031-02-03"}]})
+               == {"b"}, "")
+    finally:
+        os.environ["MOADIX_FIXTURE_TODAY"] = run_day
+
+
+def _test_waiver(G):
     p, pid = product_at("wv", "1")
     auto.advance(p)
     waive_line(p, pid, ["gap-critic.GC-1-1"], days(20))
@@ -1233,7 +1287,7 @@ def test_prompts():
 
 GROUPS = (("format", test_format), ("metrics", test_metrics), ("weaken", test_weaken), ("lane", test_lane),
           ("redact", test_redact), ("caps", test_caps), ("converge", test_converge), ("route", test_route),
-          ("waiver", test_waiver), ("appetite", test_appetite), ("batch", test_batch),
+          ("waiver", test_waiver), ("clock", test_clock), ("appetite", test_appetite), ("batch", test_batch),
           ("reopen", test_reopen), ("pins", test_pins), ("prompts", test_prompts))
 
 

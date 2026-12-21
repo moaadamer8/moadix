@@ -470,6 +470,14 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - a well-formed command refused by a gate rule still burns its code;
 - the corpus still passes.
 
+**Found by the Terminal corpus run (2026-12-21), fixed.**
+- **A forgiven command was recorded as typed.** The gate parsed the normalised message but built the ledger action from the raw text. So `approve 2 <code>` was recorded as the action `approve 2`, and `"APPROVE 1 <code>"` as `"APPROVE 1`. The replay knows only the exact verbs, so the line changed no phase while the reply said "recorded". The action is now taken from the normalised message, and the gate refuses to record an action whose first word is not an exact verb (code spent). rel0100 (group format) checks that a lower-case, a quoted and a fenced APPROVE each record `APPROVE <ph>` and close the phase.
+- **The corpus.** Its lower-case and REOPEN expectations follow this item and item 6's D5, and each attack is kept:
+  - a lower-case command from a tool result, a pasted report or a quote records nothing, and its code is spent;
+  - the operator's own lower-case APPROVE goes through every gate rule;
+  - a coded REOPEN before its preview is refused with its code spent, and after the preview a fresh code is still needed.
+- **One calendar day for fixture runs.** `gate/clock.py` gives the waiver code its day: expiries, the 3-day warning, the migration's install day, the scorecard's active waivers and the v1 waiver checks. In a fixture's gate copy only (`_testguard.py`, which install.sh refuses), `MOADIX_FIXTURE_TODAY` fixes that day. rel0100 fixes it at the start of the run and runs its waiver group 3 days off the system date, so a waiver path still reading the system clock fails. An installed gate always reads the system clock (group clock checks this).
+
 ## 11. MF-96: files under evidence/ are not check settings
 
 **Design.**

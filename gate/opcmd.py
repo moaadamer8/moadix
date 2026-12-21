@@ -35,7 +35,7 @@ import shutil
 import subprocess
 import time
 
-from . import adopt, pathmap, state, validation
+from . import adopt, clock, pathmap, state, validation
 
 PH = r"(?P<phase>\d{1,2}[a-z]?|B|HF)"  # 0.9.11: HF, a hotfix's first phase (gate/pathmap.py HOTFIX)
 TEXT = r"[ !#-\[\]-~]{1,300}?"  # printable ASCII without " and \ (the checker's alphabet)
@@ -694,7 +694,7 @@ def _decide_gate(root, st, answers, payload, message):
         if eff in ("renew", "renew-all"):  # 0.10 (item 7): 30 more days, through the checks of WAIVE
             for wid in it.get("waivers") or []:
                 w = {"id": wid, "owner": WAIVE_DEFAULT_OWNER, "scope": "phase-%s" % it["phase"],
-                     "expiry": (datetime.date.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat(),
+                     "expiry": (clock.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat(),
                      "reason": "DECIDE %s %s" % (did, key)}
                 why = _renew_gate(root, st, dict(w), pol)
                 if why:
@@ -724,7 +724,7 @@ def _decide_gate(root, st, answers, payload, message):
             if sev == "major" and pol["fix_all"]:
                 return "%s would waive a MAJOR, and the fix-all policy is on: a MAJOR is fixed, never waived" % did
             w = {"id": it["finding"], "owner": WAIVE_DEFAULT_OWNER, "scope": "phase-%s" % it["phase"],
-                 "expiry": (datetime.date.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat(),
+                 "expiry": (clock.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat(),
                  "reason": "DECIDE %s %s" % (did, key)}
             why = _waive_gate(root, dict(w), {})
             if why:
@@ -1095,7 +1095,7 @@ def _waive_gate(root, g, extra=None):
         exp = datetime.date(*(int(x) for x in g["expiry"].split("-")))
     except ValueError:
         return "expiry %s is not a real date" % g["expiry"]
-    days = (exp - datetime.date.today()).days
+    days = (exp - clock.today()).days
     if days < 0:
         return "expiry %s is already in the past; that waiver would grant nothing" % g["expiry"]
     if days > pol["max_expiry_days"]:
@@ -1280,7 +1280,7 @@ def waiver_defaults(root, st, g):
     """Fill a WAIVE's omitted owner and expiry (0.7.3). The scope is per finding: {id: scope}."""
     g = dict(g)
     g["owner"] = g.get("owner") or WAIVE_DEFAULT_OWNER
-    g["expiry"] = g.get("expiry") or (datetime.date.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat()
+    g["expiry"] = g.get("expiry") or (clock.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat()
     scopes = {i: (g.get("scope") or finding_doc(root, st, i)) for i in waive_ids(g["id"])}
     g["scope"] = g.get("scope") or (list(scopes.values())[0] if len(set(scopes.values())) == 1 else "per-finding")
     return g, scopes
@@ -1337,7 +1337,7 @@ def proposed_waivers(root, st):
             probs.append("entry %d: id %r is not a finding id (%s)" % (n, wid, WAIVER_FIELDS["id"]))
             continue
         owner = str(r.get("owner") or WAIVE_DEFAULT_OWNER)
-        expiry = str(r.get("expiry") or (datetime.date.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat())
+        expiry = str(r.get("expiry") or (clock.today() + datetime.timedelta(days=WAIVE_DEFAULT_DAYS)).isoformat())
         scope = str(r.get("scope") or finding_doc(root, st, wid))
         # 0.9.5 (task-tracker MF-32, MF-33): each field is named with its rule, all of them at once
         bad = []
@@ -2112,7 +2112,16 @@ def _handle(hook_input):
             action = "DECIDE %d answers, %s=%s to %s=%s (each in the payload)" % (
                 len(g["answers"]), g["answers"][0][0], g["answers"][0][1], g["answers"][-1][0], g["answers"][-1][1])
     else:
-        action = message.strip()[: -len(code) - 1]  # the command without its code
+        # the command as parsed, without its code: a forgiven slip (case, quotes, a fence, a trailing dot) is recorded
+        # in the exact form the replay knows, never as the raw text
+        typed = _normalise(message.strip().replace("\r\n", "\n"))
+        action = typed[: -len(code) - 1] if typed.endswith(" " + code) else ""
+    if action.split(" ", 1)[0] not in VERBS or "\n" in action:
+        if countersigned:
+            auto.countersign_abort(root, st["ledger_seq"] + 1)
+        _burn_all(message)
+        return _ctx("%s NOT recorded: the gate could not form the exact command from the message. Send it on a line "
+                    "of its own, as typed in the command table. Nothing changed; the code is spent." % name)
     prod = state.load_product(root)
     rc, out = state.run_checker(["record", "--product", prod["product"], "--action", action, "--code", code,
                                  "--payload-b64", base64.b64encode(json.dumps(payload, sort_keys=True).encode()).decode()])
