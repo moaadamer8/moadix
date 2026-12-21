@@ -301,7 +301,7 @@ cd ~/moadix && /bin/bash tests/run-all.sh
 # last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
 
-`gate2` has 300 checks and `rel0100` has 192.
+`gate2` has 300 checks, `rel0100` has 193, the corpus 137 and the engine suite 80.
 
 **2b. The monthly pin proposal.** Claude Code's sandbox could not reach the registries (`IncompleteRead`), so 0.10 changes no tool pin. Run the proposal here and keep its output:
 

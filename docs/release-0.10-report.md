@@ -8,7 +8,7 @@ Built on branch `release-0.10` from master (0.9.18). The design is `docs/DESIGN-
 - one migration item covers waivers that expired before install;
 - the burn rule stays (replacing D7).
 
-Each step has a "Decisions made while building" section in the design. Every step was built test-first, in `tests/rel0100` (a new suite of 15 groups and 192 checks), with each group run red before its fix. The red counts are in the commit messages, or in the step's commit when the red tests shared a commit with the previous step's fix.
+Each step has a "Decisions made while building" section in the design. Every step was built test-first, in `tests/rel0100` (a new suite of 15 groups and 193 checks), with each group run red before its fix. The red counts are in the commit messages, or in the step's commit when the red tests shared a commit with the previous step's fix.
 
 ## What changed, by item
 
@@ -97,6 +97,11 @@ The Terminal run on 538ab7b: 46 suites passed; the corpus failed 6 of its 128 ch
 | pretool: Write sdlc/01-research.md -> none | Follows from the REOPEN (phase 1 was not current). | None. |
 
 Also fixed: the waiver checks that failed across midnight now run on a fixed day (`gate/clock.py`, honoured in fixture gate copies only).
+
+The second Terminal run (fc06a41, 2026-12-21): 51 suites, 50 passed; the corpus passed 137 of 137. The engine suite failed 2 of 79, both from one **real regression** (item 8):
+- **Cause.** To record each build's package list, `pins.image_packages` reads the image through a `docker create`. An image that declares a `VOLUME` gets an anonymous volume at create time, and the probe removed its container with `docker rm -f`, without `--volumes`. Each build left one unlabelled volume, so the run's cleanup could not see it. This is the fault 0.8.1 fixed for postgres. The OS-release probe in the same file, from before 0.10, had the same flaw.
+- **Failures.** rel081's Schemathesis check passed its scan but found a volume left. The cleanup check found 4 new volumes.
+- **Fix.** Both probes remove their container with `--volumes`. rel0100 (group pins) checks that every container removal in the gate passes `--volumes`; it ran red on both lines first. The engine suite runs the probe on the postgres image, which declares a VOLUME, and checks that no volume is left (80 checks now).
 
 ## Not done in Claude Code
 

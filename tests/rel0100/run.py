@@ -1161,8 +1161,27 @@ def test_reopen():
            (holds(m), statuses(m, ("5", "6", "6b"))))
 
 
+def container_removals_without_volumes():
+    """Every `<engine> rm` of a container in the repository's gate that does not pass --volumes: [file:line]. An image
+    that declares a VOLUME gets an anonymous volume at `create`; `rm -f` without --volumes leaves it behind (the
+    0.10 engine run found one per build from the package-list probe, the same fault 0.8.1 fixed for postgres)."""
+    import re as _re
+    out = []
+    for dirpath, _dirs, files in os.walk(os.path.join(REPO, "gate")):
+        for fn in files:
+            if not fn.endswith(".py"):
+                continue
+            path = os.path.join(dirpath, fn)
+            for i, ln in enumerate(open(path), 1):
+                if _re.search(r'\[\s*\w+\s*,\s*"rm"\s*,|\(\s*\[\s*"rm"\s*,', ln) and "--volumes" not in ln:
+                    out.append("%s:%d" % (os.path.relpath(path, REPO), i))
+    return out
+
+
 def test_pins():
     G = "pins"
+    bad = container_removals_without_volumes()
+    record(G, "every container the gate removes is removed with its anonymous volumes (rm -f --volumes)", not bad, bad)
     import hashlib
     import io
     import re as _re

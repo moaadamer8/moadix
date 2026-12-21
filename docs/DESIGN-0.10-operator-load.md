@@ -401,6 +401,8 @@ The new suite is `tests/rel0100/run.py`, with one group per item. It is written 
 - **The helper still proposes revisions for exact pins a product keeps.** A product that drops its versions gets no revision proposals, because there is nothing to pin.
 - rel083's unpinned-install lint cases now use a FROM without a digest. Its through-the-gate case now checks that a package source added under a digest-pinned image is refused.
 
+**Found by the Terminal engine run (2026-12-21), fixed.** The package-list probe (`pins.image_packages`) removed its `docker create` container without `--volumes`, so an image that declares a `VOLUME` left one anonymous, unlabelled volume per build. Both probes in `gate/pins.py` now remove the container with its volumes. rel0100 checks every container removal in the gate statically, and the engine suite checks the probe on postgres.
+
 ## 9. Fix lane: the full unit suite at every lane commit (and MF-100)
 
 **Today.** `lane.prove` runs the `tests` gate (`product-tools.yaml` `tests.command`) at the parent with the commit's test files, where it must fail, and at the commit, where it must pass (`lane.py:211-297`). The unit targets in `product-tests.yaml` (`dev-tests`, `check_exec.py:488-535`) are not run. So a lane commit can break unit tests that `tests.command` does not cover.

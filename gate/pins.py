@@ -169,7 +169,7 @@ def _read_os_release(ref):
                 if got:
                     return got
         finally:
-            subprocess.run([d, "rm", "-f", cid], capture_output=True, timeout=60)
+            subprocess.run([d, "rm", "-f", "--volumes", cid], capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError, tarfile.TarError):
         return None
     return None
@@ -502,7 +502,7 @@ def image_packages(d, ref):
                     text = tf.extractfile(mem).read(32 << 20).decode("utf-8", "replace") if mem else ""
                 return parse_installed(text, kind)
         finally:
-            subprocess.run([d, "rm", "-f", cid], capture_output=True, timeout=60)
+            subprocess.run([d, "rm", "-f", "--volumes", cid], capture_output=True, timeout=60)
     except (OSError, subprocess.SubprocessError, tarfile.TarError):
         return []
     return []

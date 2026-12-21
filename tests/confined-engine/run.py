@@ -864,6 +864,17 @@ def test_rel081(_node):
     record(G, "control: a container of the official postgres image removed without --volumes (0.8.0) leaves its "
               "anonymous volume; removed with it (0.8.1) it leaves none (one volume left of two containers)",
            len(made) == 1 and not after_fixed, (made, after_fixed))
+    # 0.10: the package list each build records (pins.image_packages) reads the image through `docker create`, which
+    # gives an image that declares a VOLUME an anonymous volume; the probe removes its container with it (the first
+    # 0.10 engine run left one volume per build). postgres declares one.
+    from gate import pins
+    vols = volume_names()
+    pkgs = pins.image_packages(confined.docker_path(), pg)
+    left = sorted(volume_names() - vols)
+    for v in left:  # unlabelled, made by this check: removed by its exact name
+        docker(["volume", "rm", v])
+    record(G, "the build's package-list probe reads an image that declares a VOLUME (postgres) and leaves no volume",
+           bool(pkgs) and not left, "%d packages | left %s" % (len(pkgs), left))
     base = tempfile.mkdtemp(prefix="moadix-smoke081-")
     vols = volume_names()
     root = smoke081_product(base, "schemathesis:\n  refusal-statuses: [413]\n")
