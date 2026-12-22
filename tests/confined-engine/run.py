@@ -1126,7 +1126,7 @@ PLAN = {"test_secrets": ("secrets", 5), "test_host": ("host paths", 6), "test_ne
         "test_limits": ("limits", 6), "test_output": ("forged output", 5), "test_user": ("user", 5),
         "test_smoke": ("smoke", 13), "test_rel076": ("rel076", 7), "test_rel077": ("rel077", 2),
         "test_rel078": ("rel078", 4), "test_rel079": ("rel079", 4), "test_rel080": ("rel080", 3),
-        "test_rel081": ("rel081", 3), "test_rel082": ("rel082", 4), "test_rel083": ("rel083", 2)}
+        "test_rel081": ("rel081", 4), "test_rel082": ("rel082", 4), "test_rel083": ("rel083", 2)}
 TOTAL = 1 + sum(n for _g, n in PLAN.values()) + 2  # the static check, the groups, the two cleanup checks
 
 

@@ -376,8 +376,8 @@ def test_engine():
     es = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(es)
     text = open(p).read()
-    record(G, "the engine suite has a rel083 group (2 checks), and its total is 79",
-           es.PLAN.get("test_rel083") == ("rel083", 2) and es.TOTAL == 79 and "test_rel083, (node,)" in text,
+    record(G, "the engine suite has a rel083 group (2 checks), and its total is 80 (0.10: rel081 4)",
+           es.PLAN.get("test_rel083") == ("rel083", 2) and es.TOTAL == 80 and "test_rel083, (node,)" in text,
            (es.PLAN.get("test_rel083"), es.TOTAL))
     body = text.split("def test_rel083", 1)[1].split("\n# ", 1)[0] if "def test_rel083" in text else ""
     record(G, "it builds a tiny Alpine image FROM a pinned digest with one package pinned to the server's current "

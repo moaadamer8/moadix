@@ -743,8 +743,8 @@ def test_engine():
     es = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(es)
     text = open(p).read()
-    record(G, "the engine suite has a rel082 group (4 checks), and its total is 79 (0.8.3: rel083 2)",
-           es.PLAN.get("test_rel082") == ("rel082", 4) and es.TOTAL == 79 and "test_rel082, (node,)" in text,
+    record(G, "the engine suite has a rel082 group (4 checks), and its total is 80 (0.8.3: rel083 2; 0.10: rel081 4)",
+           es.PLAN.get("test_rel082") == ("rel082", 4) and es.TOTAL == 80 and "test_rel082, (node,)" in text,
            (es.PLAN.get("test_rel082"), es.TOTAL))
     body = text.split("def test_rel082", 1)[1].split("\n# ", 1)[0] if "def test_rel082" in text else ""
     record(G, "it builds a tiny image FROM a pinned image with the gate's own code, scans it with the real pinned trivy "
