@@ -1581,7 +1581,8 @@ def _init(message, g, cwd):
     except (state.GateError, OSError) as e:
         _burn_all(message)
         return _ctx("INIT NOT recorded: %s. Nothing changed; the code is spent." % e)
-    payload = {"product": pid, "source_commit": _git_head(root), "risk": risk, "real_data": rd == "yes"}
+    payload = {"product": pid, "source_commit": _git_head(root), "risk": risk, "real_data": rd == "yes",
+               "rules": state.RULES}  # 0.10.1: the rules the product's lines replay under
     if mode == "onboarding":
         payload.update(mode="onboarding", code_files=code_files)
     rc, out = state.run_checker(["record", "--product", pid, "--action", "INIT %s" % pid, "--code", code,
@@ -2123,6 +2124,7 @@ def _handle(hook_input):
         return _ctx("%s NOT recorded: the gate could not form the exact command from the message. Send it on a line "
                     "of its own, as typed in the command table. Nothing changed; the code is spent." % name)
     prod = state.load_product(root)
+    payload["rules"] = state.RULES  # 0.10.1: the rules this line replays under, signed with it
     rc, out = state.run_checker(["record", "--product", prod["product"], "--action", action, "--code", code,
                                  "--payload-b64", base64.b64encode(json.dumps(payload, sort_keys=True).encode()).decode()])
     if rc != 0:

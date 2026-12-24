@@ -273,6 +273,66 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.10.0 to 0.10.1
+
+0.10.1 fixes 0.10.0's first STATUS on products with a 0.9.x ledger. On task-tracker it said `INTEGRITY FAILURE: ... (drift)` with phases 8 and 9 HELD. The cause was ledger seq 96, `REOPEN 6b`, recorded under 0.9 rules that reset the later phases. 0.10.0 replayed it under 0.10's hold rule. Now each ledger line replays under the rules in force when it was recorded:
+- new lines and journal entries carry their rules, signed with them;
+- older lines replay under the 0.9 rules until the first line that only a 0.10 gate writes.
+
+The same applies to carries, to waivers that held auto-close, and to critic runs taken before run caps existed. `managed/propose_pins.py` no longer proposes a lower version than the pin (k6 2.3.0 → 1.8.3). Report: `docs/release-0.10.1-report.md`.
+
+It adds `tests/upgrade` and `tests/rel0101`. No tool pin, policy, checker or Keychain item changes. The reinstall in step 4 copies the new gate.
+
+Run each command in **Terminal** unless the step says otherwise. Stop at the first one whose last line differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.10.1 && git log --oneline -3`. `cat .claude-plugin/plugin.json` shows `"version": "0.10.1"`.
+
+**2. Run every suite.** Start Docker Desktop and stop any other container first.
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
+```
+
+`upgrade` has 66 checks, `rel0101` 13, `gate2` 300, `rel0100` 193, the corpus 137 and the engine suite 80.
+
+**2b. The monthly pin proposal.** No pin changes in 0.10.1. Run the proposal here and keep its output:
+
+```
+cd ~/moadix && /usr/bin/python3 managed/propose_pins.py | tee ~/moadix-scratch/pin-proposal.md
+# no row says "could not ask the registry"; every "proposed" row's candidate is higher than its pin
+```
+
+k6 shows `current`, or a 2.x candidate, never 1.8.3. Paste the file into a Claude Code session in `~/moadix`. Accepted bumps are built as the next update, on their own branch.
+
+**3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.10.1
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**4. Reinstall.** Close every Claude Code session, start Docker Desktop, then run `cd ~/moadix && managed/install.sh`. The last line is `MOADIX is updated.`
+
+**5. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.10.1**.
+
+**6. Check task-tracker.** In a session in `~/task-tracker`, send `STATUS`:
+- `INTEGRITY OK (ledger chain, signatures, Keychain anchor, phase.yaml)`, current phase 8, ledger seq 113;
+- phases 6b and 7 APPROVED, 8 and 9 draft;
+- `Codes per phase (...)`;
+- `Policies: fix-all on, no-skipping on, risk appetite: none (auto-accept none).` task-tracker has adopted policies, so the risk appetite is part of this line.
+
+At the end of the agent's next turn, the gate files **one** inbox item, waiver-migration. It lists the 14 waivers that had expired by the update, with options `renew-all` and `strict`. No phase is reopened until you answer it. Answer it with the other open items in one DECIDE.
+
+`git status` there still lists the 7 `.sdlc-proposals/` files as deleted, and `.sdlc/` as untracked. Neither is new:
+- the gate consumed the proposals on 2026-12-20 (ADOPT at seq 109, and the inbox);
+- `.sdlc/` has never been tracked.
+
+Committing the deletions is your choice.
+
+**7. Tag.** `cd ~/moadix && git tag -a v0.10.1 -m "MOADIX 0.10.1" && git push origin v0.10.1`. From then on, the upgrade suite checks every later release against v0.10.1.
+
 ## Updating from 0.9.18 to 0.10.0
 
 0.10 reduces operator load. The goal: outside the 7 mandatory gates, at most one code a day. STATUS and REVIEW now show codes per phase and non-gate codes per day, so this can be measured. Report: `docs/release-0.10-report.md`. Design: `docs/DESIGN-0.10-operator-load.md`.

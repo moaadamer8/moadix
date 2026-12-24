@@ -35,11 +35,24 @@ def _date(s):
     return datetime.date.fromisoformat(str(s)[:10])
 
 
+def _version(v):
+    """A release version as a tuple of numbers ("v2.3.0" -> (2, 3, 0)), or None for a pre-release or another form."""
+    m = re.match(r"^v?(\d+(?:\.\d+)*)$", str(v).strip())
+    return tuple(int(x) for x in m.group(1).split(".")) if m else None
+
+
+def _highest(found):
+    """The highest version among (version, date) pairs, never the most recent date: a project that ships patch
+    releases of an older major after a newer one (k6 1.8.3 after 2.3.0) still proposes the newer major."""
+    ok = [(v, d) for v, d in found if _version(v)]
+    return max(ok, key=lambda x: _version(x[0])) if ok else None
+
+
 def npm(pkg, cutoff):
     doc = get("https://registry.npmjs.org/%s" % pkg.replace("/", "%2F"))
     times = doc.get("time") or {}
     ok = [(v, _date(t)) for v, t in times.items() if re.match(r"^\d+\.\d+\.\d+$", v) and _date(t) <= cutoff]
-    return max(ok, key=lambda x: [int(p) for p in x[0].split(".")]) if ok else None
+    return _highest(ok)
 
 
 def pypi(pkg, cutoff):
@@ -50,14 +63,14 @@ def pypi(pkg, cutoff):
             d = min(_date(f["upload_time"]) for f in files)
             if d <= cutoff:
                 ok.append((v, d))
-    return max(ok, key=lambda x: [int(p) for p in x[0].split(".")]) if ok else None
+    return _highest(ok)
 
 
 def github(repo, cutoff):
     rel = get("https://api.github.com/repos/%s/releases?per_page=30" % repo)
     ok = [(r["tag_name"].lstrip("v"), _date(r["published_at"])) for r in rel
           if not r.get("prerelease") and not r.get("draft") and _date(r["published_at"]) <= cutoff]
-    return max(ok, key=lambda x: x[1]) if ok else None
+    return _highest(ok)
 
 
 def candidate(t, cutoff):
@@ -89,12 +102,18 @@ def main(argv):
         except Exception as e:  # report, never guess
             rows.append((t["name"], str(t["version"]), "?", "could not ask the registry: %s" % type(e).__name__))
             continue
+        pin = _version(t["version"])
         if not c:
             rows.append((t["name"], str(t["version"]), "-", "no release older than %d days found" % MIN_AGE_DAYS))
-        elif c[0] != str(t["version"]):
+        elif pin is None:
+            rows.append((t["name"], str(t["version"]), c[0], "the pin is not a release version; not compared"))
+        elif _version(c[0]) > pin:  # a candidate is a higher version than the pin, never a lower one
             rows.append((t["name"], str(t["version"]), c[0], "released %s: proposed" % c[1].isoformat()))
-        else:
+        elif _version(c[0]) == pin:
             rows.append((t["name"], str(t["version"]), c[0], "current"))
+        else:
+            rows.append((t["name"], str(t["version"]), "-", "current: the newest release at least %d days old (%s) "
+                         "is older than the pin" % (MIN_AGE_DAYS, c[0])))
     print("# Tool pin proposal, %s\n" % today.isoformat())
     print("Pins last reviewed: %s. Candidates are the newest releases on or before %s (at least %d days old). "
           "Nothing changes until the operator accepts; the checksums, lockfiles and licence check are redone "

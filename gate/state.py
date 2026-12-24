@@ -168,6 +168,30 @@ RECORD_VERBS = ("STACK", "CLEAN")  # 0.9.17: journal lines that only record what
 AUTO_MANDATORY = frozenset({"0", "2", "6", "11", "11b", "12", "B", "HF"})  # 0.9.11: HF, the hotfix's one approval
 PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "AUTO-COLLAPSE") + HOLD_VERBS
 
+# 0.10.1: a line replays under the rules in force when it was recorded. Every ledger line and journal entry the gate
+# writes carries its rules in the payload (`rules`), which the checker signs with the line (a journal entry is signed
+# by the operator line that countersigns it). A line without them was recorded before 0.10.1: it replays under the
+# 0.9 rules unless a line recorded under 0.10 comes before it, which only a 0.10 gate writes (RULES_010_VERBS, or a
+# payload key in RULES_010_KEYS). Bump RULES only when the replay gives a recorded line a new meaning, and keep the
+# old meaning for lines that carry the old value.
+RULES = "0.10"
+LEGACY_RULES = "0.9"
+KNOWN_RULES = (LEGACY_RULES, RULES)
+RULES_010_VERBS = ("AUTO-CARRY", "MIGRATE") + HOLD_VERBS
+RULES_010_KEYS = {"INIT": ("risk",), "DECIDE": ("reopen_needs_code", "revoked", "renew_refused"),
+                  "APPROVE": ("security_residuals",), "POLICY-ACCEPT": ("residual",)}
+
+
+def recorded_rules(verb, pl, after_010):
+    """The rules a line replays under: its own `rules`, else 0.10 when it or a line before it shows a 0.10 gate
+    (`after_010`), else the 0.9 rules."""
+    r = pl.get("rules")
+    if r in KNOWN_RULES:
+        return r
+    if after_010 or verb in RULES_010_VERBS or any(k in pl for k in RULES_010_KEYS.get(verb, ())):
+        return RULES
+    return LEGACY_RULES
+
 
 def _fresh_phases(table):
     return [{"id": pid, "label": label, "name": name, "status": "draft", "seq": None, "at": None, "note": None,
@@ -281,19 +305,23 @@ def replay(product_id, entries, pending=(), signed=None):
     # 0.7.0 (docs/critic-convergence-design.md): the carry register, UNCARRY rulings and the waivers'
     # fingerprints. Kept under underscore keys: never rendered, so phase.yaml does not change.
     carries, uncarried, wpay = {}, set(), {}
+    line = {"rules": LEGACY_RULES, "after_010": False}  # 0.10.1: the rules of the line being replayed
 
     def _carry_lines(scope_name, phases, verb, pl, e):
         ids = {p["label"]: p["id"] for p in phases}
         if verb in ("REOPEN", "RESET"):
             # 0.10 (item 6): a REOPEN voids only the target's carries (the held phases keep theirs until the gate
-            # restores or resets them); a RESET voids the reset phase's
+            # restores or resets them); a RESET voids the reset phase's. A REOPEN recorded under the 0.9 rules reset
+            # every later phase, so it voided the carries of each (0.10.1).
             at = ids.get(pl.get("phase"))
+            legacy = verb == "REOPEN" and line["rules"] == LEGACY_RULES
             for c in carries.values():
                 if c["scope"] != scope_name or at is None:
                     continue
-                if ids.get(c["from"], -1) == at and c["status"] != "voided":
+                frm, by = ids.get(c["from"], -1), ids.get(c.get("closed_by"), -1)
+                if (frm >= at if legacy else frm == at) and c["status"] != "voided":
                     c.update(status="voided", voided_seq=e["seq"])  # its phase will be approved again
-                elif c["status"] == "closed" and ids.get(c.get("closed_by"), -1) == at:
+                elif c["status"] == "closed" and (by >= at if legacy else by == at):
                     c.update(status="open", closed_seq=None, closed_by=None)
             return
         if verb not in ("APPROVE", "PROCEED-PAST", "AUTO-CLOSE"):
@@ -333,6 +361,8 @@ def replay(product_id, entries, pending=(), signed=None):
     last_release = None
 
     def _reopen(sc_name, sc, e, rpl):
+        if line["rules"] == LEGACY_RULES:
+            rpl = dict(rpl, reset=True)  # 0.10.1: recorded under the 0.9 rules, which reset every later phase
         at = next((p["id"] for p in sc if p["label"] == rpl.get("phase")), None)
         if at is not None:
             for p in sc:
@@ -346,6 +376,10 @@ def replay(product_id, entries, pending=(), signed=None):
     for e in _expand(entries, pending, signed):
         verb = e["action"].split(" ", 1)[0]
         pl = decode_payload(e)
+        line["rules"] = recorded_rules(verb, pl, line["after_010"])
+        line["after_010"] = line["after_010"] or line["rules"] != LEGACY_RULES
+        if verb == "REOPEN" and line["rules"] == LEGACY_RULES:
+            pl = dict(pl, reset=True)  # 0.10.1: the operator's REOPEN under the 0.9 rules reset every later phase
         if verb in RECORD_VERBS:  # 0.9.17: a record of what the gate ran or removed for the agent; no phase changes
             records.append({"seq": e["seq"], "auto": e.get("_auto"), "ts": e.get("ts"), "action": e["action"],
                             "payload": pl})
@@ -445,7 +479,7 @@ def replay(product_id, entries, pending=(), signed=None):
                     waivers[wid] = {"id": wid, "owner": w.get("owner"), "scope": w.get("scope"),
                                     "expiry": w.get("expiry"), "reason": w.get("reason"), "seq": e["seq"],
                                     "at": e["ts"], "feature": fid}
-                    wpay[wid] = {"seq": e["seq"], "source_commit": pl.get("source_commit"),
+                    wpay[wid] = {"seq": e["seq"], "rules": line["rules"], "source_commit": pl.get("source_commit"),
                                  "phase_at": pl.get("phase"), "feature": fid,
                                  "fingerprints": {k: v for k, v in (pl.get("fingerprints") or {}).items() if k == wid},
                                  "carry": (pl.get("carries_waived") or {}).get(wid)}
@@ -544,7 +578,7 @@ def replay(product_id, entries, pending=(), signed=None):
                                 "scope": (pl.get("scopes") or {}).get(wid) or pl.get("scope"),
                                 "expiry": pl.get("expiry"), "reason": pl.get("reason"), "seq": e["seq"],
                                 "at": e["ts"], "feature": fid}
-                wpay[wid] = {"seq": e["seq"], "source_commit": pl.get("source_commit"),
+                wpay[wid] = {"seq": e["seq"], "rules": line["rules"], "source_commit": pl.get("source_commit"),
                              "phase_at": cur["label"] if cur else None, "feature": fid,
                              "fingerprints": {k: v for k, v in (pl.get("fingerprints") or {}).items() if k == wid},
                              "carry": (pl.get("carries_waived") or {}).get(wid)}
@@ -567,8 +601,9 @@ def replay(product_id, entries, pending=(), signed=None):
                 waivers[wid] = {"id": wid, "owner": "policy", "scope": "phase-%s" % pl.get("phase"),
                                 "expiry": res.get("expiry"), "reason": "POLICY-ACCEPT under risk appetite %s" %
                                 res.get("level"), "seq": e["seq"], "at": e.get("ts"), "feature": fid}
-                wpay[wid] = {"seq": e["seq"], "source_commit": pl.get("source_commit"), "phase_at": pl.get("phase"),
-                             "feature": fid, "fingerprints": {}, "carry": None, "decided": "policy"}
+                wpay[wid] = {"seq": e["seq"], "rules": line["rules"], "source_commit": pl.get("source_commit"),
+                             "phase_at": pl.get("phase"), "feature": fid, "fingerprints": {}, "carry": None,
+                             "decided": "policy"}
             accepts.append(acc)
         elif verb == "DECIDE":
             # 0.9.1 (Amendment 5 12.4): the operator's answers to the decision inbox, under one code
@@ -586,7 +621,7 @@ def replay(product_id, entries, pending=(), signed=None):
                                     "expiry": w.get("expiry"), "reason": w.get("reason"), "seq": e["seq"],
                                     "at": e["ts"], "feature": fid}
                     old = wpay.get(wid) or {}
-                    wpay[wid] = {"seq": e["seq"], "source_commit": pl.get("source_commit"),
+                    wpay[wid] = {"seq": e["seq"], "rules": line["rules"], "source_commit": pl.get("source_commit"),
                                  "phase_at": w.get("phase"), "feature": fid,
                                  # 0.10 (item 7): a renewal keeps the fingerprint, so it still lapses on a change
                                  "fingerprints": old.get("fingerprints") or {} if w.get("renews") else {},

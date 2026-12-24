@@ -230,7 +230,8 @@ def _append(root, action, payload):
     if problems:
         raise state.GateError("auto journal: " + "; ".join(problems))
     j = {"n": len(pending) + 1, "after_seq": seq, "prev": pending[-1]["hash"] if pending else prev,
-         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "action": action, "payload": payload}
+         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "action": action,
+         "payload": dict(payload, rules=state.RULES)}  # 0.10.1: the rules it replays under
     j["hash"] = _hash(j)
     _rewrite(root, pending + [j])
     return j
@@ -330,10 +331,14 @@ def waiver_hold(st, label):
     aw = verify.active_waivers(st)
     wpay = st.get("_waiver_payload") or {}
     exp = {str(w.get("id")): w.get("expiry") for w in st.get("waivers") or []}
-    relied = [{"id": wid, "expiry": exp.get(wid)} for wid in sorted(aw)
-              if (wpay.get(wid) or {}).get("phase_at") == label and
-              (wpay.get(wid) or {}).get("feature") == st.get("feature")]
-    return [], relied
+    mine = [wid for wid in sorted(aw) if (wpay.get(wid) or {}).get("phase_at") == label and
+            (wpay.get(wid) or {}).get("feature") == st.get("feature")]
+    # 0.10.1: a waiver the operator recorded under the 0.9 rules still holds the phase, as it did when recorded (a
+    # DECIDE answer's waiver never did)
+    held = [wid for wid in mine if (wpay.get(wid) or {}).get("rules", state.LEGACY_RULES) == state.LEGACY_RULES and
+            not (wpay.get(wid) or {}).get("decided")]
+    relied = [{"id": wid, "expiry": exp.get(wid)} for wid in mine if wid not in held]
+    return (["waiver(s) recorded in this phase: %s" % ", ".join(held)] if held else []), relied
 
 
 def clean(root, st, label):

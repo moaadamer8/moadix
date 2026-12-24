@@ -47,8 +47,10 @@ class Env(object):
         self.preflight = False  # 0.9.5: the gate's preflight (gate/preflight.py) is off unless a suite turns it on
 
     # ------------------------------------------------------------ setup
-    def build(self):
-        shutil.copytree(os.path.join(REPO, "gate"), os.path.join(self.home, "gate"),
+    def build(self, src=None):
+        """src: another tree to take gate/ from (0.10.1: the upgrade suite builds a released gate from its tag, so
+        its ledgers can be replayed by this one); default this repository."""
+        shutil.copytree(os.path.join(src or REPO, "gate"), os.path.join(self.home, "gate"),
                         ignore=shutil.ignore_patterns("__pycache__"))
         shutil.copy(os.path.join(LIB, "_testguard.py"), os.path.join(self.home, "gate", "_testguard.py"))
         os.makedirs(os.path.join(self.home, "bin", "stub"))

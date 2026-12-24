@@ -138,6 +138,8 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 /usr/bin/python3 tests/rel0917/run.py      # 0.9.17: GF-10, operator-free stack control (/moadix:stack, the dotenvx key from the Keychain, the side doors closed) and CLEAN (/moadix:clean: the agent's own files removed and own uncommitted edits restored, from the gate's write log)
 /usr/bin/python3 tests/rel0918/run.py      # 0.9.18: GF-13, Claude Code's background update off in the managed policy; pin back to the newest verified version (managed/install.sh --pin-claude, managed/doctor.sh --pin); deliberate updates (managed/install.sh --update-claude runs the corpus on the new version)
 /usr/bin/python3 tests/rel0100/run.py      # 0.10: operator load: at most one code a day outside the mandatory gates (codes per phase in STATUS, severity routing and auto-carry, critic run caps and scoped runs, waivers, risk appetite, batching and the Stop hook, REOPEN hold and restore, pins by digest, prompt-lint)
+/usr/bin/python3 tests/rel0101/run.py      # 0.10.1: the pin proposal proposes only higher versions (no k6 downgrade); the rules a ledger line replays under
+/usr/bin/python3 tests/upgrade/run.py      # every release: ledgers written by v0.9.18 and by the previous release replay to the same state on this gate (REOPEN, carries, waivers, DECIDE, AUTO-REOPEN), and a real drift still fails
 /usr/bin/python3 tests/install/no_product_strings.py   # before a push: no overlay value or home path in new commits
 /usr/bin/python3 tests/install/render.py   # policy rendering: marketplace allowlist
 /usr/bin/python3 tests/install/dryrun.py   # install/uninstall dry run (Terminal; test keychain)

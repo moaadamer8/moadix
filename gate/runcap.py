@@ -6,7 +6,7 @@
   one run, scoped to the diff since the phase was last closed.
 - Each `extra-run` answer in a DECIDE adds one run to the epoch it was given in (`_extra_runs`).
 - Runs are counted from the critic registry, each run tagged with the epoch it was taken in. A run archived before
-  epochs existed belongs to the first epoch.
+  epochs existed counts toward no allowance: no cap was in force when it ran.
 
 The allowance comes from the ledger alone, so nothing the agent writes can raise it.
 """
@@ -88,8 +88,12 @@ def allowance(root, st, label):
 
 
 def run_epoch(run):
+    """The epoch a run was taken in, or None for a run taken before run caps existed (0.10.1: it counts toward no
+    epoch's allowance, since no cap was in force when it ran; the gate tags every run it ingests)."""
+    if "epoch" not in run:
+        return None
     try:
-        return int(run.get("epoch", 0))
+        return int(run["epoch"])
     except (TypeError, ValueError):
         return 0
 
@@ -145,7 +149,7 @@ def escalate(root):
     ev, run, _sch = verify.current_critic(root, st, label)
     if not run or not isinstance(ev, dict) or not at_cap(root, st, label, run):
         return None
-    tag = "critic-run:%s:%d:%d" % (label, run_epoch(run), int(run.get("n") or 0))
+    tag = "critic-run:%s:%d:%d" % (label, run_epoch(run) or 0, int(run.get("n") or 0))
     if any(tag in (it.get("evidence") or []) for it in inbox.read(root)):
         return None
     active = verify.active_waivers(st)
