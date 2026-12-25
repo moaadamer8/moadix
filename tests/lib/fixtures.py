@@ -57,6 +57,11 @@ class Env(object):
         chk = os.path.join(self.home, "bin", "moadix-checker")
         shutil.copy(os.path.join(LIB, "stub_checker.py"), chk)
         os.chmod(chk, 0o755)
+        # 0.11 (item 4): the signer's double, beside the checker's, with its key made now (as install.sh does)
+        sgn = os.path.join(self.home, "bin", "moadix-signer")
+        shutil.copy(os.path.join(LIB, "stub_signer.py"), sgn)
+        os.chmod(sgn, 0o755)
+        sh([sgn, "init"])
         self.secret = base64.b32encode(os.urandom(20)).decode().rstrip("=")
         with open(os.path.join(self.home, "bin", "stub", "secrets.json"), "w") as f:
             json.dump({"totp": self.secret, "key": os.urandom(32).hex()}, f)

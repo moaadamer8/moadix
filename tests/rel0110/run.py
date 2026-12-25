@@ -1124,9 +1124,203 @@ def test_backup():
 
 GROUPS_BACKUP = [test_backup]
 
+# ------------------------------------------------------------------ ledger (item 4)
+import tarfile  # noqa: E402
+
+RESTORE = os.path.join(REPO, "managed", "ledger_restore.py")
+
+
+def bdir():
+    return ops("ledger-backups")
+
+
+def gate_dir(p):
+    return os.path.join(p, SD)
+
+
+def bundles_of(pid):
+    """The product's bundles, oldest first, in the order the restore script compares them."""
+    from gate import ledgerbackup
+    return [b[3] for b in sorted(ledgerbackup.bundles(bdir(), pid), key=lambda b: (b[0], b[1], b[2]))]
+
+
+def waive(p, n):
+    return E.prompt(p, "WAIVE W-%d owner=moad scope=fixture expiry=%s reason=fixture %s" % (
+        n, (datetime.date.today() + datetime.timedelta(days=30)).isoformat(), E.fresh()))
+
+
+def bundle_bytes(name):
+    out = {}
+    with tarfile.open(os.path.join(bdir(), name), "r:gz") as t:
+        for m in t.getmembers():
+            out[m.name] = t.extractfile(m).read()
+    return out
+
+
+def restore(bundle, root, *extra):
+    r = subprocess.run(["/usr/bin/python3", RESTORE, os.path.join(bdir(), bundle), root, "--home", E.home] +
+                       list(extra), capture_output=True, text=True, env=E.env())
+    return r.returncode, r.stdout + r.stderr
+
+
+def mac_b():
+    """A new Mac: new checker secrets (a new HMAC key and TOTP), no anchors, no state; a new signer key."""
+    st = os.path.join(E.home, "bin", "stub")
+    E.secret = base64.b32encode(os.urandom(20)).decode().rstrip("=")
+    with open(os.path.join(st, "secrets.json"), "w") as f:
+        json.dump({"totp": E.secret, "key": os.urandom(32).hex()}, f)
+    for n in ("anchors.json", "state.json", "signer.pem"):
+        if os.path.exists(os.path.join(st, n)):
+            os.unlink(os.path.join(st, n))
+    subprocess.run([os.path.join(E.home, "bin", "moadix-signer"), "init"], capture_output=True)
+
+
+def statuses_of(text):
+    return [x.strip() for x in text.splitlines() if "status" in x]
+
+
+def test_ledger():
+    G = "ledger"
+    from gate import ledgerbackup, ledgersig
+    p = product("lg", "3")
+    pid = "lgfx"
+    record(G, "fixture: lines written without the gate's record step have no countersignature",
+           bool(ledgersig.missing(p)), ledgersig.missing(p))
+    auto.advance(p)
+    sigs = ledgersig.read_sigs(p)
+    record(G, "backfill: the next run countersigns every line, each verifying by public key",
+           not ledgersig.missing(p) and not ledgersig.verify_items(
+               [(i, ln["hash"], sigs.get(i)) for i, ln in enumerate(E.ledger(p), 1)], ledgersig.pems(p)),
+           (ledgersig.missing(p), len(sigs)))
+    out = waive(p, 1)
+    record(G, "a recorded line is countersigned at once", recorded(out) and not ledgersig.missing(p), short(out))
+    bs = bundles_of(pid)
+    record(G, "each recorded line writes a new bundle named <product>-seq<head>-<time>.tar.gz",
+           bool(bs) and bs[-1].startswith("%s-seq%d-" % (pid, len(E.ledger(p)))), bs)
+    bb = bundle_bytes(bs[-1]) if bs else {}
+    record(G, "the bundle holds the ledger, its countersignatures, keys and MANIFEST, and no cache/ or evidence/",
+           {"sdlc/ledger.jsonl", "sdlc/ledger.sig.jsonl", "MANIFEST.json", "sdlc/product.yaml"} <= set(bb) and
+           any(k.startswith("sdlc/keys/") for k in bb) and not any(k.startswith(("sdlc/cache/", "sdlc/evidence/"))
+                                                                    for k in bb), sorted(bb)[:20])
+    rc, txt = restore(bs[-1], p, "--check-only")
+    record(G, "the bundle's checksums, chain and countersignatures verify (check only)", rc == 0 and
+           "every line verifies" in txt, txt)
+    sec = json.load(open(os.path.join(E.home, "bin", "stub", "secrets.json")))
+    priv = open(os.path.join(E.home, "bin", "stub", "signer.pem")).read()
+    privbody = "".join(ln for ln in priv.splitlines() if not ln.startswith("-----"))
+    needles = [E.secret, sec["key"], privbody[:40], SECRET]
+    leaks = [(b, n[:8]) for b in bs for data in bundle_bytes(b).values() for n in needles if n.encode() in data]
+    record(G, "no bundle holds the TOTP secret, the HMAC key, the signer's private key or the stack secret",
+           not leaks, leaks)
+    n0 = len(bundles_of(pid))
+    a, _e = ledgerbackup.write(p)
+    b, _e = ledgerbackup.write(p)
+    record(G, "two bundles at the same head never overwrite each other", a and b and a != b and
+           len(bundles_of(pid)) == n0 + 2, (a, b))
+    old = bundles_of(pid)[0]
+    newest = bundles_of(pid)[-1]
+    shutil.move(gate_dir(p), os.path.join(E.base, "lg-state-A"))
+    rc, txt = restore(old, p)
+    record(G, "a stale bundle: restore prints its last seq, date and action and the lost-lines warning, and stops "
+              "while a newer one is in the folder", rc == 3 and "last line: seq" in txt and "would be lost" in txt and
+           newest in txt and not os.path.exists(os.path.join(gate_dir(p), "ledger.jsonl")), txt)
+    rc, txt = restore(old, p, "--older-ok")
+    record(G, "a bundle older than the Keychain anchor is refused, naming the missing lines", rc != 0 and
+           "lacks" in txt and not os.path.exists(os.path.join(gate_dir(p), "ledger.jsonl")), txt)
+    rc, txt = restore(newest, p)
+    st_txt = E.prompt(p, "STATUS")
+    record(G, "same-Mac restore after the gate state is deleted: INTEGRITY OK, no code", rc == 0 and
+           "INTEGRITY OK" in st_txt and "no code" in txt, (txt, short(st_txt, 400)))
+    for tool, ti in [("Write", {"file_path": os.path.join(bdir(), "x.tar.gz"), "content": "x"}),
+                     ("Bash", {"command": "echo x > %s/x.tar.gz" % bdir()}),
+                     ("Bash", {"command": "docker run --rm -v %s:/b alpine touch /b/x" % bdir()})]:
+        d, why = E.pretool(p, tool, ti)
+        record(G, "the hook refuses the agent's %s into the backup folder" % (
+            "docker bind mount" if "docker" in str(ti) else tool), d == "deny", why)
+    os.chmod(bdir(), 0o500)
+    try:
+        out = waive(p, 2)
+        st_txt = E.prompt(p, "STATUS")
+    finally:
+        os.chmod(bdir(), 0o700)
+    record(G, "a backup that fails (folder not writable) does not stop the line from being recorded", recorded(out),
+           short(out))
+    record(G, "... and STATUS shows the failure with the last good bundle's time", "FAILED since" in st_txt and
+           "last good" in st_txt, short(st_txt, 2000))
+    waive(p, 3)
+    newest = bundles_of(pid)[-1]
+    ln = E.ledger(p)[-1]
+    r = subprocess.run([os.path.join(E.home, "bin", "moadix-signer"), "countersign"],
+                       input="%s %s\n" % (ln["body"].encode().hex(), "0" * 64), capture_output=True, text=True,
+                       env=E.env())
+    record(G, "the signer refuses to countersign a line whose HMAC is wrong", r.stdout.strip() == "bad", r.stdout)
+    phase_a = open(os.path.join(gate_dir(p), "phase.yaml")).read()
+    kid_a = ledgersig.read_sigs(p)[len(E.ledger(p))]["kid"]
+    fp_a = ledgersig.fingerprint(ledgersig.pems(p)[kid_a])
+    shutil.move(gate_dir(p), os.path.join(E.base, "lg-state-A2"))
+    mac_b()
+    rc, txt = restore(newest, p)
+    record(G, "new Mac: the old lines verify by public key with Mac A's keys gone; the restore names the fingerprint",
+           rc == 0 and "segment 1" in txt and fp_a in txt and os.path.exists(os.path.join(gate_dir(p),
+                                                                                         "ledger-1.jsonl")), txt)
+    st_txt = E.prompt(p, "STATUS")
+    out = waive(p, 4)
+    record(G, "until RESTORE-LEDGER, STATUS says so and every state change is refused", "restored ledger:" in st_txt
+           and "RESTORE-LEDGER" in st_txt and not recorded(out), (short(st_txt, 600), short(out)))
+    out = E.prompt(p, "RESTORE-LEDGER 0000-1111-2222-3333-4444 %s" % E.fresh())
+    record(G, "RESTORE-LEDGER with a wrong fingerprint is refused", not recorded(out) and "not the restored" in out,
+           short(out))
+    out = E.prompt(p, "RESTORE-LEDGER %s %s" % (fp_a, E.fresh()))
+    st_txt = E.prompt(p, "STATUS")
+    phase_b = open(os.path.join(gate_dir(p), "phase.yaml")).read()
+    record(G, "with the right fingerprint: recorded, INTEGRITY OK", recorded(out) and "INTEGRITY OK" in st_txt,
+           (short(out), short(st_txt, 600)))
+    record(G, "... replay gives the same phase statuses as on Mac A", statuses_of(phase_a) == statuses_of(phase_b),
+           (statuses_of(phase_a), statuses_of(phase_b)))
+    out = waive(p, 5)
+    body = json.loads(E.ledger(p)[-1]["body"])
+    sg = ledgersig.read_sigs(p)
+    record(G, "new lines continue in segment 2 (ledger.jsonl from seq 1), countersigned with Mac B's key",
+           recorded(out) and body["seq"] == 2 and not ledgersig.missing(p) and sg.get(2, {}).get("kid") != kid_a,
+           (short(out), body.get("seq")))
+    seg = os.path.join(gate_dir(p), "ledger-1.jsonl")
+    orig = open(seg).read()
+    rows = orig.splitlines()
+    last = json.loads(rows[-1])
+    b = json.loads(last["body"])
+    b["action"] = b["action"] + "X"
+    last["body"] = json.dumps(b, separators=(",", ":"))
+    last["hash"] = hashlib.sha256(last["body"].encode()).hexdigest()
+    with open(seg, "w") as f:
+        f.write("\n".join(rows[:-1] + [json.dumps(last)]) + "\n")
+    st_txt = E.prompt(p, "STATUS")
+    record(G, "an edited line in the restored segment fails its countersignature", "INTEGRITY FAILURE" in st_txt and
+           "countersignature" in st_txt, short(st_txt, 600))
+    with open(seg, "w") as f:
+        f.write("\n".join(rows[:2] + rows[3:]) + "\n")
+    st_txt = E.prompt(p, "STATUS")
+    record(G, "a dropped line in the restored segment breaks the chain", "INTEGRITY FAILURE" in st_txt and
+           "chain" in st_txt, short(st_txt, 600))
+    with open(seg, "w") as f:
+        f.write(orig)
+    record(G, "the segment as it was: INTEGRITY OK again", "INTEGRITY OK" in E.prompt(p, "STATUS"), "")
+    off = os.path.join(E.home, "bin", "signer-off")
+    open(off, "w").close()
+    try:
+        out = waive(p, 6)
+        miss = ledgersig.missing(p)
+        st_txt = E.prompt(p, "STATUS")
+    finally:
+        os.unlink(off)
+    auto.advance(p)
+    record(G, "with the signer down a line is still recorded; STATUS counts it; the next run countersigns it",
+           recorded(out) and miss and "not yet countersigned" in st_txt and not ledgersig.missing(p),
+           (short(out), miss, short(st_txt, 300)))
+
 
 GROUPS = {"destroy": [test_destroy, test_registry_protected], "pin": [test_pin],
-          "decide": [test_decide, test_prices, test_renew_refused], "backup": [test_backup]}
+          "decide": [test_decide, test_prices, test_renew_refused], "backup": [test_backup],
+          "ledger": [test_ledger]}
 
 
 def main():
