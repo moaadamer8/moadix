@@ -226,8 +226,8 @@ def price(root, st, item, key, memo=None):
     eff = o.get("effect")
     phases = {p["label"]: p for p in st.get("phases") or []}
     ids = _ids(st)
-    p = {"reopen": [], "held": [], "mandatory": [], "maybe_mandatory": [], "codes": 0, "findings": [], "refused": [],
-         "note": ""}
+    p = {"reopen": [], "held": [], "mandatory": [], "maybe_mandatory": [], "codes": 0, "later_codes": 0,
+         "findings": [], "refused": [], "note": ""}
     gate_waiver = item.get("source") == "gate" and item.get("kind") in ("waiver-expired", "waiver-migration")
     reopen = []
     if eff == "strict" and gate_waiver:
@@ -238,7 +238,8 @@ def price(root, st, item, key, memo=None):
                 continue
             if lab in auto.MANDATORY:
                 p["mandatory"].append(lab)
-                p["codes"] += 2  # REOPEN <ph> (preview, then a code) and APPROVE <ph>
+                # not this answer's: REOPEN <ph> (preview, then a code) and APPROVE <ph>, if the operator chooses it
+                p["later_codes"] += 2
             else:
                 reopen.append(lab)
         if p["mandatory"]:
@@ -291,8 +292,14 @@ def price(root, st, item, key, memo=None):
     return p
 
 
-def price_key(p):
-    return (len(p["mandatory"]), p["codes"], len(p["reopen"]) + len(p["held"]))
+def price_key(p):  # the later codes weigh as before: the recommendation does not change with the wording
+    return (len(p["mandatory"]), p["codes"] + p.get("later_codes", 0), len(p["reopen"]) + len(p["held"]))
+
+
+def first_sentence(text):
+    """The text up to its first sentence end (". " or a final "."), never a dot inside an id like gap-critic.B11."""
+    m = re.search(r"\.(?:\s|$)", text)
+    return text[:m.start()] if m else text
 
 
 def price_text(p):
@@ -301,7 +308,11 @@ def price_text(p):
         bits.append("reopens phase %s" % ", ".join(p["reopen"]))
     if p["held"]:
         bits.append("holds %d closed phase(s) (%s)" % (len(p["held"]), ", ".join(p["held"])))
-    if p["mandatory"]:
+    if p["mandatory"] and p.get("later_codes"):
+        bits.append("mandatory gate(s) %s stay closed: %s would cost %d more code(s)" % (
+            ", ".join(p["mandatory"]), " and ".join("REOPEN %s and APPROVE %s" % (m, m) for m in p["mandatory"]),
+            p["later_codes"]))
+    elif p["mandatory"]:
         bits.append("mandatory gate(s) %s need a code again" % ", ".join(p["mandatory"]))
     if p["maybe_mandatory"]:
         bits.append("APPROVE %s <code> if the change reaches it" % " / ".join(p["maybe_mandatory"]))
@@ -358,9 +369,9 @@ def recommend(root, st, item, memo=None):
         return strict, "every other option would leave a protected finding", prices
     best = min(ok, key=lambda k: (price_key(prices[k]), k != strict))
     others = [k for k in usable if k != best]
-    why = "%s costs %s" % (best, price_text(prices[best]).split(".")[0])
+    why = "%s costs %s" % (best, first_sentence(price_text(prices[best])))
     for k in others[:2]:
-        why += "; %s costs %s%s" % (k, price_text(prices[k]).split(".")[0], (" and %s" % veto[k]) if veto.get(k)
+        why += "; %s costs %s%s" % (k, first_sentence(price_text(prices[k])), (" and %s" % veto[k]) if veto.get(k)
                                      else "")
     if best == strict and others and price_key(prices[best]) == min(price_key(prices[k]) for k in others):
         why += "; on a tie the strict option is recommended"
