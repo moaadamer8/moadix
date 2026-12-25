@@ -380,6 +380,9 @@ def _subshell_depth(seg):
     return lead, trail, s
 
 
+_ASSIGN_WORD = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*=")
+
+
 def _skip_wrappers(toks):
     i = 0
     while i < len(toks):
@@ -526,7 +529,8 @@ def analyse(cmd, cwd=None):
     cmd = strip_heredocs(cmd, live)
     env = leading_assignments(cmd)
     res = {"writes": [], "links": [], "git": [], "opaque": False, "opaque_why": "", "computed": False,
-           "computed_why": "", "words": [], "verbs": [], "commands": [], "exec_text": [], "stripped": cmd, "resolved": dict(env)}
+           "computed_why": "", "words": [], "verbs": [], "commands": [], "exec_text": [], "stripped": cmd, "resolved": dict(env),
+           "cmd_env": []}
 
     def opaque(why):
         if not res["opaque"]:
@@ -558,6 +562,7 @@ def analyse(cmd, cwd=None):
             opaque("command substitution")
     start = cwd
     cur, prev, stack = start, start, []
+    shell_env = {}  # 0.11 (item 1): names assigned by earlier commands of this line (`X=y;`, `export X=y`)
     for seg in split_segments(cmd):
         lead, trail, inner = _subshell_depth(seg)
         for _ in range(lead):
@@ -572,12 +577,21 @@ def analyse(cmd, cwd=None):
                     write(tgt, cur)
         toks = [t for k, t in enumerate(toks)
                 if not REDIRECT_ANY.match(t) and not (k > 0 and REDIRECT_ANY.match(toks[k - 1]))]
-        toks = _skip_wrappers(toks)
+        rest = _skip_wrappers(toks)
+        # 0.11 (item 1): the environment each command runs with, as far as the line shows it: assignments made by
+        # earlier commands (bare `X=y` or `export X=y`) and the command's own prefix (`X=y docker ...`)
+        inline = dict(t.split("=", 1) for t in toks[:len(toks) - len(rest)] if _ASSIGN_WORD.match(t))
+        if not rest:
+            shell_env.update(inline)
+        elif rest[0] in ("export", "declare", "typeset", "readonly", "local"):
+            shell_env.update(dict(t.split("=", 1) for t in rest[1:] if _ASSIGN_WORD.match(t)))
+        toks = rest
         if toks:
             verb = toks[0].rsplit("/", 1)[-1]
             res["verbs"].append(verb)
             args = toks[1:]
-            res["commands"].append((verb, list(args), cur))  # 0.9.17 (GF-10): each command, for the stack's side doors
+            res["commands"].append((verb, list(args), cur))
+            res["cmd_env"].append(dict(shell_env, **inline))  # 0.9.17 (GF-10): each command, for the stack's side doors
             ops = _operands(args)
             if COMPUTED.search(toks[0]):
                 opaque("the command name %r is only known at run time" % toks[0])  # 0.7.1: `X=rm; $X ...`

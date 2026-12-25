@@ -5,3 +5,9 @@ dirs:
   - /usr/local/bin
   - /opt/homebrew/bin
   - /Applications/Docker.app/Contents/Resources/bin
+# 0.11 (item 2, F1): where the gate's stack worker takes the Compose plugin from. The worker runs Docker with its own
+# DOCKER_CONFIG, never ~/.docker (a container with a bind mount could have replaced ~/.docker/cli-plugins).
+plugin_dirs:
+  - /Applications/Docker.app/Contents/Resources/cli-plugins
+  - /usr/local/lib/docker/cli-plugins
+  - /opt/homebrew/lib/docker/cli-plugins

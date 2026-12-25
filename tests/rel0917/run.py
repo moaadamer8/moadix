@@ -134,7 +134,8 @@ Only the operator runs these, from the repository root.
 - **Through a shell:** `sh -c "{dx} up -d"`
 - **By script:** `node scripts/start.js`
 """.format(dx=DX % PROJ, dxt=DX % (PROJ + "-test"))
-COMPOSE = "name: %s\nservices:\n  db:\n    image: postgres:18\n  app:\n    build: .\n" % PROJ
+# 0.11 (item 2, F2): ADOPT refuses an image by tag, so the fixture pins it by digest
+COMPOSE = "name: %s\nservices:\n  db:\n    image: postgres@sha256:abababababababababababababababababababababababababababababababab\n  app:\n    build: .\n" % PROJ
 
 
 def fl(cmd):

@@ -501,6 +501,8 @@ def start(cwd, args):
         _spec, why = load(root)
         if why:
             return "/moadix:stack: " + why
+        from . import livestacks  # 0.11 (item 1, D1): the hook protects every adopted stack on this Mac
+        livestacks.register(root, _spec["project"])
         os.makedirs(os.path.dirname(cache_path(root)), exist_ok=True)
         with open(cache_path(root, "stack.lock"), "a") as lk:
             try:
@@ -522,6 +524,10 @@ def start(cwd, args):
                 if dirty:
                     return ("/moadix:stack %s runs the committed tree with the live secrets, and the gate names that "
                             "commit: commit first (uncommitted: %s)" % (verb, ", ".join(sorted(dirty)[:5])))
+                from . import stackpin  # 0.11 (item 2): every file Compose reads, ignored ones included
+                why = stackpin.refusal(root, _spec)
+                if why:
+                    return "/moadix:stack %s: %s" % (verb, why)
                 now = time.time()
                 recent = _recent_starts(root, now)
                 if len(recent) >= MAX_STARTS:
@@ -545,6 +551,98 @@ def start(cwd, args):
 
 
 # ---------------------------------------------------------------- the worker
+DEFAULT_PLUGIN_DIRS = ("/Applications/Docker.app/Contents/Resources/cli-plugins", "/usr/local/lib/docker/cli-plugins",
+                       "/opt/homebrew/lib/docker/cli-plugins")
+
+
+def _plugin_dirs():
+    """The directories a trusted Compose plugin may live in (trusted-bin.yaml plugin_dirs). A fixture gate copy
+    without the key links no plugin."""
+    from .v1 import hlib
+    p = os.path.join(HERE, "config", "trusted-bin.yaml")
+    try:
+        doc = hlib.load_yaml(p) or {}
+    except Exception:  # noqa: BLE001
+        doc = {}
+    if "plugin_dirs" in doc:
+        return [str(d) for d in doc.get("plugin_dirs") or []]
+    return [] if FIXTURE else list(DEFAULT_PLUGIN_DIRS)
+
+
+def docker_config():
+    """(DOCKER_CONFIG directory, error). 0.11 (item 2, F1): the worker never reads the operator's ~/.docker, which a
+    container could have written; it runs Docker with a gate-owned config whose only plugin is a trusted Compose."""
+    from . import livestacks
+    d = os.path.join(livestacks.opstate_dir(), "docker")
+    plug = os.path.join(d, "cli-plugins")
+    try:
+        os.makedirs(plug, mode=0o700, exist_ok=True)
+        cfg = os.path.join(d, "config.json")
+        cur = None
+        if os.path.isfile(cfg):
+            with open(cfg) as f:
+                cur = f.read().strip()
+        if cur != "{}":
+            with open(cfg + ".tmp", "w") as f:
+                f.write("{}\n")
+            os.replace(cfg + ".tmp", cfg)
+    except OSError as e:
+        return None, "the gate could not prepare its Docker settings in %s (%s)" % (d, e)
+    dirs = [os.path.realpath(x) for x in _plugin_dirs()]
+    if not dirs and FIXTURE:
+        return d, None
+    link = os.path.join(plug, "docker-compose")
+    if os.path.lexists(link):
+        real = os.path.realpath(link)
+        if not any(real.startswith(x.rstrip("/") + "/") for x in dirs):
+            return None, ("the gate's Compose plugin link %s points to %s, outside the trusted plugin directories (%s): "
+                          "nothing ran. Something changed the gate's own settings; the operator checks it" % (
+                              link, real, ", ".join(dirs)))
+        return d, None
+    for x in dirs:
+        cand = os.path.join(x, "docker-compose")
+        if os.access(cand, os.X_OK):
+            os.symlink(os.path.realpath(cand), link)
+            return d, None
+    return None, "no Compose plugin in the trusted plugin directories (%s); nothing ran" % ", ".join(dirs)
+
+
+def _keys_on_disk(root):
+    out = []
+    for dp, dns, fns in os.walk(root):
+        dns[:] = [x for x in dns if x not in (".git", "node_modules", ".sdlc")]
+        for fn in fns:
+            if fn == ".env.keys" or fn.endswith(".env.keys"):
+                out.append(os.path.relpath(os.path.join(dp, fn), root))
+        if len(out) > 20:
+            break
+    return sorted(out)
+
+
+def _env_files(spec):
+    from . import stackpin
+    out = []
+    for r in ("start", "stop", "status"):
+        _f, envf, _s, _a = stackpin._compose_args(spec[r])
+        out += [x for x in envf if x not in out]
+    return out
+
+
+def _decrypts(root, spec, env, dirs):
+    """(ok, detail): the Keychain key decrypts every env file the stack reads. The values are discarded unread:
+    only the exit code and whether any value is still encrypted are looked at."""
+    exe = _resolve("dotenvx", dirs)
+    if not exe:
+        return False, "dotenvx is not in the trusted directories"
+    for f in _env_files(spec):
+        rc, out = _run([exe, "get", "-f", f], root, env, 30)
+        still = out.count("encrypted:")
+        del out
+        if rc != 0 or still:
+            return False, "%s (exit %s, %d value(s) still encrypted)" % (f, rc, still)
+    return True, ""
+
+
 def _forms(value):
     v = value.encode()
     b64 = base64.b64encode(v).decode()
@@ -626,7 +724,30 @@ def work(root, verb):
                                         "dotenvx key once in Terminal with `%s` (it prompts for the value)" % (
                                             s["keychain"], pid, setup_command(s["keychain"], pid)))
             payload["error"] = "keychain item missing"
+        dcfg, derr = docker_config() if not missing else (None, None)
+        keys = _keys_on_disk(root) if not missing and verb in ("start", "restart") else []
+        if not missing and derr:
+            doc.update(exit=None, error=derr)
+            payload["error"] = "docker settings"
+        elif keys:
+            ok, detail = _decrypts(root, spec, env, _trusted_dirs())
+            if ok:
+                doc.update(exit=None, error=(
+                    "%s is on the disk, so nothing ran: an image the agent builds could copy it. The Keychain copy "
+                    "of the key works (it decrypts %s). Save a second copy of %s in your password manager, then move "
+                    "it off the disk; start runs once no .env.keys is in the product" % (
+                        ", ".join(keys), ", ".join(_env_files(spec)), keys[0])))
+                payload["error"] = "env-keys on disk; keychain key decrypts"
+            else:
+                doc.update(exit=None, error=(
+                    "%s is on the disk, so nothing ran, and the Keychain item does NOT decrypt %s: do not move %s. "
+                    "Store the right key first in Terminal with `%s` (it prompts for the value)" % (
+                        ", ".join(keys), detail, keys[0], setup_command(spec["secrets"][0]["keychain"], pid))))
+                payload["error"] = "env-keys on disk; keychain key does not decrypt"
+        if missing or derr or keys:
+            pass
         else:
+            env["DOCKER_CONFIG"] = dcfg
             dirs = _trusted_dirs()
             steps, outs, rc = [], [], None
             for step in (("stop", "start") if verb == "restart" else (verb,)):
@@ -687,6 +808,11 @@ def status_text(root):
     kl = keychain_line(root)
     if kl:
         out += " %s." % kl[1]
+    from . import stackpin  # 0.11 (item 2): the pinned files and whether each still matches
+    try:
+        out += " " + " ".join(ln + "." for ln in stackpin.status_lines(root))
+    except Exception as e:  # noqa: BLE001
+        out += " stack pin: could not be read (%s)." % e
     return out
 
 

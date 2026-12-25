@@ -112,6 +112,10 @@ def adopt(p, text):
     return E.prompt(p, "ADOPT %s" % E.fresh())
 
 
+def recorded(out):
+    return "recorded" in out.lower() and "not recorded" not in out.lower()
+
+
 def bash(p, cmd):
     return E.pretool(p, "Bash", {"command": cmd})
 
@@ -182,9 +186,9 @@ def test_destroy():
     G = "destroy"
     keychain({"moadix-stack/shopfx": SECRET, "moadix-stack/booksfx": SECRET})
     p, P, out = stack_product("shop")
-    record(G, "fixture: stack: adopted for shop", "recorded" in out.lower() or "adopted" in out.lower(), out)
+    record(G, "fixture: stack: adopted for shop", recorded(out), out)
     q, Q, out2 = stack_product("books")
-    record(G, "fixture: stack: adopted for books", "recorded" in out2.lower() or "adopted" in out2.lower(), out2)
+    record(G, "fixture: stack: adopted for books", recorded(out2), out2)
     live_id = "3f2a9c" + "1" * 58
     labels([(live_id, P + "-db-1", P), ("aa11" + "2" * 60, P + "-test-db-1", P + "-test"),
             ("bb22" + "3" * 60, P + "-test-app-1", P), ("cc33" + "4" * 60, Q + "-db-1", Q)],
@@ -395,7 +399,7 @@ def test_pin():
     keychain({"moadix-stack/pinfx": SECRET, "moadix-stack/pin2fx": SECRET, "moadix-stack/pin3fx": SECRET})
     p, P = pin_product("pin")
     out = adopt(p, stack_yaml(P))
-    record(G, "fixture: stack: adopted", "recorded" in out.lower(), out)
+    record(G, "fixture: stack: adopted", recorded(out), out)
     pls = [pl for a, pl in ledger_payloads(p) if a.startswith("ADOPT")]
     pin = next((f.get("stack_pin") for f in (pls[-1].get("files") if pls else []) if f.get("stack_pin")), None)
     paths = {f["path"]: f for f in (pin or {}).get("files") or []}
@@ -448,7 +452,7 @@ def test_pin():
            "compose.override.yaml" in why and "new" in why, why or doc)
     out = adopt(p, stack_yaml(P))
     d, why, doc = run_stack(p, "start")
-    record(G, "a fresh ADOPT (unchanged stack: text) on the changed tree lets start run", "recorded" in out.lower()
+    record(G, "a fresh ADOPT (unchanged stack: text) on the changed tree lets start run", recorded(out)
            and d != "deny" and doc and doc.get("exit") == 0, (out, why, doc))
     calls = [json.loads(x) for x in open(os.path.join(E.shim, "dotenvx-calls.log")).read().splitlines() if x]
     last = [c for c in calls if "up" in c["argv"]][-1]
@@ -489,12 +493,12 @@ def test_pin():
             E.write(q, rel, text)
             E.commit(q, what)
         out = adopt(q, stack_yaml(Q, start=start))
-        record(G, "ADOPT refuses %s" % what, "recorded" not in out.lower() and word.lower() in out.lower(), out)
+        record(G, "ADOPT refuses %s" % what, "not recorded" in out.lower() and word.lower() in out.lower(), out)
         for r2, t2 in saved.items():
             E.write(q, r2, t2)
             E.commit(q, "restore")
     out = adopt(q, stack_yaml(Q))
-    record(G, "control: the same product's plain stack: is adopted", "recorded" in out.lower(), out)
+    record(G, "control: the same product's plain stack: is adopted", recorded(out), out)
     # .env.keys and the Keychain check (D3, operator addition 5)
     good = hashlib.sha256(SECRET.encode()).hexdigest()
     with open(os.path.join(E.shim, "dotenvx-valid-key"), "w") as f:
@@ -517,8 +521,8 @@ def test_pin():
             dns[:] = [x for x in dns if x != ".git"]
             for fn in fns:
                 fp = os.path.join(dp, fn)
-                if fn in ("dotenvx-calls.log",):
-                    continue
+                if fn in ("dotenvx-calls.log", "dotenvx", "docker", "podman", "security"):
+                    continue  # the doubles' own source and the double's call log (it logs a sha256, never values)
                 try:
                     if b"PLAIN-MARKER" in open(fp, "rb").read():
                         leaks.append(fp)

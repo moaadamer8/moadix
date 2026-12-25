@@ -2143,6 +2143,10 @@ def _handle(hook_input):
         auto.clear(root, auto_items)
     if adoption:
         adopt.apply(root, adoption)
+        from . import livestacks, stack as _stack  # 0.11 (item 1, D1): every adopted stack is protected
+        _raw = _stack.configured(root)
+        if _raw and _raw.get("project"):
+            livestacks.register(root, str(_raw["project"]))
     if stamped:
         from . import stamps
         stamps.done(root)

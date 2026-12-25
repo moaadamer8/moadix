@@ -248,9 +248,14 @@ def _plan_one(root, d, rel, hlib, lint=False):
         if "stack" in doc:  # 0.9.17 (GF-10): the 6b runbook's commands, checked against 6b's approved commit
             from . import stack
             try:
-                stack.validate(doc["stack"], root)
+                spec = stack.validate(doc["stack"], root)
             except stack.SpecError as e:
                 raise ProposalError("product.yaml: %s" % e) from None
+            from . import stackpin  # 0.11 (item 2): the digest of every file Compose reads, signed with the ADOPT
+            try:
+                stack_pin = stackpin.compute(root, spec)
+            except stackpin.PinError as e:
+                raise ProposalError("product.yaml: stack: %s" % e) from None
         target = state.paths(root)["product"]
         with open(target, encoding="utf-8") as f:
             current = f.read()
@@ -265,7 +270,10 @@ def _plan_one(root, d, rel, hlib, lint=False):
                 raise ProposalError("product.yaml: merging would change %s, which was not proposed" % k)
         if state.yamlite.parse_flat(merged).get("product") != state.yamlite.parse_flat(current).get("product"):
             raise ProposalError("product.yaml: the merge would change the product id")
-        return (rel, target, merged.encode("utf-8"), {"kind": "product", "keys": sorted(doc)})
+        info = {"kind": "product", "keys": sorted(doc)}
+        if "stack" in doc:
+            info["stack_pin"] = stack_pin
+        return (rel, target, merged.encode("utf-8"), info)
     raise ProposalError("%s/%s is not adoptable. Allowed: product.yaml (keys %s), %s and config/<name> for "
                         "%s" % (DIR, rel, ", ".join(PRODUCT_KEYS), STANDING, ", ".join(sorted(hlib.PRODUCT_CONFIG))))
 
@@ -479,6 +487,8 @@ def payload(root, items):
              "proposal_sha256": _sha(prop), "result_sha256": _sha(new), "bytes": len(prop)}
         if info.get("keys"):
             e["keys"] = info["keys"]
+        if info.get("stack_pin"):
+            e["stack_pin"] = info["stack_pin"]
         if inline <= INLINE_LIMIT:
             e["content_b64"] = base64.b64encode(prop).decode()
         files.append(e)

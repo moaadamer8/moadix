@@ -192,6 +192,10 @@ def check_bash(cmd, cwd, cache):
     why = stack.side_door(a, cwd, cmd)
     if why:
         return why
+    from . import destroy  # 0.11 (item 1, F1, F6): no destroying a live stack, no Docker path past the sandbox
+    why = destroy.check(a, cwd, cmd)
+    if why:
+        return why
     if a["opaque"]:
         for rx, what in PROTECTED_WORDS:
             if rx.search(cmd):
