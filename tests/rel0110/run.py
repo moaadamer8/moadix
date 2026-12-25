@@ -573,8 +573,271 @@ def test_pin():
     record(G, "a stack: adopted before 0.11 (no pin in its ADOPT line) is refused with the one-time ADOPT",
            d == "deny" and "before MOADIX 0.11" in why, why or doc)
 
+# ------------------------------------------------------------------ decide (item 5)
+import datetime  # noqa: E402
 
-GROUPS = {"destroy": [test_destroy, test_registry_protected], "pin": [test_pin]}
+os.environ.setdefault("MOADIX_FIXTURE_TODAY", datetime.date.today().isoformat())
+from gate import auto, critic, inbox  # noqa: E402
+
+
+def op_line(p, pid, action, pl):
+    """A ledger line through the stub checker that, like an operator line, countersigns the gate's journal."""
+    ref, items = auto.countersign_prepare(p, len(E.ledger(p)) + 1)
+    if ref:
+        pl = dict(pl, countersigned=ref)
+    r = E.checker("record", "--product", pid, "--action", action, "--code", E.fresh(),
+                  "--payload-b64", base64.b64encode(json.dumps(pl, sort_keys=True).encode()).decode())
+    assert r.returncode == 0, r.stdout + r.stderr
+    state.append_line(p, r.stdout.strip())
+    if items:
+        auto.clear(p, items)
+    state.write_phase(p, state.current_state(p)[0])
+
+
+def days(n):
+    fixed = datetime.date(*(int(x) for x in os.environ["MOADIX_FIXTURE_TODAY"].split("-")))
+    return (fixed + datetime.timedelta(days=n)).isoformat()
+
+
+def cur(p):
+    return state.current_state(p)[0]
+
+
+def to_yaml(doc):
+    return json.dumps(doc, indent=1) + "\n"  # JSON is YAML
+
+
+def propose(p, name, doc):
+    E.write(p, ".sdlc-proposals/inbox/%s.yaml" % name, to_yaml(doc))
+
+
+def ingest(p):
+    E.stop(p)
+    for _ in range(60):
+        if not inbox.proposals(p):
+            break
+        time.sleep(0.25)
+    return inbox.proposal_errors(p)
+
+
+def phase_of(p, label):
+    return next((x["status"] for x in cur(p)["phases"] if x["label"] == label), None)
+
+
+BIZ = {"phase": "8", "kind": "business", "what": "archived tasks: count them or not (sdlc/00-brd.md:3)",
+       "evidence": ["sdlc/00-brd.md:3"], "choice": "not counted", "blocks": "nothing",
+       "options": [{"key": "narrow", "effect": "strict", "text": "do not count them"},
+                   {"key": "wide", "effect": "wider-reading", "text": "count them"}],
+       "recommendation": "wide", "why": "the BRD's examples count them"}
+PP = {"phase": "8", "kind": "broken-check", "severity": "MAJOR", "check": "check-x-10a", "blocks": "phase 10a",
+      "what": "check-x-10a fails on a fixture it cannot load (sdlc/10a-live.md:4)", "evidence": ["sdlc/10a-live.md:4"],
+      "choice": "the check keeps failing", "recommendation": "proceed",
+      "attempts": [{"fix": "reloaded the fixture", "rerun": "check-x-10a", "failed": "same error"}],
+      "why": "the check is broken, not the product"}
+
+
+def registry(p, label, findings):
+    st = cur(p)
+    path = critic.registry_path(p, st, label)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    with open(path, "w") as f:
+        json.dump({"version": 1, "next": 1, "runs": [], "findings": findings}, f)
+
+
+def test_decide():
+    G = "decide"
+    p = product("dc", "8")
+    pid = "dcfx"
+    # filing
+    bad = dict(PP, options=[{"key": "keep", "effect": "strict", "text": "keep failing"},
+                            {"key": "proceed", "effect": "proceed-past",
+                             "text": "proceed past it on a condition the agent reports before you answer"}])
+    propose(p, "prose", bad)
+    errs = ingest(p)
+    record(G, "an option stating a condition in prose only is refused at filing, naming the structured checks",
+           any("condition" in v and "phase-current" in v for v in errs.values()), errs)
+    os.unlink(os.path.join(p, ".sdlc-proposals/inbox/prose.yaml"))
+    good = dict(PP, options=[{"key": "keep", "effect": "strict", "text": "keep failing"},
+                             {"key": "proceed", "effect": "proceed-past", "text": "proceed past it",
+                              "condition": [{"phase-current": "10a"}, {"fresh-result": "check-x-10a"}]}])
+    propose(p, "cond", good)
+    propose(p, "biz", BIZ)
+    errs = ingest(p)
+    items = {i["what"][:12]: i for i in inbox.read(p)}
+    pp_id = next(i["id"] for i in inbox.read(p) if i["kind"] == "broken-check")
+    bz_id = next(i["id"] for i in inbox.read(p) if i["kind"] == "business")
+    record(G, "a structured condition is accepted and stored with the option", not errs and inbox.option(
+        next(i for i in inbox.read(p) if i["id"] == pp_id), "proceed").get("condition"), (errs, items))
+    bad2 = dict(PP, options=[{"key": "keep", "effect": "strict", "text": "keep failing",
+                              "condition": [{"phase-current": "8"}]},
+                             {"key": "proceed", "effect": "proceed-past", "text": "proceed past it"}])
+    propose(p, "strictcond", bad2)
+    errs = ingest(p)
+    record(G, "the strict option takes no condition", any("strict option" in v for v in errs.values()), errs)
+    os.unlink(os.path.join(p, ".sdlc-proposals/inbox/strictcond.yaml"))
+    bad3 = dict(PP, options=[{"key": "keep", "effect": "strict", "text": "keep failing"},
+                             {"key": "proceed", "effect": "proceed-past", "text": "proceed past it",
+                              "condition": [{"weather": "fine"}]}])
+    propose(p, "unknowncond", bad3)
+    errs = ingest(p)
+    record(G, "an unknown condition check is refused", any("weather" in v for v in errs.values()), errs)
+    os.unlink(os.path.join(p, ".sdlc-proposals/inbox/unknowncond.yaml"))
+    ingest(p)
+    # the message
+    st = cur(p)
+    msg = inbox.decide_message(p, st) or ""
+    lines = msg.split("Not ready")[0]
+    record(G, "the message leaves out an item whose recommended option's condition is not met", (
+        "%s proceed" % pp_id) not in lines and "%s wide" % bz_id in lines, msg)
+    record(G, "... and lists it as not ready with the unmet check named", "Not ready" in msg and
+           "%s: phase 10a is not the current phase (8)" % pp_id in msg, msg)
+    record(G, "every option of a ready item shows its price", msg.count("Price:") >= 2 and
+           "reopens nothing" in msg, msg)
+    stopped, stext = inbox.stop(p, dict(st, current_phase="8"))
+    # pre-0.11 items: the implicit rule and prose conditions
+    import gate.decidecond as DC
+    real = DC.states_condition
+    DC.states_condition = lambda t: False
+    try:
+        propose(p, "old", dict(PP, what="an old item filed before 0.11 (sdlc/10a-live.md:9)", check="check-y-10a",
+                               blocks="nothing", options=[
+                                   {"key": "keep", "effect": "strict", "text": "keep failing"},
+                                   {"key": "proceed", "effect": "proceed-past",
+                                    "text": "proceed past it on a condition the agent reports before you answer"}]))
+        propose(p, "old2", dict(PP, what="an old item blocking 10a (sdlc/10a-live.md:10)", check="check-z-10a",
+                                options=[{"key": "keep", "effect": "strict", "text": "keep failing"},
+                                         {"key": "proceed", "effect": "proceed-past", "text": "proceed past it"}]))
+        inbox.ingest(p)
+    finally:
+        DC.states_condition = real
+    old = next(i for i in inbox.read(p) if "filed before 0.11" in i["what"])
+    old2 = next(i for i in inbox.read(p) if "old item blocking" in i["what"])
+    msg = inbox.decide_message(p, cur(p)) or ""
+    record(G, "an item filed before 0.11 with a prose condition is left out as not checkable by the gate",
+           "%s: option proceed states a condition the gate cannot check" % old["id"] in msg, msg)
+    record(G, "an item blocking a later phase is left out by the implicit phase-current rule (D-17, D-18, D-20)",
+           "%s: phase 10a is not the current phase (8)" % old2["id"] in msg, msg)
+    # D8: partial DECIDE
+    n0 = len(E.ledger(p))
+    out = E.prompt(p, "DECIDE %s\n%s wide\n%s proceed" % (E.fresh(), bz_id, pp_id))
+    open_ids = {i["id"] for i in inbox.open_items(p, cur(p))}
+    record(G, "D8: a DECIDE with one valid line and one unmet line records the valid one", recorded(out) and
+           bz_id not in open_ids and len(E.ledger(p)) == n0 + 1, short(out, 800))
+    record(G, "... leaves the unmet one open and names it with the check that failed",
+           pp_id in open_ids and "Left open, not recorded: %s proceed" % pp_id in out and "phase 10a" in out,
+           short(out, 800))
+    pl = json.loads(base64.b64decode(json.loads(E.ledger(p)[-1]["body"])["payload_b64"]))
+    record(G, "... the line records left_open and the rules it replays under", pl.get("left_open") and
+           pl.get("rules") == state.RULES == "0.11", pl)
+    n1 = len(E.ledger(p))
+    out = E.prompt(p, "DECIDE %s\n%s proceed" % (E.fresh(), pp_id))
+    record(G, "D8: a DECIDE whose only line is unmet is refused and records nothing",
+           not recorded(out) and "no line of this DECIDE can be recorded" in out and len(E.ledger(p)) == n1,
+           short(out, 600))
+    out = E.prompt(p, "DECIDE %s\n%s keep" % (E.fresh(), pp_id))
+    record(G, "the strict option is always available", recorded(out), short(out, 400))
+
+
+def waiver_product(name, protected_ids=()):
+    """A product at phase 8 whose phases 0, 3, 5 and 7 were closed relying on waivers that expired before 0.10."""
+    p = product(name)
+    pid = name + "fx"
+    ids = []
+    for label in pathmap.LABELS[:pathmap.LABELS.index("8")]:
+        if label in ("0", "3", "5", "7"):
+            w = ["gap-critic.GC-%s-%d" % (label, n) for n in (1, 2)]
+            ids += w
+            op_line(p, pid, "WAIVE %s" % ",".join(w), {"ids": w, "expiry": days(-40), "owner": "operator",
+                                                       "reason": "fixture", "source_commit": head(p)})
+        op_line(p, pid, "APPROVE %s" % label, {"phase": label, "source_commit": head(p), "validation": {
+            "verdict": "pass", "results": [], "digest": "sha256:fixture"}})
+    for label in ("0", "3", "5", "7"):
+        registry(p, label, {"GC-%s-%d" % (label, n): {
+            "severity": "MINOR", "class": "security" if "GC-%s-%d" % (label, n) in protected_ids else "other",
+            "topic": "T", "quote": "the section is vague", "fix": "say which"} for n in (1, 2)})
+    auto.advance(p)
+    mg = [i for i in inbox.read(p) if i.get("kind") == "waiver-migration"]
+    return p, pid, ids, mg[0] if mg else None
+
+
+def test_prices():
+    G = "decide"
+    p, pid, ids, mg = waiver_product("dp")
+    record(G, "fixture: one migration item for 8 waivers relied on by phases 0, 3, 5, 7", mg and
+           sorted(mg.get("phases") or []) == ["0", "3", "5", "7"], mg)
+    msg = inbox.decide_message(p, cur(p)) or ""
+    sect = msg.split("- %s " % mg["id"], 1)[-1]
+    record(G, "D-32: strict's price names phase 3 reopened, the held phases, and phase 0 as a mandatory gate (2 codes)",
+           "reopens phase 3" in sect and "holds" in sect and "mandatory gate(s) 0" in sect and "2 code(s)" in sect,
+           sect[:1500])
+    record(G, "... and says strict does not reopen phase 0 and that 5 and 7 are judged again",
+           "does not reopen it" in sect and "5, 7 are judged again" in sect, sect[:1500])
+    record(G, "D-32: renew-all's price: reopens nothing, 0 codes, and the date the renewals expire again",
+           "reopens nothing; 0 code(s)" in sect and days(30) in sect, sect[:1500])
+    record(G, "D9: with no protected finding, renew-all is recommended by its lower price, the why giving both",
+           "%s renew-all" % mg["id"] in msg.split("The items")[0] and "renew-all costs" in sect and "strict costs" in sect,
+           msg[:2000])
+    q, qid, _ids, mq = waiver_product("dq", protected_ids=("GC-5-2",))
+    msg = inbox.decide_message(q, cur(q)) or ""
+    record(G, "D9: a security-class finding among them makes strict the recommendation",
+           "%s strict" % mq["id"] in msg.split("The items")[0] and "GC-5-2" in msg, msg[:2000])
+    # strict: kept_expired, and a held phase that relied on one is judged again
+    out = E.prompt(q, "DECIDE %s\n%s strict" % (E.fresh(), mq["id"]))
+    st = cur(q)
+    record(G, "strict records kept_expired and reopens phase 3 (phase 0 needs its own REOPEN)", recorded(out) and
+           st["current_phase"] == "3" and set(st.get("_kept_expired") or {}) == set(_ids) and
+           "Kept expired" in out, (short(out, 800), st["current_phase"], st.get("_kept_expired")))
+    op_line(q, qid, "APPROVE 3", {"phase": "3", "source_commit": head(q), "validation": {
+        "verdict": "pass", "results": [], "digest": "sha256:fixture"}})
+    for _ in range(3):
+        auto.advance(q)
+    record(G, "after phase 3 closes again, phase 4 (relied on no waiver) is restored",
+           phase_of(q, "4") in state.DONE, [(x["label"], x["status"]) for x in cur(q)["phases"]][:10])
+    record(G, "... and phase 5, closed relying on a waiver strict kept expired, is never restored as it was",
+           phase_of(q, "5") not in state.DONE and phase_of(q, "5") in ("SUSPECT", "draft", "HELD"),
+           [(x["label"], x["status"]) for x in cur(q)["phases"]][:10])
+    # old ledgers: kept_expired on a line recorded under the 0.10 rules means nothing
+    pl = {"answers": [], "kept_expired": [{"waiver": "gap-critic.GC-9-9", "item": "D-1", "phases": ["5"]}],
+          "rules": "0.10", "phase": "8", "message_sha256": "0" * 64}
+    r, rid = product("dr", "8"), "drfx"
+    body = [json.loads(ln["body"]) for ln in E.ledger(r)]
+    body.append({"seq": len(body) + 1, "action": "DECIDE", "ts": "2026-12-01T00:00:00Z",
+                 "payload_b64": base64.b64encode(json.dumps(pl).encode()).decode()})
+    st_old = state.replay(rid, body)
+    record(G, "a DECIDE line recorded under the 0.10 rules replays as recorded (kept_expired ignored)",
+           not (st_old.get("_kept_expired") or {}), st_old.get("_kept_expired"))
+    body[-1]["payload_b64"] = base64.b64encode(json.dumps(dict(pl, rules="0.11")).encode()).decode()
+    record(G, "... and the same line under 0.11 rules records it", "gap-critic.GC-9-9" in (
+        state.replay(rid, body).get("_kept_expired") or {}), "")
+
+
+def test_renew_refused():
+    G = "decide"
+    p = product("rf", "2")
+    pid = "rffx"
+    E.write(p, "sdlc/09-security-report.md", "| ID | Severity | Title |\n|---|---|---|\n| SF-1 | high | x |\n")
+    E.commit(p, "report")
+    op_line(p, pid, "WAIVE SF-1,gap-critic.GC-2-1", {"ids": ["SF-1", "gap-critic.GC-2-1"], "expiry": days(-40),
+                                                      "owner": "operator", "reason": "fixture",
+                                                      "source_commit": head(p)})
+    registry(p, "2", {"GC-2-1": {"severity": "MINOR", "class": "other", "topic": "T", "quote": "q", "fix": "f"}})
+    op_line(p, pid, "APPROVE 2", {"phase": "2", "source_commit": head(p), "validation": {
+        "verdict": "pass", "results": [], "digest": "sha256:fixture"}})
+    auto.advance(p)
+    mg = [i for i in inbox.read(p) if i.get("kind") == "waiver-migration"]
+    msg = inbox.decide_message(p, cur(p)) or ""
+    record(G, "renew-all's price lists the waiver WAIVE's checks would refuse (dry run)",
+           mg and "refused by WAIVE's checks (SF-1)" in msg, msg[:1500])
+    out = E.prompt(p, "DECIDE %s\n%s renew-all" % (E.fresh(), mg[0]["id"] if mg else "D-1"))
+    auto.advance(p)
+    ex = [i for i in inbox.read(p) if i.get("kind") == "waiver-expired" and "SF-1" in i.get("what", "")]
+    record(G, "F7: a waiver refused inside renew-all files its own waiver-expired item (strict or renew)",
+           recorded(out) and len(ex) == 1 and [o["key"] for o in ex[0]["options"]] == ["strict", "renew"],
+           (short(out, 600), inbox.read(p)[-1:]))
+
+
+GROUPS = {"destroy": [test_destroy, test_registry_protected], "pin": [test_pin],
+          "decide": [test_decide, test_prices, test_renew_refused]}
 
 
 def main():
