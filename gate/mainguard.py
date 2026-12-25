@@ -37,6 +37,7 @@ Not covered, because no hook can see them: commands inside a script file
 command, and code an interpreter reads from a file. The backstop is branch
 protection on the server.
 """
+import json
 import os
 import re
 import shlex
@@ -135,6 +136,34 @@ def _repo_root(cwd):
         d = os.path.dirname(d)
     return None
 
+
+
+def _excluded_patterns():
+    """The policy's sandbox.excludedCommands as word lists (`npx playwright *` -> ["npx", "playwright"]). The list IS
+    the policy: without a readable policy Claude Code excludes nothing, so nothing runs unsandboxed."""
+    try:
+        from . import session
+        with open(session.policy_path()) as f:
+            pats = (json.load(f).get("sandbox") or {}).get("excludedCommands") or []
+    except (OSError, ValueError, AttributeError):
+        return []
+    out = []
+    for pat in pats:
+        ws = [w for w in str(pat).split() if w != "*"]
+        if ws:
+            out.append((str(pat), ws))
+    return out
+
+
+def unsandboxed(words):
+    """The policy pattern that runs these words outside the sandbox, or None (the verb compared by basename)."""
+    if not words:
+        return None
+    ws = [words[0].rsplit("/", 1)[-1]] + list(words[1:])
+    for pat, pw in _excluded_patterns():
+        if ws[:len(pw)] == pw:
+            return pat
+    return None
 
 class Refuse(Exception):
     pass
@@ -476,6 +505,13 @@ class _Guard(object):
         if verb in CRED_TOOLS or verb.startswith(("gh@", "firebase-tools")):
             self.cred_tool(verb, args, cwd, direct and words[0] == verb and not open_args)
             return
+        pat = unsandboxed(words)
+        if pat and not (direct and words[0] == verb and not open_args):
+            # 0.11 (F8): the policy runs this command outside the sandbox. The gate's programs refuse to change
+            # state from inside the sandbox; that layer holds only if nothing else rides along unsandboxed.
+            raise Refuse("%s runs outside the sandbox (policy: %s), so it may only be typed directly as the whole "
+                         "command: no cd, &&, ;, pipe, &, newline, substitution, redirection, environment prefix, "
+                         "full path or script around it. One such command per Bash call" % (verb, pat))
         if verb in RUNNER_HEADS and any(a.rsplit("/", 1)[-1].split("@", 1)[0] in CRED_TOOLS + ("firebase-tools",)
                                          for a in args[:4]):
             raise Refuse("%s would run gh or firebase in a form the guard cannot check; type it directly" % verb)

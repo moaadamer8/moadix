@@ -27,6 +27,11 @@
  *
  * Build flags as the checker's: MOADIX_KEYCHAIN, MOADIX_PINFILE, MOADIX_TEST (no root-ownership check on the pin
  * file). Nothing at run time changes which keychain, pin file or checker is used.
+ *
+ * Finding F8: the hook refuses agent commands that NAME this program, but a name is built at run time as easily
+ * (a variable, a string join, a script, a symlink, a copy, a glob). So `init` and `countersign` refuse to run inside
+ * a sandbox: the agent's commands always are (Claude Code's Seatbelt profile; allowUnsandboxedCommands false), and
+ * the gate's hooks and the installer never are. The check is on the process, not on how it was named.
  */
 #include <Security/Security.h>
 #include <CommonCrypto/CommonDigest.h>
@@ -54,6 +59,10 @@
 
 extern char **environ;
 static SecKeychainRef g_kc;
+
+/* libsystem_sandbox: nonzero when the process runs under any Seatbelt profile (F8). */
+extern int sandbox_check(pid_t pid, const char *operation, int type, ...);
+static int sandboxed(void) { return sandbox_check(getpid(), NULL, 0) != 0; }
 
 static void die(int rc, const char *msg) { printf("ERR %s\n", msg); exit(rc); }
 
@@ -362,6 +371,7 @@ int main(int argc, char **argv) {
         if (argc != 4 || strcmp(argv[2], "--pub")) die(2, "usage: verify --pub <pem>");
         return cmd_verify(argv[3]);
     }
+    if ((!strcmp(c, "init") || !strcmp(c, "countersign")) && sandboxed()) die(60, "sandboxed");
     SecKeychainSetUserInteractionAllowed(false);
     open_kc();
     if (!strcmp(c, "init")) return cmd_init();
