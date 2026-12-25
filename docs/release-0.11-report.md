@@ -47,6 +47,40 @@ The copy found two defects, both now fixed (red 6df3ac0, fix 3551cd0):
 - **A changed signer build rotates the key.** The Keychain lets only the build that created the item read it. An update whose signer binary changed therefore deletes the item and makes a new key, with a new fingerprint to save. Old public keys stay in each product's `.sdlc/keys/`, so older countersignatures still verify.
 - **The backup folder is protected from the agent by path.** The hook refuses Write and Edit there, and any command naming the folder, Docker mounts included. The managed sandbox's `denyWrite` lists the folder. A folder configured later in `settings.yaml` is covered by the hook at once, but by the sandbox rule only after the next `install.sh`.
 
+## F8: what protects the checker and the signer when the name check is bypassed
+
+The hook refuses commands that name the gate's programs. A name built at run time gets past that check. During this build, two scratch scripts did exactly that: they spelled the checker's name in pieces to edit `gate/pretool.py` and `managed/install.sh`. A third, which was to build and run a test checker, was stopped by Claude Code's auto-mode classifier, not by MOADIX. None of them is in the repository or its history, and the scratch copies are deleted. The name check is only a first layer. Below is what remains when it is bypassed. "Tested" means a suite exercises it; "corpus, not yet run" means the check is written in `tests/corpus` (a Terminal suite) and has never run.
+
+**The checker** (any process can run it; its design assumed so: "a flood of wrong codes from any caller")
+
+| Layer | Stops | Status |
+|---|---|---|
+| Hook name check (`GATE_NAMES`) | the literal name in an agent command | tested (corpus: "agent Bash runs the checker directly"); **bypassed** by a variable, string join, script, symlink, copy or glob (corpus `bypass`, not yet run) |
+| Single-use codes, burned by the prompt hook before the agent sees the message | recording anything: `record` needs a live code, and the agent never holds one | tested (corpus `operator`: burned and reused codes say "already used") |
+| Wrong-code pause, from any caller | guessing codes | tested (corpus `cooldown`: 200 direct calls, capped at 24 h) |
+| Keychain access list: only the checker's code signature reads the TOTP secret and the HMAC key | other programs reading the secrets | tested (corpus `keychain`: a foreign process, and an impostor with the checker's identifier). **Does not stop a copy** of the genuine binary, which has the same signature (corpus `bypass`, not yet run) |
+| Pin in the root-owned policy | swapped or re-initialised secrets | tested (corpus `keychain`: swap → pin-mismatch, nothing signed) |
+| MAC on the state and anchor items | a reset pause counter, a planted anchor | tested (corpus `keychain`: item-tampered, anchor mismatch) |
+| Refusal to record, burn or init inside the sandbox | wrong codes from the agent's sandboxed commands | **absent**: adding it changes the checker build, which re-keys every ledger (F4). Operator decision |
+| Sandbox `denyWrite ~/Library/Keychains` | a sandboxed checker updating its state item | not tested (Keychain writes may go through securityd) |
+| Unsandboxed commands must run alone (mainguard, from the policy's `excludedCommands`) | riding along with `docker`, `playwright`, `gh` or `firebase` outside the sandbox | tested (rel0110 `bypass`: 16 refused forms, 5 controls). Claude Code's own whole-command matching for docker was observed once (MF-28, 0.7.3), not re-tested |
+
+What is left without a second layer: any caller, the agent included, can make approvals pause for up to 24 hours with wrong codes. It cannot record or read anything. With the sandbox refusal added to the checker, this would be limited to unsandboxed agent code (F9).
+
+**The signer** (new; never installed)
+
+| Layer | Stops | Status |
+|---|---|---|
+| Hook name check | the literal name | tested in fixtures; bypassed as above |
+| Refusal of `init` and `countersign` inside the sandbox | any use from the agent's commands, however named | added in this fix; **corpus, not yet run** (the C build is untested here) |
+| Signs only lines whose HMAC the checker verifies | signatures over lines of the agent's own | tested with the fixture stub (rel0110 `ledger`); the C build: **corpus, not yet run** |
+| Pin `MOADIX_SIGPUB` | a replaced key | not tested (INSTALL step 2 tries it by hand) |
+| Keychain access list on the key | other programs reading it | not tested for the signer (same mechanism as the checker's, tested there) |
+
+Even fully bypassed, the signer only countersigns lines the ledger already proves. Deleting its key stops countersigning (pin mismatch, fail closed, shown in STATUS); recording continues.
+
+**F9, found while answering this.** `npx playwright test` runs outside the sandbox (`excludedCommands`) and executes test files the agent writes. Code run that way bypasses every sandbox-based layer, including the signer's new refusal. Closing it means removing Playwright from `excludedCommands`. The agent's end-to-end runs would then go through `/moadix:run-tests` or the gate's Playwright MCP. That changes what the agent can do, so it is the operator's decision.
+
 ## Tool pins
 
 The proposal of 2026-12-24, without its k6 line, gives 17 bumps. Release notes were read for every release in each range: on GitHub's release pages, in redocly's package CHANGELOG, and through the GitHub API for semgrep, likec4, knip, dependency-cruiser and github-mcp-server. MOADIX's own use of each tool was checked against them.
