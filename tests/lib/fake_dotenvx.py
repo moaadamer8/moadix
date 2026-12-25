@@ -20,9 +20,77 @@ import hashlib
 import json
 import os
 import sys
+import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 KEY = "DOTENV_PRIVATE_KEY_LOCAL"
+
+
+VOL = os.path.join(HERE, "volumes")
+
+
+def _sub(inner):
+    """(subcommand, the rest) of `docker compose [opts] <sub> ...`."""
+    i = 2
+    while i < len(inner) and inner[i].startswith("-"):
+        i += 2 if inner[i] in ("-p", "--project-name", "-f", "--file", "--profile") else 1
+    return (inner[i], inner[i + 1:]) if i < len(inner) else ("", [])
+
+
+def _ctl(name, default=None):
+    p = os.path.join(HERE, name)
+    return open(p).read().strip() if os.path.exists(p) else default
+
+
+def _data_verbs(inner, proj):
+    """0.11 (item 3): a fake database in volumes/<project>_dbdata. exec -T db pg_dump prints it; pg_restore writes
+    stdin into it; psql prints a digest of it (drill-mismatch: the drill project's digest differs); run --rm
+    backup-list prints offsite.jsonl; up of a -drill project creates its empty volume; down -v removes them."""
+    sub, rest = _sub(inner)
+    os.makedirs(VOL, exist_ok=True)
+    vol = os.path.join(VOL, "%s_dbdata" % proj)
+    words = " ".join(rest)
+    if sub == "exec" or sub == "run":
+        if "pg_dump" in words:
+            sys.stdout.buffer.write(open(vol, "rb").read() if os.path.exists(vol) else b"")
+            print("pg_dump: dumped", file=sys.stderr)
+            return int(_ctl("dotenvx-backup-exit", "0"))
+        if "pg_restore" in words:
+            data = sys.stdin.buffer.read()
+            delay = float(_ctl("dotenvx-restore-sleep", "0"))
+            if delay:
+                time.sleep(delay)
+            code = int(_ctl("dotenvx-restore-exit", "0"))
+            if code == 0:
+                with open(vol, "wb") as f:
+                    f.write(data)
+            else:
+                with open(vol, "wb") as f:
+                    f.write(data[: len(data) // 2])  # a half-restored scratch volume: cleanup must remove it
+            return code
+        if "psql" in words:
+            data = open(vol, "rb").read() if os.path.exists(vol) else b""
+            if proj.endswith("-drill") and _ctl("drill-mismatch"):
+                data += b"x"
+            print(hashlib.sha256(data).hexdigest())
+            return 0
+        if "backup-list" in words:
+            sys.stdout.write(_ctl("offsite.jsonl", "") + "\n")
+            return int(_ctl("dotenvx-offsite-exit", "0"))
+        return None
+    if sub == "up" and proj.endswith("-drill"):
+        open(vol, "ab").close()
+        print("Container %s-db-1  Started" % proj, file=sys.stderr)
+        return int(_ctl("dotenvx-drill-up-exit", "0"))
+    if sub == "down" and ("-v" in rest or "--volumes" in rest):
+        if _ctl("dotenvx-down-exit", "0") != "0":
+            return int(_ctl("dotenvx-down-exit"))
+        for n in os.listdir(VOL):
+            if n.startswith(proj + "_"):
+                os.unlink(os.path.join(VOL, n))
+        print("Container %s-db-1  Removed" % proj, file=sys.stderr)
+        return 0
+    return None
 
 
 def main():
@@ -45,6 +113,9 @@ def main():
         return 0
     inner = argv[argv.index("--") + 1:] if "--" in argv else []
     proj = inner[inner.index("-p") + 1] if "-p" in inner else "?"
+    r = _data_verbs(inner, proj)
+    if r is not None:
+        return r
     subs = [a for a in inner if a in ("up", "ps", "stop", "down", "start", "restart")]
     sub = subs[0] if subs else ""
     if sub == "up":

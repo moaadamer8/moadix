@@ -848,9 +848,285 @@ def test_renew_refused():
            recorded(out) and len(ex) == 1 and [o["key"] for o in ex[0]["options"]] == ["strict", "renew"],
            (short(out, 600), inbox.read(p)[-1:]))
 
+# ------------------------------------------------------------------ backup (item 3)
+MARKER = "PERSONAL-MARKER alice@example.com +44 7700 900123"
+PLAN = """
+## Backups
+- **Real users' data:** yes
+- **Stores:** {proj}_dbdata (dbdata, PostgreSQL, every table)
+- **Backup command:** `{dx} exec -T db pg_dump -Fc -U postgres app`
+- **Restore command:** `{dx} exec -T db pg_restore --clean -U postgres -d app`
+- **Verify command:** `{dx} exec -T db psql -U postgres -d app -At`
+- **Frequency and RPO:** daily, RPO 24 h
+- **RTO:** {rto}
+- **Retention:** 30 daily, 12 monthly
+- **Off-machine copy:** encrypted with age to the operator's key, uploaded to the operator's B2 bucket shop-backups
+- **Off-machine schedule:** daily at 03:00
+- **Off-machine retention:** 30 daily, 12 monthly
+- **Off-machine list command:** `{dx} run --rm backup-list list`
+- **Key holder:** the operator (password manager); never in the repository or on the machine that runs the product
+"""
+
+
+def backup_yaml(proj, **over):
+    base = stack_yaml(proj)
+    roles = {"backup": cmdline("exec -T db pg_dump -Fc -U postgres app", proj),
+             "restore": cmdline("exec -T db pg_restore --clean -U postgres -d app", proj),
+             "verify": cmdline("exec -T db psql -U postgres -d app -At", proj),
+             "offsite": cmdline("run --rm backup-list list", proj)}
+    roles.update(over)
+    return base.replace("  secrets:\n", "".join("  %s: %s\n" % (k, fl(v)) for k, v in roles.items() if v) +
+                        "  secrets:\n")
+
+
+def backup_product(name, rto="30 min", where="06b"):
+    proj = "moadixfx-" + name
+    plan = PLAN.format(proj=proj, dx=DX % proj, rto=rto)
+    extra = plan if where == "06b" else ""
+    p, P = pin_product(name, extra)
+    if where == "11":
+        E.write(p, "sdlc/11-release.md", "# Release\n" + plan)
+        E.commit(p, "the backup plan in 11 (D5)")
+    with open(os.path.join(E.shim, "volumes", "%s_dbdata" % P) if os.path.isdir(os.path.join(E.shim, "volumes"))
+              else _mkvol(P), "w") as f:
+        f.write(MARKER)
+    return p, P
+
+
+def _mkvol(P):
+    os.makedirs(os.path.join(E.shim, "volumes"), exist_ok=True)
+    return os.path.join(E.shim, "volumes", "%s_dbdata" % P)
+
+
+def ctl(name, value=None):
+    path = os.path.join(E.shim, name)
+    if value is None:
+        if os.path.exists(path):
+            os.unlink(path)
+    else:
+        with open(path, "w") as f:
+            f.write(value)
+
+
+def ops(*parts):
+    return os.path.join(E.base, "opstate", *parts)
+
+
+def marker_left(p, P):
+    """Every place the fixture's personal data must not remain, except the live volume itself."""
+    hits = []
+    roots = [os.path.join(p, SD), ops(), p, os.path.join(E.shim, "volumes")]
+    for root in roots:
+        for dp, dns, fns in os.walk(root):
+            dns[:] = [x for x in dns if x != ".git"]
+            for fn in fns:
+                fp = os.path.join(dp, fn)
+                if fp == os.path.join(E.shim, "volumes", "%s_dbdata" % P):
+                    continue
+                try:
+                    if MARKER.encode() in open(fp, "rb").read():
+                        hits.append(fp)
+                except OSError:
+                    pass
+    return sorted(set(hits))
+
+
+def drill_vols(P):
+    d = os.path.join(E.shim, "volumes")
+    return sorted(n for n in os.listdir(d) if n.startswith(P + "-drill")) if os.path.isdir(d) else []
+
+
+def last_record(p, action):
+    recs = [r for r in cur(p).get("_gate_records") or [] if r.get("action") == action]
+    return recs[-1]["payload"] if recs else None
+
+
+def run_check(p, phase):
+    exe = os.path.join(E.home, "gate", "v1", "check_backup.py")
+    r = subprocess.run(["/usr/bin/python3", exe, "--phase", phase], cwd=p, capture_output=True, text=True,
+                       env=dict(os.environ, MOADIX_PRODUCT_ROOT=p))
+    return r.returncode, r.stdout + r.stderr
+
+
+def test_backup():
+    G = "backup"
+    from gate import backup
+    keychain({"moadix-stack/bkfx": SECRET, "moadix-stack/bk2fx": SECRET, "moadix-stack/bk3fx": SECRET,
+              "moadix-stack/bk4fx": SECRET})
+    p, P = backup_product("bk")
+    out = adopt(p, backup_yaml(P))
+    record(G, "fixture: stack: with backup, restore, verify and offsite is adopted", recorded(out), out)
+    # the plan
+    rc, txt = run_check(p, "6b")
+    record(G, "check-backup-6b passes a complete plan", rc == 0 and "PASS" in txt, txt)
+    six = os.path.join(p, "sdlc", "06b-provisioning.md")
+    orig = open(six).read()
+    for what, old, new, word in [
+        ("a missing RTO", "- **RTO:** 30 min\n", "", "RTO"),
+        ("a store not covering the named volume", "%s_dbdata (dbdata, PostgreSQL" % P, "the database (PostgreSQL",
+         "dbdata"),
+        ("an off-machine copy on this machine", "uploaded to the operator's B2 bucket shop-backups",
+         "copied to ~/backups", "outside the machine"),
+        ("an off-machine copy without encryption", "encrypted with age to the operator's key, uploaded",
+         "uploaded", "encryption"),
+        ("no off-machine schedule", "- **Off-machine schedule:** daily at 03:00\n", "", "Off-machine schedule"),
+        ("no off-machine retention", "- **Off-machine retention:** 30 daily, 12 monthly\n", "", "Off-machine retention"),
+        ("a key kept in the repository", "the operator (password manager); never in the repository or on the machine "
+         "that runs the product", "kept in the repository", "key holder"),
+        ("`none` while the BRD does not rule out personal data", "- **Real users' data:** yes",
+         "- **Real users' data:** none", "gate reads otherwise"),
+    ]:
+        with open(six, "w") as f:
+            f.write(orig.replace(old, new))
+        rc, txt = run_check(p, "6b")
+        record(G, "check-backup-6b fails %s" % what, rc == 1 and word.lower() in txt.lower(), txt)
+    with open(six, "w") as f:
+        f.write(orig)
+    # exempt, and the exemption ending (in-process: policy.sensitive and real_user_data)
+    from gate import policy
+    real_s, real_c = policy.sensitive, policy.current
+    try:
+        policy.sensitive = lambda root: (False, None)
+        policy.current = lambda root: dict(real_c(root), real_user_data=False)
+        st = cur(p)
+        q = E.repo("bkx")
+        rows = backup.plan_check(q, st, "6b") + backup.release_check(q, st)
+        record(G, "an exempt product (BRD none, B22 N/A, real_user_data off) passes with no plan and no drill",
+               all(v == "PASS" for v, _t in rows) and "exempt" in rows[0][1], rows)
+        policy.current = lambda root: dict(real_c(root), real_user_data=True)
+        rows = backup.release_check(q, st)
+        record(G, "... after real_user_data turns on, check-backup-drill fails (the exemption ends)",
+               any(v == "FAIL" for v, _t in rows), rows)
+    finally:
+        policy.sensitive, policy.current = real_s, real_c
+    # offsite evidence
+    rc, txt = run_check(p, "11")
+    record(G, "check-backup-drill fails with no STACK offsite record", rc == 1 and "STACK offsite" in txt, txt)
+    now = datetime.datetime.utcnow()
+    iso = lambda d: (now - datetime.timedelta(days=d)).strftime("%Y-%m-%dT%H:%M:%SZ")  # noqa: E731
+    cases = [("a newest copy older than twice the schedule", '{"name": "app-1.dump.age", "size": 900, "time": "%s"}'
+              % iso(3), "older than twice"),
+             ("an empty copy", '{"name": "app-2.dump.age", "size": 0, "time": "%s"}' % iso(0), "empty"),
+             ("a name without the plan's encryption", '{"name": "app-3.dump", "size": 900, "time": "%s"}' % iso(0),
+              "encryption")]
+    for what, line, word in cases:
+        ctl("offsite.jsonl", line)
+        d, why, doc = run_stack(p, "offsite")
+        rows = backup.offsite_check(p, cur(p), backup.parse(backup.plan_text(p)[0]))
+        record(G, "the offsite check fails %s" % what, any(v == "FAIL" and word in t for v, t in rows), (rows, doc))
+    ctl("offsite.jsonl", '{"name": "app-0.dump.age", "size": 1200, "time": "%s"}\n{"name": "app-4.dump.age", '
+                         '"size": 900, "time": "%s"}' % (iso(1), iso(0)))
+    d, why, doc = run_stack(p, "offsite")
+    rows = backup.offsite_check(p, cur(p), backup.parse(backup.plan_text(p)[0]))
+    pl = last_record(p, "STACK offsite") or {}
+    record(G, "a fresh .age copy passes; the record keeps only the newest name, size, time and the count",
+           all(v == "PASS" for v, _t in rows) and pl.get("count") == 2 and pl.get("newest", {}).get("name") ==
+           "app-4.dump.age" and set(pl) >= {"newest", "count", "exit"}, (rows, pl))
+    # the drill
+    record(G, "check-backup-drill fails with no drill", run_check(p, "11")[0] == 1, run_check(p, "11")[1])
+    d, why, doc = run_stack(p, "drill")
+    pl = last_record(p, "STACK drill") or {}
+    record(G, "the drill journals STACK drill: verify matched, the times, the dump digest and the pin",
+           doc and doc.get("exit") == 0 and pl.get("verify_match") is True and pl.get("backup_s") is not None and
+           pl.get("restore_s") is not None and len(pl.get("dump_sha256") or "") == 64 and pl.get("pin"),
+           (why, doc, pl))
+    record(G, "... the dump's bytes are in no output, journal, evidence or file the agent can read",
+           not marker_left(p, P) and MARKER not in json.dumps(doc or {}), marker_left(p, P))
+    record(G, "... the dump file is deleted and the scratch project with its volumes removed",
+           not [f for f in os.listdir(ops("drill", "bkfx")) if f.endswith(".dump")] and not drill_vols(P),
+           (os.listdir(ops("drill", "bkfx")), drill_vols(P)))
+    record(G, "... rendered to .sdlc/backup/drills.md", "match" in open(os.path.join(p, SD, "backup",
+                                                                                     "drills.md")).read(), "")
+    rc, txt = run_check(p, "11")
+    record(G, "check-backup-drill passes with the plan, a fresh offsite listing and the drill", rc == 0, txt)
+    st = cur(p)
+    plan = backup.parse(backup.plan_text(p)[0])
+    rows = backup.drill_check(p, st, plan, now=int(time.time()) + 31 * 86400)
+    record(G, "a drill older than 30 days fails (APPROVE 11 refused)", any(v == "FAIL" and "30 days" in t
+                                                                          for v, t in rows), rows)
+    # failures, each cleaned up
+    ctl("drill-mismatch", "1")
+    d, why, doc = run_stack(p, "drill")
+    record(G, "a drill whose verify outputs differ fails", doc and doc.get("exit") == 1 and
+           (last_record(p, "STACK drill") or {}).get("verify_match") is False, doc)
+    ctl("drill-mismatch")
+    for what, setup, undo in [
+        ("whose restore fails", lambda: ctl("dotenvx-restore-exit", "3"), lambda: ctl("dotenvx-restore-exit")),
+        ("that times out", lambda: (ctl("dotenvx-restore-sleep", "5"), open(ops("timeouts.json"), "w").write(
+            '{"restore": 1}')), lambda: (ctl("dotenvx-restore-sleep"), os.unlink(ops("timeouts.json")))),
+        ("whose verify raises", lambda: open(ops("drill-raise-at"), "w").write("verify"),
+         lambda: os.unlink(ops("drill-raise-at"))),
+    ]:
+        setup()
+        try:
+            d, why, doc = run_stack(p, "drill")
+        finally:
+            undo()
+        pl = last_record(p, "STACK drill") or {}
+        record(G, "a drill %s fails, removes the scratch project and its volumes, and deletes the dump" % what,
+               doc and doc.get("exit") != 0 and pl.get("cleanup") == "ok" and not drill_vols(P) and not [
+                   f for f in os.listdir(ops("drill", "bkfx")) if f.endswith(".dump")], (doc, pl, drill_vols(P)))
+        record(G, "... and no personal data stays behind (%s)" % what, not marker_left(p, P), marker_left(p, P))
+    # RTO
+    six_rto = orig.replace("- **RTO:** 30 min", "- **RTO:** 1 s")
+    with open(six, "w") as f:
+        f.write(six_rto)
+    E.commit(p, "RTO 1 s")
+    ctl("dotenvx-restore-sleep", "1.5")
+    d, why, doc = run_stack(p, "drill")
+    ctl("dotenvx-restore-sleep")
+    record(G, "a drill longer than the RTO fails", doc and doc.get("exit") == 1 and "RTO" in (doc.get("error") or ""),
+           doc)
+    with open(six, "w") as f:
+        f.write(orig)
+    E.commit(p, "RTO back")
+    # a failed cleanup is retried and shown
+    ctl("dotenvx-down-exit", "1")
+    d, why, doc = run_stack(p, "drill")
+    ctl("dotenvx-down-exit")
+    pl = last_record(p, "STACK drill") or {}
+    st_text = E.prompt(p, "STATUS")
+    record(G, "a cleanup that fails is journaled and STATUS shows it", str(pl.get("cleanup", "")).startswith(
+        "failed") and "cleanup failed" in st_text, (pl.get("cleanup"), short(st_text, 1500)))
+    d, why, doc = run_stack(p, "start")
+    record(G, "... the next start retries it, and the leftovers are gone", not drill_vols(P) and not os.path.exists(
+        ops("drill", "bkfx", "cleanup.json")), (drill_vols(P), doc))
+    # a drill on an older stack pin
+    d, why, doc = run_stack(p, "drill")
+    E.write(p, "app.env", "LOG_LEVEL=warn\n")
+    E.commit(p, "change a pinned file")
+    adopt(p, backup_yaml(P))
+    rows = backup.drill_check(p, cur(p), backup.parse(backup.plan_text(p)[0]))
+    record(G, "a drill made before a stack-pin change fails", any(v == "FAIL" and "pin" in t for v, t in rows), rows)
+    # ADOPT rules
+    q, Q = backup_product("bk2")
+    out = adopt(q, backup_yaml(Q, backup=cmdline("exec -T db pg_dumpall -U postgres", Q)))
+    record(G, "ADOPT refuses a backup command that is not in the runbook", not recorded(out) and "runbook" in out, out)
+    out = adopt(q, backup_yaml(Q, backup=cmdline("exec db pg_dump -Fc -U postgres app", Q)))
+    record(G, "ADOPT refuses exec without -T", not recorded(out) and "-T" in out, out)
+    out = adopt(q, backup_yaml(Q, backup=cmdline("exec -T --privileged db pg_dump -Fc -U postgres app", Q)))
+    record(G, "ADOPT refuses other exec options", not recorded(out) and "privileged" in out, out)
+    # the hook
+    d, why = E.pretool(p, "Bash", {"command": "docker compose -p %s-drill down -v" % P})
+    record(G, "the hook refuses the agent `down -v` of the drill project", d == "deny", why)
+    for cmd in ("cat %s" % ops("drill", "bkfx", "x.dump"), "ls ~/.config/moadix/drill"):
+        d, why = E.pretool(p, "Bash", {"command": cmd})
+        record(G, "the hook refuses a read of the drill directory: %s" % cmd.split()[0], d == "deny", why)
+    d, why = E.pretool(p, "Read", {"file_path": ops("drill", "bkfx", "x.dump")})
+    record(G, "the hook refuses the Read tool on the drill directory", d == "deny", why)
+    # D5
+    r, R = backup_product("bk3", where="11")
+    out = adopt(r, backup_yaml(R))
+    rc, txt = run_check(r, "11")
+    record(G, "D5: with the plan in sdlc/11-*.md, the backup commands are adopted and the plan is read there",
+           recorded(out) and "sdlc/11-release.md" in txt, (out, txt))
+
+
+GROUPS_BACKUP = [test_backup]
+
 
 GROUPS = {"destroy": [test_destroy, test_registry_protected], "pin": [test_pin],
-          "decide": [test_decide, test_prices, test_renew_refused]}
+          "decide": [test_decide, test_prices, test_renew_refused], "backup": [test_backup]}
 
 
 def main():
