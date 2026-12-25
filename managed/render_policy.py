@@ -123,6 +123,19 @@ def main():
         k = args.index("--overlay-out")
         overlay_out = args[k + 1]
         del args[k:k + 2]
+    sigpub = backup_dir = None
+    if "--sigpub" in args:  # 0.11 (item 4): the pin of the ledger signer's public key
+        k = args.index("--sigpub")
+        sigpub = args[k + 1]
+        del args[k:k + 2]
+        if not re.match(r"^[0-9a-f]{32}$", sigpub):
+            sys.exit("bad signer pin")
+    if "--ledger-backup-dir" in args:  # 0.11 (item 4): no sandboxed command writes there
+        k = args.index("--ledger-backup-dir")
+        backup_dir = args[k + 1]
+        del args[k:k + 2]
+        if not backup_dir.startswith("/") or "\n" in backup_dir:
+            sys.exit("bad ledger backup folder")
     tpl, cc_dir, home, pin, repo = args[0:5]
     if not re.match(r"^[0-9a-f]{32}$", pin):
         sys.exit("bad pin")
@@ -134,7 +147,11 @@ def main():
             d.pop(k, None)
         d["strictKnownMarketplaces"] = []
     d = sub(d, {"__CC_DIR__": cc_dir.rstrip("/"), "__MOADIX_HOME__": home.rstrip("/"), "__PIN__": pin,
-                "__MARKETPLACE_REPO__": repo})
+                "__MARKETPLACE_REPO__": repo,
+                "__LEDGER_BACKUP_DIR__": (backup_dir or os.path.expanduser(
+                    "~/Library/Mobile Documents/com~apple~CloudDocs/MOADIX/ledger-backups")).rstrip("/")})
+    if sigpub:
+        d.setdefault("env", {})["MOADIX_SIGPUB"] = sigpub
     if repo != "none":
         # The repo is its own public marketplace (.claude-plugin/marketplace.json, name "moadix").
         # Increment 5 adds Anthropic's official marketplace for ONE plugin, claude-security (the

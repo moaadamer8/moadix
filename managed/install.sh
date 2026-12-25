@@ -66,6 +66,7 @@ done
 MOADIX_HOME="$CC_DIR/moadix"
 POLICY="$CC_DIR/managed-settings.json"
 CHECKER="$MOADIX_HOME/bin/moadix-checker"
+SIGNER="$MOADIX_HOME/bin/moadix-signer"   # 0.11 (item 4): countersigns ledger lines with a P-256 key
 
 say()  { printf '\n== %s\n' "$*"; }
 fail() { printf '\nMOADIX SETUP FAILED: %s\nNothing further was changed. MOADIX refuses to run until this is fixed.\n' "$*" >&2; exit 1; }
@@ -201,8 +202,10 @@ cleanup() { drop_rootwork; rm -rf "$work" 2>/dev/null; [[ -n "$canary" ]] && rm 
 trap cleanup EXIT
 if [[ $MODE == real ]]; then
   "$HERE/checker/build.sh" "$work/moadix-checker"
+  "$HERE/checker/build.sh" "$work/moadix-signer"
 else
   "$HERE/checker/build.sh" "$work/moadix-checker" --test "$TEST_KC" "$POLICY"
+  "$HERE/checker/build.sh" "$work/moadix-signer" --test "$TEST_KC" "$POLICY"
 fi
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 if [[ $UPDATE == 1 && "$(cdhash "$work/moadix-checker")" != "$(cdhash "$CHECKER")" ]]; then
@@ -217,6 +220,13 @@ as_root /bin/mkdir -p "$MOADIX_HOME/bin"
 as_root /bin/rm -rf "$MOADIX_HOME/gate"
 as_root /bin/mkdir -p "$MOADIX_HOME/gate/v1" "$MOADIX_HOME/gate/config"
 put 0755 "$work/moadix-checker" "$CHECKER"
+# 0.11 (item 4): a changed signer build cannot read the old key: the key is replaced (rotation). The old public key
+# stays in every product's .sdlc/keys/, so lines it countersigned still verify.
+SIGNER_ROTATE=0
+if [[ $UPDATE == 1 && ( ! -x "$SIGNER" || "$(cdhash "$work/moadix-signer")" != "$(cdhash "$SIGNER" 2>/dev/null)" ) ]]; then
+  SIGNER_ROTATE=1
+fi
+put 0755 "$work/moadix-signer" "$SIGNER"
 for f in "$HERE"/gate/*.py; do put 0644 "$f" "$MOADIX_HOME/gate/$(basename "$f")"; done
 # increment 2: the ported v1 validators and the gate's own config (registry, policies)
 for f in "$HERE"/gate/v1/*.py; do put 0644 "$f" "$MOADIX_HOME/gate/v1/$(basename "$f")"; done
@@ -261,10 +271,10 @@ else
   echo "(dry run: the pinned tools are not fetched; tests/tools/run.py uses ~/.cache/moadix-tools)"
 fi
 [[ -e "$MOADIX_HOME/gate/_testguard.py" ]] && fail "a test guard is in the installed gate; it must never be installed"
-printf 'created_cc_dir=%s\ninstalled=%s\nsource=%s\nversion=%s\nchecker_cdhash=%s\n' "$created_cc" \
+printf 'created_cc_dir=%s\ninstalled=%s\nsource=%s\nversion=%s\nchecker_cdhash=%s\nsigner_cdhash=%s\n' "$created_cc" \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)" \
   "$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/.claude-plugin/plugin.json")" \
-  "$(cdhash "$work/moadix-checker")" > "$work/install-record"
+  "$(cdhash "$work/moadix-checker")" "$(cdhash "$work/moadix-signer")" > "$work/install-record"
 put 0644 "$work/install-record" "$MOADIX_HOME/install-record"
 if [[ -n "$NEWVER" ]]; then   # 0.9.13: the corpus passed on this Claude Code version in step 1b
   /usr/bin/python3 -I "$HERE/managed/verified_versions.py" add "$VLIST" "$ver" "$cline" > "$work/verified-versions.json" \
@@ -316,6 +326,29 @@ else
   fi
 fi
 
+# ---- 4b. the ledger signer (0.11, item 4) -----------------------------------------
+KC=(); [[ $MODE == dry ]] && KC=("$TEST_KC")
+sigpin=""
+if [[ $UPDATE == 1 && $SIGNER_ROTATE == 0 ]]; then
+  sigpin="$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["env"].get("MOADIX_SIGPUB",""))' "$POLICY")"
+fi
+if [[ -z "$sigpin" ]]; then
+  say "4b/6 Creating the ledger signing key (countersigns every ledger line; verifiable without this Mac)"
+  security delete-generic-password -s moadix-ledger-sig -a operator ${KC[@]+"${KC[@]}"} >/dev/null 2>&1 || true
+  sout="$("$SIGNER" init)" || fail "signer init: $sout"
+  sigpin="$(sed -nE 's/^OK pin=([0-9a-f]{32})$/\1/p' <<<"$sout")"
+  [[ -n "$sigpin" ]] || fail "unexpected signer output"
+  sed -n '/BEGIN PUBLIC KEY/,/END PUBLIC KEY/p' <<<"$sout" > "$work/ledger-sig.pem"
+  fp="$(/usr/bin/python3 -I -c 'import base64,hashlib,sys; b="".join(l for l in open(sys.argv[1]).read().split() if "-" not in l); h=hashlib.sha256(base64.b64decode(b)).hexdigest()[:20]; print("-".join(h[i:i+4] for i in range(0,20,4)))' "$work/ledger-sig.pem")"
+  echo
+  echo "Ledger signing key fingerprint:   $fp"
+  echo "Save it now in your password manager, next to the MOADIX entry. After losing this Mac, restoring a ledger"
+  echo "on a new one asks for it (RESTORE-LEDGER <fingerprint> <code>); a ledger whose fingerprint you did not save"
+  echo "cannot be tied to you."
+  [[ $MODE == real ]] && read -r -p "Press Enter once the fingerprint is saved... " _
+fi
+BACKUP_DIR="$(/usr/bin/python3 -I "$HERE/gate/ledgerbackup.py" --dir)" || fail "could not read the ledger backup folder"
+
 # ---- 5. managed settings --------------------------------------------------------
 say "5/6 Installing managed settings to $POLICY"
 # 0.5.2: the operator's local overlay (outside the repository; docs/INSTALL.md "Local overlay"): production
@@ -333,6 +366,7 @@ else
   echo "No local overlay at $OVERLAY: no protected Firebase projects (firebase project commands are refused), no extra hosts"
 fi
 /usr/bin/python3 "$HERE/managed/render_policy.py" "$HERE/managed/managed-settings.json" "$CC_DIR" "$MOADIX_HOME" "$pin" "${PLUGIN:-none}" \
+  --sigpub "$sigpin" --ledger-backup-dir "$BACKUP_DIR" \
   --overlay "$OVERLAY" --overlay-out "$work/overlay.json" > "$work/managed-settings.json" || fail "could not render the policy"
 put 0644 "$work/overlay.json" "$MOADIX_HOME/gate/config/overlay.json"
 put 0644 "$work/managed-settings.json" "$POLICY"
@@ -341,6 +375,12 @@ put 0644 "$work/managed-settings.json" "$POLICY"
 say "6/6 Checking MOADIX is in effect"
 st="$("$CHECKER" state)" || fail "the checker cannot verify its secrets against the pin: $st"
 echo "checker: $st"
+spub="$("$SIGNER" pubkey)" || fail "the signer cannot verify its key against the pin: $spub"
+echo "signer: public key pinned"
+if [[ $MODE == real ]]; then   # 0.11 (item 4, operator addition 2): the gate can write the backup folder
+  /usr/bin/python3 -I "$MOADIX_HOME/gate/ledgerbackup.py" --probe || echo "WARNING: ledger backups cannot be written \
+yet (above). Recording is never blocked by this; STATUS and the doctor show it until it is fixed."
+fi
 if [[ $MODE == real ]]; then canary="$(mktemp -d "$HOME/moadix-canary.XXXXXX")"; else canary="$(mktemp -d "$(dirname "$CC_DIR")/canary.XXXXXX")"; fi
 git -C "$canary" init -q
 /usr/bin/python3 "$MOADIX_HOME/gate/sdlc_init.py" "$canary" canary >/dev/null

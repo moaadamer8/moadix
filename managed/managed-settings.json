@@ -169,7 +169,8 @@
         "~/.claude.json",
         "__CC_DIR__",
         "~/Library/Keychains",
-        "~/.config/moadix"
+        "~/.config/moadix",
+        "__LEDGER_BACKUP_DIR__"
       ],
       "denyRead": [
         "~/.claude/projects",

@@ -532,6 +532,13 @@ def _opstate_reason(cmd):
              os.path.join(home, ".config", "moadix")}
     if any(f in (cmd or "") for f in forms):
         return "the command names the gate's own state directory (%s: drill dumps, the live-stack registry)" % ops
+    from . import ledgerbackup  # 0.11 (item 4): the ledger backups, written by the gate only (operator addition 1)
+    bd = os.path.realpath(ledgerbackup.backup_dir())
+    forms = {bd, bd.replace(home, "~", 1), bd.replace(home, "$HOME", 1), "com~apple~CloudDocs/MOADIX",
+             "CloudDocs/MOADIX"}
+    if any(f in (cmd or "") for f in forms):
+        return ("the command names the gate's ledger backup folder (%s): only the gate writes there, and bundles are "
+                "never changed or removed by hand from a session" % bd)
     return None
 
 

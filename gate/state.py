@@ -96,10 +96,41 @@ def read_ledger(root):
     return out
 
 
+RESTORE_PENDING = "restored ledger:"  # 0.11 (item 4): the one problem RESTORE-LEDGER may be sent under
+
+
+def _restore_link(b, last):
+    """None when ledger line `b` is a RESTORE-LEDGER continuing closed segment `last`, else the reason."""
+    if not str(b.get("action") or "").startswith("RESTORE-LEDGER"):
+        return "its first line is %r, not the operator's RESTORE-LEDGER" % b.get("action")
+    r = decode_payload(b).get("restore") or {}
+    for k in ("segment", "head_seq", "head_hash", "kid"):
+        if r.get(k) != last.get(k):
+            return "its RESTORE-LEDGER names %s %r, but segment %s has %r" % (k, r.get(k), last.get("segment"),
+                                                                             last.get(k))
+    return None
+
+
 def verify_ledger(root, product_id):
-    """(ok, problems, entries). Checks structure, chain, HMACs and the anchor."""
+    """(ok, problems, entries). Checks structure, chain, HMACs and the anchor. 0.11 (item 4): closed segments
+    (.sdlc/ledger-<n>.jsonl, a ledger restored after the Mac or its key was lost) are verified by public key and hash
+    chain, and the active ledger must begin with the RESTORE-LEDGER that continues the last one; replay numbers the
+    lines on across the segments. A ledger without segments is checked exactly as before."""
+    from . import ledgersig
+    segs = ledgersig.segments(root)
+    closed, offset, last, seg_problems = [], 0, None, []
+    for n in segs:
+        sp, ents, head, kid = ledgersig.verify_segment(root, n, product_id)
+        seg_problems += sp
+        if last is not None and ents:
+            why = _restore_link(ents[0], last)
+            if why:
+                seg_problems.append("segment %d: %s" % (n, why))
+        closed += [dict(b, _segment=n, _raw_seq=b.get("seq"), seq=(b.get("seq") or 0) + offset) for b in ents]
+        offset += len(ents)
+        last = {"segment": n, "head_seq": len(ents), "head_hash": head, "kid": kid}
     lines = read_ledger(root)
-    problems, entries, prev = [], [], "GENESIS"
+    problems, entries, prev = list(seg_problems), [], "GENESIS"
     for i, ln in enumerate(lines, 1):
         if "_malformed" in ln or not all(isinstance(ln.get(k), str) for k in ("body", "hash", "hmac")):
             problems.append("line %d: malformed" % i)
@@ -139,6 +170,16 @@ def verify_ledger(root, product_id):
         if aseq != len(lines) or ahash != prev:
             problems.append("anchor mismatch: Keychain anchor says seq %d, ledger has %d lines%s" % (
                 aseq, len(lines), "" if aseq != len(lines) else " with a different head"))
+    if segs:
+        if not entries:
+            problems.append("%s %d line(s) in %d segment(s) verified by public key %s; nothing changes until the "
+                            "operator sends RESTORE-LEDGER <fingerprint> <code> (the fingerprint saved at install)" % (
+                                RESTORE_PENDING, offset, len(segs), (last or {}).get("kid")))
+        else:
+            why = _restore_link(entries[0], last or {})
+            if why:
+                problems.append("the active ledger does not continue the restored one: %s" % why)
+        entries = closed + [dict(b, _raw_seq=b.get("seq"), seq=(b.get("seq") or 0) + offset) for b in entries]
     return (not problems), problems, entries
 
 

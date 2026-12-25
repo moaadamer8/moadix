@@ -276,6 +276,21 @@ class Decision(object):
         return "Decision(%s, %s)" % ("ALLOW" if self.allow else "DENY", self.klass)
 
 
+def _gate_dirs():
+    """[(real path, class, why)] of folders outside the product that only the gate writes: its operator-state
+    directory (drill dumps, the live-stack registry) and the ledger backup folder (gate/ledgerbackup.py)."""
+    out = []
+    try:
+        from . import ledgerbackup, livestacks
+        out.append((os.path.realpath(livestacks.opstate_dir()), "overlay",
+                    "is the gate's own state outside the product (drill dumps, the live-stack registry)"))
+        out.append((os.path.realpath(ledgerbackup.backup_dir()), "ledger-backup",
+                    "is the gate's ledger backup folder: bundles are written by the gate only, never overwritten"))
+    except Exception:  # noqa: BLE001,S110 - the managed sandbox's denyWrite still covers both
+        pass
+    return out
+
+
 def classify(abspath, root, current_phase_id, foreign=False, phases=None, feature=None, follow_ups=(),
              operate=False):
     """Decision for writing `abspath`. root is the product repo (or None).
@@ -287,6 +302,9 @@ def classify(abspath, root, current_phase_id, foreign=False, phases=None, featur
     open (the product has been released); its record, sdlc/operate/, is writable in every scope from then on."""
     phases = phases or PHASES
     labels = [p[1] for p in phases]
+    for base, klass, why in _gate_dirs():  # 0.11 (items 3, 4): where only the gate writes
+        if abspath == base or abspath.startswith(base + os.sep):
+            return Decision(False, "%s %s" % (abspath, why), klass)
     for pat, klass, why in PROTECTED_EXTERNAL:
         full = _expand(pat)
         if glob_match(full, abspath) or abspath == full.rstrip("/*"):

@@ -68,6 +68,8 @@ COMMANDS = [
     ("STAMP", re.compile(r"^STAMP" + CODE + r"$")),  # 0.9.16: the operator's stamp on evidence the operator made
     ("REVIEW", re.compile(r"^REVIEW " + PH + SCOPE + r"$")),
     ("STATUS", re.compile(r"^STATUS$")),
+    # 0.11 (item 4): continues a ledger restored on a new Mac; the fingerprint is the one saved at install
+    ("RESTORE-LEDGER", re.compile(r"^RESTORE-LEDGER (?P<fp>[0-9A-Fa-f]{4}(?:-?[0-9A-Fa-f]{4}){4})" + CODE + r"$")),
 ]
 # 0.9.1 (Amendment 5 12.4): DECIDE <code>, then one line per inbox item, `D-n <option key>`, in the same message
 DECIDE_RX = re.compile(r"^DECIDE (?P<code>\d{6})(?P<lines>(?:\n[ \t]*D-\d{1,4}[ \t]+[a-z0-9][a-z0-9-]{0,39}[ \t]*)+)$")
@@ -92,6 +94,7 @@ USAGE = {
     "REVIEW": "REVIEW <phase> [HF-<id>]",
     "STATUS": "STATUS",
     "DECIDE": "DECIDE <code>, then one line per item: D-<n> <option>",
+    "RESTORE-LEDGER": "RESTORE-LEDGER <fingerprint> <code>",
 }
 # 0.7.1 (task-tracker MF-4): what each command does, for the README's table, which
 # command_table() generates from USAGE and this map (tests/rel071 checks they agree).
@@ -126,12 +129,14 @@ HELP = {
              "`.sdlc-proposals/stamps.yaml` names, committed and unchanged, is recorded with its sha256, claims and "
              "method, and the provenance audit accepts it at release while its bytes stay the same.",
     "PARK": "Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo.",
+    "RESTORE-LEDGER": "Continues a ledger restored on a new Mac (managed/ledger_restore.py): the fingerprint is the one "
+                      "the installer printed and you saved. Refused unless it matches the restored ledger's key.",
     "DECIDE": "Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per "
               "item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules "
               "of the operator's own command, and reopens a closed phase that is not a mandatory gate.",
 }
 TABLE_ORDER = ("INIT", "STATUS", "REVIEW", "APPROVE", "REOPEN", "WAIVE", "UNWAIVE", "UNCARRY", "PROCEED-PAST",
-               "COLLAPSE", "FEATURE", "HOTFIX", "ADOPT", "STAMP", "DECIDE", "PARK")
+               "COLLAPSE", "FEATURE", "HOTFIX", "ADOPT", "STAMP", "DECIDE", "PARK", "RESTORE-LEDGER")
 
 
 def command_table():
@@ -618,6 +623,66 @@ def _policy_adoption(root, st, label, payload):
     payload["files"] = adopt.payload(root, items)["files"]
     payload["policies"] = norm
     return items, None
+
+
+def _after_record(root):
+    """0.11 (item 4): countersign the new line and write a backup bundle. Neither can undo or block the record."""
+    with contextlib.suppress(Exception):
+        from . import ledgersig
+        ledgersig.countersign(root)
+    with contextlib.suppress(Exception):
+        from . import ledgerbackup
+        ledgerbackup.write(root)
+
+
+def _restore_ledger(root, problems, g, code, message):
+    """0.11 (item 4): RESTORE-LEDGER <fingerprint> <code> continues a ledger restored on a new Mac (a closed
+    segment, verified by public key) with a new segment whose first line names the old one's head and key. Refused
+    unless the restored segment is the only thing the integrity check reports and the fingerprint is the old key's."""
+    from . import inbox, ledgersig
+    segs = ledgersig.segments(root)
+    other = [p for p in problems if not p.startswith(state.RESTORE_PENDING)]
+    why = None
+    if not segs:
+        why = "there is no restored ledger to continue (no .sdlc/ledger-<n>.jsonl); RESTORE-LEDGER follows managed/ledger_restore.py"
+    elif state.read_ledger(root):
+        why = "the restored ledger was already continued (the active ledger has lines)"
+    elif other:
+        why = "the gate state has other integrity problems (%s)" % "; ".join(other)
+    pid = state.load_product(root)["product"]
+    fp = n = head = kid = None
+    count = 0
+    if not why:
+        n = segs[-1]
+        sp, ents, head, kid = ledgersig.verify_segment(root, n, pid)
+        count = len(ents)
+        pem = ledgersig.pems(root).get(kid or "")
+        if sp or not pem:
+            why = "segment %d does not verify (%s)" % (n, "; ".join(sp) or "no public key %s" % kid)
+        else:
+            fp = ledgersig.fingerprint(pem)
+            if ledgersig.norm_fp(g["fp"]) != ledgersig.norm_fp(fp):
+                why = ("the fingerprint %s is not the restored ledger's key (%s). Compare with the one saved at "
+                       "install; a ledger whose fingerprint you did not save cannot be tied to you" % (g["fp"], kid))
+    if why:
+        _burn_all(message)
+        return _ctx("RESTORE-LEDGER NOT recorded: %s. Nothing changed; the code is spent." % why)
+    payload = {"restore": {"segment": n, "head_seq": count, "head_hash": head, "kid": kid, "fingerprint": fp},
+               "source_commit": _git_head(root), "inbox": inbox.head(inbox.read(root)), "rules": state.RULES}
+    rc, out = state.run_checker(["record", "--product", pid, "--action", "RESTORE-LEDGER %s" % fp, "--code", code,
+                                 "--payload-b64", base64.b64encode(json.dumps(payload, sort_keys=True).encode()).decode()])
+    if rc != 0:
+        _burn_all(message)
+        return _ctx("RESTORE-LEDGER NOT recorded: %s. Nothing changed." % _refusal(out))
+    _burn_all(message, keep=code)
+    state.append_line(root, out)
+    _after_record(root)
+    st2, problems2 = state.current_state(root)
+    if not problems2 or all("phase.yaml differs" in p for p in problems2):
+        state.write_phase(root, st2)
+    return _ctx("RESTORE-LEDGER recorded: segment %d (%d lines, key %s, fingerprint %s) continues in a new segment; "
+                "the gate state is current again (phase %s). Tell the operator it was recorded." % (
+                    n, count, kid, fp, st2.get("current_phase")))
 
 
 def _decided(st, label, effect):
@@ -1610,6 +1675,7 @@ def _init(message, g, cwd):
         return _ctx("INIT NOT recorded: %s. Nothing changed (.sdlc/ was not created)." % _refusal(out))
     _burn_all(message, keep=code)
     state.append_line(root, out)
+    _after_record(root)
     st, _ = state.current_state(root)
     state.write_phase(root, st)
     with contextlib.suppress(OSError):
@@ -1854,6 +1920,11 @@ def _handle(hook_input):
             stopped, stext = inbox.stop(root, st)
             if stopped:
                 val += " " + stext
+        with contextlib.suppress(Exception):  # 0.11 (item 4): countersignatures and the ledger backup
+            from . import ledgerbackup, ledgersig
+            sl = ledgersig.status_line(root)
+            val += (" %s." % sl) if sl else ""
+            val += " %s." % ledgerbackup.status_line(root)
         val += ccversion.describe(cc)  # 0.9.13
         from . import doctor  # 0.9.13: the doctor's result, in an installed MOADIX
         val += doctor.status_text()
@@ -1915,6 +1986,8 @@ def _handle(hook_input):
         return _ctx("%s; %s. Relay this to the operator verbatim." % (head, text))
 
     code = g.pop("code")
+    if name == "RESTORE-LEDGER":  # 0.11 (item 4): the one command sent while a restored ledger waits
+        return _restore_ledger(root, problems, g, code, message)
     ww = bool(g.pop("ww", None))
     scopes = {}
     if name == "WAIVE" and not problems:
@@ -2104,7 +2177,7 @@ def _handle(hook_input):
     # code (gate/auto.py): the entries go to .sdlc/auto-signed/<seq>.jsonl, the line signs their sha256.
     from . import auto
     try:
-        countersigned, auto_items = auto.countersign_prepare(root, st["ledger_seq"] + 1)
+        countersigned, auto_items = auto.countersign_prepare(root, len(state.read_ledger(root)) + 1)  # raw seq
     except (state.GateError, OSError) as e:
         _burn_all(message)
         return _ctx("%s NOT recorded: the gate's own pending actions could not be countersigned (%s). Nothing "
@@ -2157,6 +2230,7 @@ def _handle(hook_input):
     state.append_line(root, out)
     if auto_items:
         auto.clear(root, auto_items)
+    _after_record(root)
     if adoption:
         adopt.apply(root, adoption)
         from . import livestacks, stack as _stack  # 0.11 (item 1, D1): every adopted stack is protected

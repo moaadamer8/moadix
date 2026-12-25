@@ -143,6 +143,29 @@ def check_claude(version_how=None, path=None, terminal=False):
     return (why is None), "Claude Code version", ("%s, verified" % vh[0]) if why is None else why
 
 
+def check_signer(home, rec, run=_run):
+    """0.11 (item 4): the ledger signer's code signature and its pinned key (no secret is printed)."""
+    sg = os.path.join(home, "bin", "moadix-signer")
+    if not os.path.isfile(sg):
+        return False, "ledger signer", "no signer at %s (re-run managed/install.sh)" % sg
+    rc, out = run([CODESIGN, "-dvvv", sg])
+    m = re.search(r"^CDHash=([0-9a-f]+)$", out, re.M)
+    if not m or m.group(1) != rec.get("signer_cdhash"):
+        return False, "ledger signer", "CDHash %s is not the installed one" % (m.group(1)[:16] if m else "missing")
+    rc, out = run([sg, "pubkey"])
+    if rc != 0 or "BEGIN PUBLIC KEY" not in out:
+        return False, "ledger signer", "the key does not match its pin: %s (lines are still recorded; they wait " \
+            "for a countersignature)" % out.strip()[:120]
+    return True, "ledger signer", "valid, key pinned"
+
+
+def check_ledger_backup(root):
+    """0.11 (item 4, operator addition 2): the product's last good ledger bundle, and FAILED or OVERDUE."""
+    from gate import ledgerbackup
+    text = ledgerbackup.status_line(root)
+    return ("FAILED" not in text and "OVERDUE" not in text and "none yet" not in text), "ledger backup", text
+
+
 def check_stack(root):
     """0.9.17 (GF-10): None for a product without `stack:`, else (ok, name, detail); never reads the item's value."""
     from gate import stack
@@ -153,9 +176,12 @@ def check_stack(root):
 def checks(home=None, terminal=False, **kw):
     home = home or MOADIX_HOME
     rec = install_record(home)
-    return [check_checker(home, rec, kw.get("run", _run)), check_keychain(home, kw.get("run", _run)),
-            check_policy(home, kw.get("uid_of"), kw.get("env")), check_plugin(rec, kw.get("installed")),
-            check_claude(kw.get("version_how"), kw.get("list_path"), terminal)]
+    out = [check_checker(home, rec, kw.get("run", _run)), check_keychain(home, kw.get("run", _run)),
+           check_policy(home, kw.get("uid_of"), kw.get("env")), check_plugin(rec, kw.get("installed")),
+           check_claude(kw.get("version_how"), kw.get("list_path"), terminal)]
+    if (rec or {}).get("signer_cdhash"):  # 0.11: installs from 0.11 on have the signer
+        out.append(check_signer(home, rec, kw.get("run", _run)))
+    return out
 
 
 def lines(results):
@@ -221,6 +247,7 @@ def main(argv):
         r = check_stack(os.path.realpath(root))
         if r:
             res.append(r)
+        res.append(check_ledger_backup(os.path.realpath(root)))  # 0.11 (item 4)
     out = lines(res)
     print("\n".join(out))
     extra = offer_pin(res, os.path.join(home, "verified-versions.json"), yes=yes)

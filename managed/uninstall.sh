@@ -65,7 +65,7 @@ fi
 
 say "3/4 Keychain items"
 del() { security delete-generic-password -s "$1" ${2:+-a "$2"} ${KC[@]+"${KC[@]}"} >/dev/null 2>&1; }
-for svc in moadix-totp moadix-ledger-key moadix-state; do
+for svc in moadix-totp moadix-ledger-key moadix-state moadix-ledger-sig; do
   if del "$svc" operator; then echo "deleted $svc"; else echo "no $svc"; fi
 done
 n=0; while del moadix-anchor; do n=$((n + 1)); [[ $n -lt 10000 ]] || break; done

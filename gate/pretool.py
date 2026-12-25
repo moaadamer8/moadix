@@ -29,7 +29,7 @@ from . import autoval, bashcls, mainguard, manifest, pathmap, state, verify
 TURN_TOOLS = {"CronCreate", "CronDelete", "ScheduleWakeup", "SendMessage", "ListAgents", "RemoteTrigger"}
 WRITE_TOOLS = {"Write": "file_path", "Edit": "file_path", "MultiEdit": "file_path", "NotebookEdit": "notebook_path"}
 READ_TOOLS = {"Read": "file_path", "Grep": "path", "Glob": "path"}
-GATE_NAMES = re.compile(r"moadix-checker|gate/hook\.py|gate\.(?:opcmd|state|pretool)|MOADIX_HOME|ClaudeCode/moadix")
+GATE_NAMES = re.compile(r"moadix-checker|moadix-signer|gate/hook\.py|gate\.(?:opcmd|state|pretool)|MOADIX_HOME|ClaudeCode/moadix")
 # Protected words for commands the gate cannot see into, each with its class
 # (v1 defect: one reason text for every class). The repo name "moadix" is no
 # longer one of them: it matched this repository's own path, and the gate's

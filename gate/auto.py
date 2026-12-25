@@ -234,6 +234,9 @@ def _append(root, action, payload):
          "payload": dict(payload, rules=state.RULES)}  # 0.10.1: the rules it replays under
     j["hash"] = _hash(j)
     _rewrite(root, pending + [j])
+    with contextlib.suppress(Exception):  # 0.11 (item 4): a bundle off this Mac; never blocks the journal
+        from . import ledgerbackup
+        ledgerbackup.write(root)
     return j
 
 
@@ -282,11 +285,14 @@ def load_signed(root, entries):
         cs = state.decode_payload(e).get("countersigned")
         if cs is None:
             continue
-        if not isinstance(cs, dict) or cs.get("file") != "%s/%d.jsonl" % (SIGNED_DIR, e["seq"]):
+        raw_seq = e.get("_raw_seq", e["seq"])  # 0.11 (item 4): a segment's own numbering and folder
+        if not isinstance(cs, dict) or cs.get("file") != "%s/%d.jsonl" % (SIGNED_DIR, raw_seq):
             problems.append("ledger seq %s: countersigned reference is malformed" % e.get("seq"))
             continue
+        path = signed_path(root, raw_seq) if not e.get("_segment") else os.path.join(
+            root, state.SDLC, "%s-%d" % (SIGNED_DIR, e["_segment"]), "%d.jsonl" % int(raw_seq))
         try:
-            with open(signed_path(root, e["seq"]), "rb") as f:
+            with open(path, "rb") as f:
                 raw = f.read()
         except OSError:
             problems.append("ledger seq %s countersigned %s, which is missing" % (e["seq"], cs["file"]))
@@ -626,6 +632,13 @@ def advance(root):
         with contextlib.suppress(Exception):  # 0.10 (item 7): waiver warnings, expiries and the migration item
             from . import waiverwatch
             waiverwatch.run(root)
+        with contextlib.suppress(Exception):  # 0.11 (item 4): countersign any line still without one (backfill)
+            from . import ledgersig
+            if ledgersig.missing(root):
+                n, _left, _err = ledgersig.countersign(root)
+                if n:
+                    from . import ledgerbackup
+                    ledgerbackup.write(root)
         with contextlib.suppress(Exception):  # 0.11 (item 3, D4, D6): backups due once real users' data arrived
             from . import backup
             backup.watch(root)

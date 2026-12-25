@@ -291,6 +291,13 @@ def run_baseline(tag):
         record(G, "%s -> this gate: a REOPEN it records holds the later closed phases (6, 6b HELD)" % tag,
                " recorded (ledger seq" in ctx and statuses(after, ("6", "6b")) == {"6": "HELD", "6b": "HELD"} and
                after.get("problems") == [], (ctx[-300:], statuses(after, ("5", "6", "6b", "7")), after.get("problems")))
+        sys.path.insert(0, REPO)
+        from gate import ledgersig  # 0.11 (item 4): lines the released gate wrote are countersigned after the update
+        sigs = ledgersig.read_sigs(p)
+        bad = ledgersig.verify_items([(i, ln["hash"], sigs.get(i)) for i, ln in enumerate(E.ledger(p), 1)],
+                                     ledgersig.pems(p))
+        record(G, "%s -> this gate: every line, the released gate's included, is countersigned and verifies by public "
+                  "key" % tag, not ledgersig.missing(p) and not bad, (ledgersig.missing(p), bad[:3]))
         body, pl = E.payload(p, len(E.ledger(p)))
         record(G, "%s -> this gate: ... and the line carries its rules, signed with it" % tag,
                body["action"].startswith("REOPEN 5") and pl.get("rules") == CURRENT_RULES, (body["action"], pl.get("rules")))
