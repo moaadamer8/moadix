@@ -1,6 +1,6 @@
 # Design: round 0.11, safety for real data
 
-Status: **proposed 2026-12-25, waiting for the operator's decisions (section 10).** Branch `release-0.11` from master (0.10.1). Nothing is built until the operator approves. The build is test-first, in the order of section 8.
+Status: **approved by the operator on 2026-12-25, with D1 to D10 as recommended and six additions, written into items 1, 2, 3, 4 and 5 and marked (operator addition).** Branch `release-0.11` from master (0.10.1). Built test-first; items 1 and 2 first because of F1 (operator), then the order of section 8.
 
 ## Goal
 
@@ -57,7 +57,8 @@ Inputs read for this design:
   - it equals a live volume's name;
   - it matches the name pattern `side_door` already uses (`<project>[-_]<service>[-_]n`, `container_name`), or the volume pattern `<project>_<volume>`.
 
-  When Docker cannot be asked (not running, timeout), the hook uses the name patterns, and also refuses any operand made only of hex digits for a destructive verb. Docker is then not running, so this costs nothing real.
+  **When Docker cannot be asked** (not running, timeout, an error), every destructive command is refused, whatever it names (operator addition 6). The refusal says Docker did not answer the hook's question. Docker is then usually not running, so this costs nothing real.
+- **Labels decide, names do not excuse** (operator addition 6). A container or volume whose `com.docker.compose.project` label is a live project is live, whatever its name: `shop-test-db-1` labelled `shop` is protected. The `<name>-test` exception only ever applies to resources whose labels name no live project.
 - **What is refused against a live project or its containers and volumes:**
 
   | Form | Refused | Still allowed |
@@ -127,7 +128,8 @@ Inputs read for this design:
   - `docker image prune -f`;
   - `docker run -v ./tests/fixtures:/f ...`.
 - A second product's live stack (`books`) is protected from a session in `shop`.
-- Docker not answering: the name rules and the hex rule still refuse, and the test-stack commands still pass.
+- Docker not answering: every destructive command is refused, test stacks included; read-only commands (`ps`) still pass.
+- A container named `shop-test-db-1` whose label is project `shop` is refused; a volume `shop-test_dbdata` labelled `shop` is refused.
 - No weakening: `tests/corpus`, `gate2` and rel0917's side-door cases pass unchanged.
 
 ---
@@ -158,6 +160,9 @@ Inputs read for this design:
   - `stop` and `status` are not refused: stopping the stack must always work.
 - **The worker's Docker environment (F1).** The worker sets `DOCKER_CONFIG` to a gate-owned directory (`~/.config/moadix/docker/`, outside the agent's reach). Its `cli-plugins/docker-compose` is a symlink to Docker.app's plugin, and it has no `credsStore`, `proxies` or contexts. Before running, the worker resolves the plugin's real path and refuses unless it lies in a trusted directory (`trusted-bin.yaml`).
 - **The key must not be on disk.** Start refuses while any `.env.keys` file exists in the product tree. An agent-built image could `COPY` it, and the setup in `DESIGN-stack-control.md` already moves it off the disk (decision D3).
+  - **Before the refusal applies** (operator addition 5), the gate checks that the Keychain copy of the key decrypts the stack's env files: it runs `dotenvx get -f <file> --all` in the worker with the Keychain key in the child's environment, and passes only when it exits 0 and no value is still `encrypted:`. The values themselves are discarded unread (only the count of values left encrypted is kept).
+  - When the Keychain copy decrypts, the refusal says: "the Keychain copy of the key works. Save a second copy of `env/.env.keys` in your password manager, then move it off the disk; start runs once no `.env.keys` is in the product".
+  - When it does not decrypt (missing item, wrong key), the refusal says so and tells the operator not to move the file: "the Keychain item does not decrypt env/local.env; store the right key with `security add-generic-password ...` first".
 - **REVIEW and STATUS** show the pinned files and whether each still matches. `/moadix:doctor` shows the same for every product with `stack:`.
 - **Re-ADOPT is cheap.** The agent re-proposes the unchanged `stack:`, and the new digests come from the tree as it is. One ADOPT covers every change since the last one, so the code is needed once before the next start, not once per change.
 
@@ -181,7 +186,7 @@ Inputs read for this design:
   - a remote `include:`;
   - a bind source `../x`;
 - the worker runs Compose through the gate's `DOCKER_CONFIG`, and refuses a plugin symlink that points outside the trusted directories;
-- start is refused while `env/.env.keys` exists;
+- with `env/.env.keys` present and a Keychain key that decrypts the env file, start is refused with the password-manager message; with a key that does not decrypt, the refusal says not to move the file; no decrypted value appears in any output;
 - REVIEW shows the pinned files with `matches` or `changed`;
 - rel0917's stack tests pass unchanged, with the pin added to their fixture's ADOPT;
 - upgrade: a product whose `stack:` was adopted before 0.11 has no `stack_pin`. Its start is refused with "ADOPT stack: again to pin its files (0.11)", once, until the operator ADOPTs.
@@ -220,16 +225,24 @@ Inputs read for this design:
 - **Frequency and RPO:** daily, RPO 24 h
 - **RTO:** 30 min
 - **Retention:** 30 daily, 12 monthly
-- **Where:** off this machine, encrypted (operator's B2 bucket, age-encrypted to the operator's key)
-- **Key holder:** the operator; never in the repository or on the agent's paths
+- **Off-machine copy:** encrypted with age to the operator's key, uploaded to the operator's B2 bucket `shop-backups` by the compose service `backup` (profile `backup`)
+- **Off-machine schedule:** daily at 03:00
+- **Off-machine retention:** 30 daily, 12 monthly
+- **Off-machine list command:** `dotenvx run -f env/local.env -- docker compose -p shop --profile backup run --rm backup-list`
+- **Key holder:** the operator (password manager); never in the repository, on the machine that runs the product, or on the agent's paths
 ```
 
 - **A new deterministic validator, `check-backup-6b`,** checks the section:
   - every field is present;
   - the stores cover every named volume of the stack's Compose files, and every data store of phase 3's data architecture;
   - RTO and RPO are numbers with units;
-  - `Where` is not inside the product;
+  - the off-machine copy is named, encrypted (the method is named), on a location that is not the machine that runs the product, with a schedule, a retention and a key holder (operator addition 3);
   - `none` agrees with the gate's reading.
+- **Evidence of the off-machine copy** (operator addition 3). `check-backups` (the 6b check and the phase-11 check) requires a gate-recorded listing of the off-machine copy, not the agent's word:
+  - the list command is adopted into `stack:` as `offsite`, under the same rules (from the runbook, docker or dotenvx only, the pinned files);
+  - `/moadix:stack offsite` runs it (no code). Its stdout must be JSON lines `{"name", "size", "time"}`. The gate journals `STACK offsite` with the newest copy's name, size and time and the count, never the contents;
+  - the check passes when the newest copy is at most twice the schedule's interval old, is not empty, and its name ends with the encryption the plan names (`.age`, `.gpg`, `.enc`).
+  - **Limit, said plainly:** the gate cannot decrypt the copy, so "encrypted" is attested by the plan, the name and the listing, not proven. The drill proves restore from a fresh dump; restoring from the off-machine copy needs the operator's key, which never reaches the gate.
 
   The gap critic still judges the content (H11).
 - **Products whose 6b closed before 0.11** (task-tracker) may put the same section in `sdlc/11-*.md` instead, so they need no REOPEN 6b. The validator reads both (decision D5).
@@ -245,6 +258,7 @@ Inputs read for this design:
   4. it runs `restore` against the drill project with the dump on stdin. The time taken is recorded;
   5. it runs `verify` on both projects and compares the two outputs. The outputs themselves are never kept or returned (they may hold user data); only whether they are equal, and their sha256;
   6. it removes the drill project (`down -v`, the gate's own command) and deletes the dump.
+  - **Cleanup always runs** (operator addition 3), in a `finally`: on success, on any failed step, on a timeout and on an exception, the gate removes the drill project with its volumes and deletes the dump. A cleanup that itself fails is journaled (`cleanup: failed`, with what remains) and every later drill and start first retries it; STATUS shows it until it succeeds.
 - **The record.** A journal entry `STACK drill`, countersigned like every STACK entry. It holds:
   - the commit and the stack pin's digest;
   - the dump's sha256 and size;
@@ -273,6 +287,9 @@ Inputs read for this design:
   - the dump file is removed;
   - the drill project is removed;
 - a drill whose verify outputs differ fails, and so does one that takes longer than the RTO;
+- a drill whose restore fails, one that times out and one whose verify raises: each removes the drill project and its volumes and deletes the dump; afterwards a search for the fixture's personal-data marker over `.sdlc/`, the drill directory, the product tree and the fake Docker's remaining volumes finds nothing;
+- `check-backups` fails with no `STACK offsite` record, with a newest copy older than twice the schedule, with an empty copy, and with a name that lacks the plan's encryption; it passes with a fresh `.age` copy;
+- the plan check fails without an off-machine copy, schedule, retention or key holder;
 - APPROVE 11 is refused with:
   - a drill older than 30 days;
   - a drill made before a stack-pin change;
@@ -305,16 +322,21 @@ Inputs read for this design:
 - **The countersignatures.** After each `record`, the gate countersigns the new line. It writes `{seq, hash, kid, sig}` to `.sdlc/ledger.sig.jsonl`. Ledger lines are never rewritten.
   - At the 0.11 install, the gate countersigns every existing line of every product. Each line is checked with the checker's HMAC first, so task-tracker's 113 lines become verifiable by public key with no reinstall and no new QR code.
   - If the signer fails, the line is still recorded (the HMAC is unchanged). STATUS then says `N ledger line(s) not yet countersigned`, and the next run fills them in.
-- **The backup bundle.** It is written by the gate after every recorded line and after each journal append, to the destination chosen at install (decision D7: recommended an iCloud Drive folder, which leaves this Mac on its own and keeps 30 days of versions). It is a `tar.gz` holding:
+- **The destination** (D7, operator addition 2) is configurable: `ledger_backup_dir` in the operator's overlay `~/.config/moadix/settings.yaml`. The default is `~/Library/Mobile Documents/com~apple~CloudDocs/MOADIX/ledger-backups`. The agent can neither read nor write the overlay.
+  - **A failed or overdue backup never blocks recording a line.** The bundle is written after the line is recorded; an error is logged in `.sdlc/cache/ledger-backup.json` (time, error, the last good bundle's time and seq).
+  - STATUS and `/moadix:doctor` show `ledger backup: last good <time> (seq n)`, and `FAILED since <time>: <error>` or `OVERDUE` when the last good bundle is older than the head line by more than an hour.
+  - **macOS privacy controls.** Writing into iCloud Drive from the hook process may need the terminal app's Files and Folders access. INSTALL runs, in Terminal, a real write and read-back test through the gate's own code (`gate/ledgerbackup.py --probe`), and doctor repeats it.
+- **The backup bundle.** It is written by the gate after every recorded line and after each journal append. It is a `tar.gz` holding:
   - the ledger, `ledger.sig.jsonl`, `auto.jsonl` and the other journals, `product.yaml`, `config/`, `standing.md`, `inbox.jsonl`, the critic registry, the metrics;
   - every public key in use (each `kid`), and a `MANIFEST.json` with each file's sha256, the head seq and hash, and the MOADIX version.
   - It never includes `.sdlc/cache/` (test logs, stack output), evidence files, any Keychain value, the TOTP secret or the stack's key.
-  - The bundles are kept in rotation: the last 50, plus one a day for 90 days.
-  - The destination is outside the agent's reach: the sandbox `denyWrite`, the path map's protected class, and item 1's bind-mount rule.
+  - **Versioned, never overwritten** (operator addition 1): each bundle is a new file `<product>-seq<head>-<UTC time>.tar.gz`, created with exclusive create (`O_EXCL`); an existing name is never opened for writing. Rotation deletes only old files: the last 50, plus one a day for 90 days.
+  - **The agent cannot write to the folder** (operator addition 1): the installer adds it to the sandbox's `denyWrite` (rendered into the managed settings), the path map classes it as protected for every tool and Bash write, and item 1's rule refuses docker bind mounts and `docker cp` outside the product. Tests prove each.
 - **Restore** (`managed/ledger_restore.py <bundle> <product root>`, run by the operator in Terminal):
   1. It checks the manifest's sha256s and the hash chain (each `prev` is the sha256 of the line before).
   2. It checks every line's countersignature with the public key. Verification needs no secret: the signer's `verify`, or `openssl dgst -sha256 -verify` for an independent check.
   3. It prints the key's fingerprint, to compare with the one the operator saved.
+  - **Stale bundles** (operator addition 1). The fingerprint proves a bundle is genuine, not that it is the latest. Before any code is typed, restore prints the bundle's last line: its seq, date and action, and the newest bundle it can see in the folder. It warns in plain words: "lines recorded after seq n (date) are not in this bundle and would be lost; if a newer bundle exists, restore that one". When a newer bundle for the product is in the folder, it names it and asks for `--older-ok` to go on.
   4. **Same Mac** (the Keychain still holds the HMAC key and the product's anchor): the HMACs are checked too. When the bundle's head equals the Keychain anchor, the restore needs no code. When the anchor is ahead, it says how many lines are missing and refuses: an older bundle must not silently roll the ledger back.
   5. **New Mac** (the key is gone): the restored file becomes a closed segment, `.sdlc/ledger-1.jsonl`, verified by public key only. A fresh install has a new HMAC key and a new signer key. The operator sends one line in chat, `RESTORE-LEDGER <fingerprint> <code>`:
      - it starts a new segment (`ledger.jsonl`, seq 1);
@@ -339,6 +361,10 @@ Inputs read for this design:
   - new-Mac restore on Mac B: the old lines verify by public key with Mac A's keychain removed. STATUS refuses state changes until `RESTORE-LEDGER`. A wrong fingerprint is refused. After the right one, INTEGRITY OK, and replay gives the same phase.yaml as on Mac A. New lines continue at seq 1 of segment 2;
   - an edited line in the restored segment fails its signature, and a dropped line breaks the chain;
   - the signer refuses to countersign a body whose HMAC is wrong;
+  - a stale bundle: restore prints its last seq, date and action and the lost-lines warning before any code; with a newer bundle in the folder it stops without `--older-ok`;
+  - two backups at the same head never overwrite each other; an existing bundle file is never opened for writing;
+  - an agent Write, a Bash write and a docker bind mount into the backup folder are refused;
+  - a backup that fails (folder not writable) does not stop the line from being recorded, and STATUS and doctor show the failure with the last good time;
   - the backfill at install countersigns every line of a v0.10.1 ledger (upgrade suite).
 - **On the real Mac** (INSTALL step, Terminal), once:
   - restore today's task-tracker bundle into a scratch directory;
@@ -373,7 +399,7 @@ Inputs read for this design:
 - **Items filed before 0.11** carry no structured condition. For them:
   - the implicit `phase-current` rule applies (so D-17, D-18 and D-20 are left out today);
   - a non-strict option whose text states a condition counts as "condition not checkable by the gate". That item is left out, with a note that the agent re-files it with a structured condition once it believes the condition holds.
-- **DECIDE itself.** An answer that chooses an option whose condition is not met is refused, and the refusal names the check (decision D8). The burn rule applies, as for every refused line. The ready-made message never offers such a line.
+- **DECIDE itself** (D8, operator addition 4). In a multi-line DECIDE, the lines whose conditions are met are recorded in one ledger line, and the code is spent once for them. A line whose condition is not met is not recorded: its item stays open, and the reply names it with the check that failed. If no line is valid, the whole DECIDE is refused (the burn rule applies). Every other DECIDE refusal (an unknown item, a policy refusal) still refuses the whole message, as today. The ready-made message never offers such a line.
 
 ### 5.2 Every option shows its price, and the recommendation follows from the prices
 
@@ -417,7 +443,7 @@ Inputs read for this design:
 - the message leaves out D-17, D-18 and D-20, naming `phase 10a is not the current phase (8)` for each;
 - filing a proceed-past option whose text says "on a condition" without `condition:` is refused;
 - with `only-fails` met on a fresh result, the item is in the message; when another check fails, it is left out;
-- a DECIDE line choosing a not-met option is refused, naming the check;
+- a DECIDE with three lines, one choosing a not-met option: two answers are recorded in one ledger line, the third item stays open and the reply names it and its check; a DECIDE whose only line is not met is refused;
 - every option line in the message has a `Price:`;
 - D-32's strict price names phase 3 reopened, 4, 5, 6, 6b and 7 held, phase 0 needing `REOPEN 0` with a code, and the 14 findings;
 - strict on a waiver item: after the target re-closes, a held phase that relied on a kept-expired waiver is SUSPECT, never RESTORE;
@@ -516,11 +542,11 @@ The drill, the ledger backups, the countersignatures and the DECIDE prices take 
 |---|---|---|
 | D1 | The hook protects every adopted stack on this Mac (a registry in `~/.config/moadix`), or only the session product's | **Every stack.** onlineMarket and task-tracker on one Mac must not reach each other's data |
 | D2 | A stack build that receives values from the environment (build args or secrets): pin its Dockerfile and its whole build context, or refuse it at ADOPT | **Refuse.** Pinning the context would mean a fresh ADOPT on every app commit, and pinning only the Dockerfile is not enough, because a `RUN` can execute any context file. Builds do not need runtime secrets. task-tracker's builds receive none |
-| D3 | `/moadix:stack start` refuses while a `.env.keys` file exists in the product tree | **Yes.** An agent-built image could copy it. The stack setup already moves it off the disk |
+| D3 | `/moadix:stack start` refuses while a `.env.keys` file exists in the product tree | **Yes** (approved; the gate first checks the Keychain copy decrypts, and the refusal tells the operator to save a second copy first) |
 | D4 | When real data arrives in a released exempt product: block the next feature's APPROVE 11 until the drill passes, and only list it for a hotfix release | **Yes.** A hotfix must not wait on a drill, and a feature can |
 | D5 | Products whose 6b closed before 0.11 may put the backup plan in `sdlc/11-*.md` instead of reopening 6b | **Yes.** It spares task-tracker a REOPEN 6b, with its preview, its code and its holds. New products put it in 6b |
 | D6 | After real data arrives: an fyi item every 90 days when the last drill is older, with no code (the agent runs it) | **Yes, 90 days.** Shorter if you want: it costs no code |
-| D7 | Where the ledger bundles go | **An iCloud Drive folder** (it leaves this Mac on its own, with 30 days of versions). A Time Machine disk or another folder you name also works; the restore is the same |
-| D8 | DECIDE refuses an answer whose option condition is not met (the burn rule applies), or records it | **Refuse.** Recording it would write a proceed-past on facts that are not true. The ready-made message never offers such a line, so the refusal is reached only by hand |
+| D7 | Where the ledger bundles go | **A configurable folder, iCloud Drive by default** (approved; versioned bundles, agent cannot write, stale-bundle warning, Terminal write test, failures shown and never blocking) |
+| D8 | DECIDE and an answer whose option condition is not met | **Approved as amended:** the valid lines are recorded, the unmet line stays open and is named; no valid line refuses the DECIDE |
 | D9 | Recommendation by consequence: never past a security, privacy or tenant finding, a BLOCKER or a policy; otherwise the smaller price (mandatory gates, then codes, then phases), with strict on a tie | **Yes.** It answers D-32's case. Strict stays the recommendation whenever security is involved |
 | D10 | The ledger countersignature uses a separate signer binary, keeping the checker unchanged (and so the HMAC key, the QR code and every existing ledger), or a new checker with key escrow | **The separate signer.** A new checker means a new HMAC key today (F4), and escrowing the HMAC key would put the key that can forge history in a file. The signer can sign only lines the checker already signed |
