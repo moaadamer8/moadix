@@ -452,8 +452,16 @@ def test_doors():
         "dotenvx run -f ./env/local.env --no-native -- printenv",
         'sh -c "docker inspect %s-app-1"' % PROJ,
     ]
+    from gate import bashcls, stack as gstack
     for cmd in deny:
         d, why = E.pretool(p, "Bash", {"command": cmd})
+        if "outside the sandbox" in (why or ""):
+            # 0.11 (F8): the main-branch guard now refuses an unsandboxed command with anything around it before the
+            # stack rule runs; the stack rule must still refuse the form on its own
+            own = gstack.side_door(bashcls.analyse(cmd, os.path.realpath(p)), os.path.realpath(p), cmd)
+            record(G, "refused once stack: is adopted: %s (main-branch guard first; the stack rule alone too)" % cmd,
+                   d == "deny" and bool(own) and ("stack" in own or "SI-3" in own), (why, own))
+            continue
         record(G, "refused once stack: is adopted: %s" % cmd, d == "deny" and ("stack" in why or "SI-3" in why), why)
     allow = [
         "docker compose -p %s-test exec db env" % PROJ,
