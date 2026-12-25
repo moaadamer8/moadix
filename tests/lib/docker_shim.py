@@ -7,6 +7,7 @@ projects that are not fixtures, records a guard violation (the suite fails):
   * `-p/--project-name` (or COMPOSE_PROJECT_NAME) must start with "moadixfx";
   * every `-f/--file` must be inside the fixture base.
 Behaviour for fixture projects, driven by files next to this shim:
+  ps/volume ls --format   print ps.tsv / volumes.tsv (exit 1 when docker-down exists)
   stop          exit 0, or exit 1 when fail-stop exists
   anything else print counts.json[last argv] (an integer), or exit 1
 """
@@ -46,6 +47,19 @@ def main():
         violation("; ".join(bad) + " :: " + " ".join(argv))
         print("docker shim: refused: " + "; ".join(bad), file=sys.stderr)
         return 1
+    # 0.11 (item 1): the hook asks which containers and volumes are live, by label. ps.tsv and volumes.tsv hold the
+    # answers (tab-separated, as the --format asks); docker-down makes the engine not answer.
+    if (argv[:1] == ["ps"] or argv[:2] == ["volume", "ls"]) and "--format" in argv:
+        if os.path.exists(os.path.join(HERE, "docker-down")):
+            print("Cannot connect to the Docker daemon (shim: docker-down)", file=sys.stderr)
+            return 1
+        name = "ps.tsv" if argv[0] == "ps" else "volumes.tsv"
+        try:
+            with open(os.path.join(HERE, name)) as f:
+                sys.stdout.write(f.read())
+        except OSError:
+            pass
+        return 0
     if "stop" in argv or "down" in argv:
         return 1 if os.path.exists(os.path.join(HERE, "fail-stop")) else 0
     try:
