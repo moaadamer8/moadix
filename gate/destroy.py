@@ -523,9 +523,24 @@ def _compose_reason(argv, env, ccwd, root, live):
     return None
 
 
+def _opstate_reason(cmd):
+    """0.11 (item 3): a command naming the gate's own state directory (drill dumps, the registry) is refused."""
+    from . import livestacks
+    ops = os.path.realpath(livestacks.opstate_dir())
+    home = os.path.realpath(os.path.expanduser("~"))
+    forms = {ops, ops.replace(home, "~", 1), ops.replace(home, "$HOME", 1), "~/.config/moadix", "$HOME/.config/moadix",
+             os.path.join(home, ".config", "moadix")}
+    if any(f in (cmd or "") for f in forms):
+        return "the command names the gate's own state directory (%s: drill dumps, the live-stack registry)" % ops
+    return None
+
+
 def check(a, cwd, cmd=""):
     """The refusal for a Bash command (bashcls.analyse result), or None."""
     from . import state
+    why = _opstate_reason(cmd)
+    if why:
+        return why
     verbs = {c[0] for c in a.get("commands") or []}
     if not ({"docker", "podman", "docker-compose"} & verbs) and not re.search(r"\b(?:docker|podman)\b", cmd or ""):
         return None

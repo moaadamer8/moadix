@@ -48,13 +48,18 @@ import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
 FIXTURE = os.path.exists(os.path.join(HERE, "_testguard.py"))
-VERBS = ("start", "stop", "restart", "status")
+VERBS = ("start", "stop", "restart", "status", "drill", "offsite")  # 0.11 (item 3): drill, offsite
 PROGRAMS = ("docker", "dotenvx")
 SHELLS = {"sh", "bash", "zsh", "dash", "ksh", "fish", "csh", "tcsh", "env", "xargs"}
 COMPOSE_SUBS = ("up", "stop", "start", "restart", "down", "ps")
-ROLE_SUBS = {"start": ("up", "start"), "stop": ("stop", "down"), "status": ("ps",)}
-KEYS = ("project", "start", "stop", "status", "secrets", "ready")
-TIMEOUTS = {"start": 600, "stop": 120, "status": 30}
+ROLE_SUBS = {"start": ("up", "start"), "stop": ("stop", "down"), "status": ("ps",),
+             # 0.11 (item 3): the backup roles run a command inside a service, never a shell of the agent's
+             "backup": ("exec", "run"), "restore": ("exec", "run"), "verify": ("exec", "run"), "offsite": ("run", "exec")}
+BACKUP_ROLES = ("backup", "restore", "verify", "offsite")
+ROLES = ("start", "stop", "status") + BACKUP_ROLES
+KEYS = ("project", "start", "stop", "status", "secrets", "ready") + BACKUP_ROLES
+TIMEOUTS = {"start": 600, "stop": 120, "status": 30, "backup": 1800, "restore": 1800, "verify": 300, "offsite": 120}
+EXEC_OPTS = {"exec": ("-T", "--no-TTY"), "run": ("--rm", "-T", "--no-TTY", "--no-deps")}
 MAX_STARTS = 30
 TAIL_LINES = 40
 TAIL_BYTES = 8000
@@ -164,7 +169,22 @@ def _compose(argv, what, project, role):
     if i >= len(argv):
         raise SpecError("%s: no Compose subcommand" % what)
     sub, rest = argv[i], argv[i + 1:]
-    if sub not in COMPOSE_SUBS:
+    if role in BACKUP_ROLES and sub in ("exec", "run"):
+        opts = []
+        for a in rest:
+            if not a.startswith("-"):
+                break
+            opts.append(a)
+        bad = [a for a in opts if a not in EXEC_OPTS[sub]]
+        if bad:
+            raise SpecError("%s: `compose %s` takes only %s here (got %s)" % (what, sub, ", ".join(EXEC_OPTS[sub]), bad[0]))
+        if sub == "exec" and not ({"-T", "--no-TTY"} & set(opts)):
+            raise SpecError("%s: `compose exec` needs -T (no terminal: the gate reads its output as data)" % what)
+        if sub == "run" and "--rm" not in opts:
+            raise SpecError("%s: `compose run` needs --rm (no container is left behind)" % what)
+        if len(rest) <= len(opts) + 1:
+            raise SpecError("%s: `compose %s` names a service and the command to run in it" % (what, sub))
+    elif sub not in COMPOSE_SUBS:
         raise SpecError("%s: the Compose subcommand %r is not allowed (only up, stop, start, restart, down without "
                         "-v, and ps; never exec, config, cp, run or logs)" % (what, sub))
     if sub not in ROLE_SUBS[role]:
@@ -254,10 +274,16 @@ def validate(doc, root=None, st=None):
                         "has its own" % project)
     dirs = _trusted_dirs()
     spec = {"project": project, "files": []}
-    for role in ("start", "stop", "status"):
+    for role in ROLES:
+        if role in BACKUP_ROLES and doc.get(role) is None:
+            continue
         argv, files = _command(doc.get(role), "stack.%s" % role, project, role, dirs)
         spec[role] = argv
         spec["files"] += [f for f in files if f not in spec["files"]]
+    have = [r for r in ("backup", "restore", "verify") if r in spec]
+    if have and len(have) != 3:
+        raise SpecError("stack: backup, restore and verify come together (the drill runs all three); missing %s" %
+                        ", ".join(r for r in ("backup", "restore", "verify") if r not in spec))
     secrets = doc.get("secrets")
     if not isinstance(secrets, list) or not secrets:
         raise SpecError("stack.secrets must list the one Keychain secret: the dotenvx private key")
@@ -273,7 +299,7 @@ def validate(doc, root=None, st=None):
                         "DOTENV_PRIVATE_KEY_<ENV>); the passwords stay encrypted in the env file" % env)
     if not SERVICE.match(svc):
         raise SpecError("stack.secrets[0].keychain %r is not a plain Keychain service name" % svc)
-    if not any(spec[r][0] == "dotenvx" for r in ("start", "stop", "status")):
+    if not any(spec[r][0] == "dotenvx" for r in ("start", "stop", "status") if r in spec):
         raise SpecError("stack.secrets names the dotenvx key, but no command runs dotenvx")
     spec["secrets"] = [{"env": env, "keychain": svc}]
     ready = doc.get("ready")
@@ -283,10 +309,18 @@ def validate(doc, root=None, st=None):
         spec["ready"] = ready
     if root is not None:
         cmds, where = runbook(root, st)
-        for role in ("start", "stop", "status"):
-            if spec[role] not in cmds:
-                raise SpecError("stack.%s (%s) is not a command of the approved 6b runbook (%s), compared after "
-                                "removing `-fk env/.env.keys`" % (role, " ".join(spec[role]), where))
+        for role in ROLES:
+            if role not in spec:
+                continue
+            if spec[role] in cmds:
+                continue
+            if role in BACKUP_ROLES:  # D5: a product whose 6b closed before 0.11 writes its plan in sdlc/11-*.md
+                c11, w11 = release_plan_commands(root)
+                if spec[role] in c11:
+                    continue
+                where = "%s, nor %s" % (where, w11)
+            raise SpecError("stack.%s (%s) is not a command of the approved 6b runbook (%s), compared after "
+                            "removing `-fk env/.env.keys`" % (role, " ".join(spec[role]), where))
     return spec
 
 
@@ -366,6 +400,20 @@ def runbook(root, st=None):
                            timeout=20)
         cmds += runbook_commands(q.stdout)
     return cmds, "%s at 6b's approved commit %s" % (", ".join(docs), commit[:12])
+
+
+def release_plan_commands(root):
+    """(commands, where) of the committed sdlc/11-*.md documents at HEAD (decision D5: the backup plan of a product
+    whose 6b closed before 0.11)."""
+    from . import state
+    p = subprocess.run([state.GIT, "-C", root, "ls-tree", "--name-only", "HEAD", "sdlc/"], capture_output=True,
+                       text=True, timeout=20)
+    docs = [x for x in p.stdout.splitlines() if re.match(r"^sdlc/11-[^/]*\.md$", x)]
+    cmds = []
+    for d in docs:
+        q = subprocess.run([state.GIT, "-C", root, "show", "HEAD:%s" % d], capture_output=True, text=True, timeout=20)
+        cmds += runbook_commands(q.stdout)
+    return cmds, "%s at HEAD" % (", ".join(docs) or "no sdlc/11-*.md")
 
 
 # ---------------------------------------------------------------- the adopted spec
@@ -497,10 +545,16 @@ def start(cwd, args):
             return "/moadix:stack: the gate state failed its integrity check"
         verb = (args or "").strip()
         if verb not in VERBS:
-            return "/moadix:stack takes one verb: start, stop, restart or status (got %r)" % verb
+            return "/moadix:stack takes one verb: start, stop, restart, status, drill or offsite (got %r)" % verb
         _spec, why = load(root)
         if why:
             return "/moadix:stack: " + why
+        need = {"drill": ("backup", "restore", "verify"), "offsite": ("offsite",)}.get(verb, ())
+        missing = [r for r in need if r not in _spec]
+        if missing:
+            return ("/moadix:stack %s: the adopted stack: has no %s command; the agent proposes it from the backup "
+                    "plan's commands (sdlc/06b-*.md, or sdlc/11-*.md) and the operator ADOPTs it" % (
+                        verb, " and ".join(missing)))
         from . import livestacks  # 0.11 (item 1, D1): the hook protects every adopted stack on this Mac
         livestacks.register(root, _spec["project"])
         os.makedirs(os.path.dirname(cache_path(root)), exist_ok=True)
@@ -513,7 +567,7 @@ def start(cwd, args):
             if old.get("status") == "running" and _alive(old.get("pid")):
                 return ("/moadix:stack: a stack command is running (%s, started %s); one at a time: read "
                         ".sdlc/cache/stack.json until its status is not running" % (old.get("verb"), old.get("started")))
-            if verb in ("start", "restart"):
+            if verb in ("start", "restart", "drill"):
                 why = _phase_ok(st)
                 if why:
                     return "/moadix:stack %s: %s" % (verb, why)
@@ -686,6 +740,13 @@ def _journal(root, verb, payload):
     from . import auto
     with auto._locked(root):
         auto._append(root, "STACK %s" % verb, payload)
+    if verb == "drill":  # 0.11 (item 3): .sdlc/backup/drills.md, rendered from the records
+        with contextlib.suppress(Exception):
+            from . import backup, state
+            d = os.path.join(root, state.SDLC, "backup")
+            os.makedirs(d, exist_ok=True)
+            with open(os.path.join(d, "drills.md"), "w") as f:
+                f.write(backup.drills_md(state.current_state(root)[0]))
     with contextlib.suppress(Exception):  # the registry is rendered from the state; it never blocks the record
         from . import inbox, state
         inbox.render(root, state.current_state(root)[0])
@@ -725,7 +786,7 @@ def work(root, verb):
                                             s["keychain"], pid, setup_command(s["keychain"], pid)))
             payload["error"] = "keychain item missing"
         dcfg, derr = docker_config() if not missing else (None, None)
-        keys = _keys_on_disk(root) if not missing and verb in ("start", "restart") else []
+        keys = _keys_on_disk(root) if not missing and verb in ("start", "restart", "drill") else []
         if not missing and derr:
             doc.update(exit=None, error=derr)
             payload["error"] = "docker settings"
@@ -746,8 +807,28 @@ def work(root, verb):
                 payload["error"] = "env-keys on disk; keychain key does not decrypt"
         if missing or derr or keys:
             pass
+        elif verb in ("drill", "offsite"):  # 0.11 (item 3)
+            env["DOCKER_CONFIG"] = dcfg
+            from . import drill as _drill
+            upd, pupd, texts = (_drill.run if verb == "drill" else _drill.offsite)(root, spec, env, pid)
+            del env
+            text = "\n".join(texts)
+            withheld = holds_secret(text, values)
+            doc.update(upd)
+            payload.update(pupd)
+            if withheld:
+                doc.update(output_withheld=True, output="output withheld: it contained a secret")
+                payload["withheld"] = True
+            else:
+                doc["output"] = check_exec.bounded(text, lines=TAIL_LINES, nbytes=TAIL_BYTES)
         else:
             env["DOCKER_CONFIG"] = dcfg
+            if verb in ("start", "restart") and "backup" in spec:  # 0.11 (item 3): an earlier drill's leftovers
+                from . import drill as _drill
+                with contextlib.suppress(Exception):
+                    _ok, _t = _drill.retry_cleanup(root, spec, env, pid)
+                    if _t:
+                        payload["drill_cleanup"] = _t
             dirs = _trusted_dirs()
             steps, outs, rc = [], [], None
             for step in (("stop", "start") if verb == "restart" else (verb,)):
@@ -813,6 +894,14 @@ def status_text(root):
         out += " " + " ".join(ln + "." for ln in stackpin.status_lines(root))
     except Exception as e:  # noqa: BLE001
         out += " stack pin: could not be read (%s)." % e
+    with contextlib.suppress(Exception):  # 0.11 (item 3): a drill's cleanup that failed, until it succeeds
+        from . import drill, livestacks
+        left = os.path.join(livestacks.opstate_dir(), "drill", product_id(root) or "product", drill.STATE)
+        if os.path.exists(left):
+            with open(left) as f:
+                lo = json.load(f)
+            out += (" A restore drill's cleanup failed: the scratch project %s (with its volumes) or its dump is "
+                    "still there; the next drill or start retries it." % lo.get("project"))
     return out
 
 

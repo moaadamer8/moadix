@@ -190,7 +190,7 @@ def _build_reaches_env(build, top_secrets):
 def compute(root, spec, strict=True):
     """{"files": [{path, sha256, why, tracked}], "commit": HEAD}, or PinError for what ADOPT refuses."""
     root = os.path.realpath(root)
-    roles = [spec[r] for r in ("start", "stop", "status") if spec.get(r)]
+    roles = [spec[r] for r in ("start", "stop", "status", "backup", "restore", "verify", "offsite") if spec.get(r)]
     found = {}  # rel -> why
 
     def add(rel, why):

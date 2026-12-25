@@ -626,6 +626,9 @@ def advance(root):
         with contextlib.suppress(Exception):  # 0.10 (item 7): waiver warnings, expiries and the migration item
             from . import waiverwatch
             waiverwatch.run(root)
+        with contextlib.suppress(Exception):  # 0.11 (item 3, D4, D6): backups due once real users' data arrived
+            from . import backup
+            backup.watch(root)
         with contextlib.suppress(Exception):  # 0.10 (item 4): a revoked acceptance is an open item again
             from . import appetite
             appetite.refile_revoked(root)

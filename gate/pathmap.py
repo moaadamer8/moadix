@@ -244,6 +244,14 @@ def read_protected(path, cwd=None):
         for n in names:
             if rx.search(n):
                 return "%s %s" % (n, why)
+    try:  # 0.11 (item 3): the gate's own state outside the product (drill dumps, the live-stack registry)
+        from . import livestacks
+        ops = os.path.realpath(livestacks.opstate_dir())
+        for cand in (full, os.path.expanduser(path)):
+            if cand == ops or cand.startswith(ops + "/"):
+                return "%s is the gate's own state (drill dumps, the live-stack registry)" % cand
+    except Exception:  # noqa: BLE001,S110 - the managed Read() rules still cover ~/.config/moadix
+        pass
     for d, why in READ_PROTECTED_DIRS:
         base = _expand(d)
         for cand in (full, os.path.expanduser(path)):

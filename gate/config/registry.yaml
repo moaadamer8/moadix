@@ -1247,6 +1247,26 @@ components:
     args:
       - --phase
       - 11
+# 0.11 (item 3): backups of product data. 6b: the plan (exempt without real users' data); 11: the plan, the gate's
+# listing of the off-machine copy and a restore drill the gate ran (gate/backup.py)
+  - id: check-backup-6b
+    kind: validator
+    scope: both
+    phase: 6b
+    status: active
+    module: check_backup
+    args:
+      - --phase
+      - 6b
+  - id: check-backup-drill
+    kind: validator
+    scope: both
+    phase: 11
+    status: active
+    module: check_backup
+    args:
+      - --phase
+      - 11
 # 0.9.11 (Amendment 4 section 1): the hotfix lane. A hotfix (HOTFIX <id> <code>) runs only the validators of scope
 # hotfix: phase HF (HF1 to HF6: the brief, the failing test, the limits, the tests and regression, the security
 # delta on the whole tree, phase 7's reviewers), its release (HF7, as phase 11) and its follow-up (HF8, phase 12).

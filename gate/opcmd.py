@@ -698,7 +698,7 @@ def _decide_gate(root, st, answers, payload, message):
                 reopen_items.append(did)
                 issues[issue] = n + 1
             continue
-        if eff == "strict":
+        if eff == "strict" or (eff == "other" and it.get("kind") == "fyi"):  # 0.11: an fyi's `noted` changes nothing
             continue
         if eff in ("renew", "renew-all"):  # 0.10 (item 7): 30 more days, through the checks of WAIVE
             for wid in it.get("waivers") or []:
