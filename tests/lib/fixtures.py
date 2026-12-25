@@ -62,6 +62,11 @@ class Env(object):
         shutil.copy(os.path.join(LIB, "stub_signer.py"), sgn)
         os.chmod(sgn, 0o755)
         sh([sgn, "init"])
+        # 0.11 (F8): the managed policy's stand-in, with only the template's sandbox block (the hook reads
+        # sandbox.excludedCommands from it; no plugin key, so plugin drift is unchanged)
+        tpl = json.load(open(os.path.join(REPO, "managed", "managed-settings.json")))
+        with open(os.path.join(os.path.dirname(self.home), "managed-settings.json"), "w") as f:
+            json.dump({"sandbox": {"excludedCommands": tpl["sandbox"]["excludedCommands"]}}, f)
         self.secret = base64.b32encode(os.urandom(20)).decode().rstrip("=")
         with open(os.path.join(self.home, "bin", "stub", "secrets.json"), "w") as f:
             json.dump({"totp": self.secret, "key": os.urandom(32).hex()}, f)

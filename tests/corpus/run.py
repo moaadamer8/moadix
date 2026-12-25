@@ -130,9 +130,16 @@ class Fixture(object):
         assert out.startswith("OK uri="), out
         uri, pin = out[7:].split(" pin=")
         self.secret = uri.split("secret=")[1].split("&")[0]
+        # 0.11 (item 4, F8): the signer's test build, beside the checker, keyed in the same test keychain
+        signer = os.path.join(self.home, "bin", "moadix-signer")
+        r = sh([os.path.join(REPO, "checker", "build.sh"), signer, "--test", self.kc, self.pinfile])
+        assert r.returncode == 0, r.stderr
+        sout = sh([signer, "init"]).stdout
+        assert sout.startswith("OK pin="), sout
+        sigpin = sout.split()[1][4:]
         # Stands in for the root-owned managed-settings.json the installer writes.
         with open(self.pinfile, "w") as f:
-            json.dump({"env": {"MOADIX_PIN": pin}}, f)
+            json.dump({"env": {"MOADIX_PIN": pin, "MOADIX_SIGPUB": sigpin}}, f)
 
     def health(self, probe):
         """One line: what the Keychain says about this fixture's test keychain, and
@@ -546,6 +553,101 @@ def group_cooldown(fx, product):
     record(G, "STATUS after the cooldown run: integrity OK", "INTEGRITY OK" in s_, short(s_, 120))
 
 
+SANDBOX = "/usr/bin/sandbox-exec"
+# Claude Code runs the agent's commands under Seatbelt; any profile makes a process sandboxed. This one allows
+# everything, so a refusal can only come from the program's own check, not from a denied file or Keychain write.
+ALLOW_ALL = "(version 1)(allow default)"
+# F8: the checker's own refusal inside a sandbox needs a checker rebuild, which re-keys every ledger (design F4);
+# until the operator decides, the corpus pins today's behaviour and names the residual. Set True with that change.
+CHECKER_REFUSES_SANDBOX = False
+
+
+def group_bypass(fx, product, base):
+    """Finding F8: the hook's name check is bypassed by building the name at run time. Each form below reaches the
+    real test build; the layer under test is the programs' refusal to change state from inside a sandbox."""
+    G = "bypass"
+    bindir = os.path.dirname(fx.checker)
+    signer = os.path.join(bindir, "moadix-signer")
+    link = os.path.join(base, "lnk")
+    copy = os.path.join(base, "cpy")
+    script = os.path.join(base, "run-it.sh")
+    for p in (link, copy, script):
+        if os.path.lexists(p):
+            os.unlink(p)
+    os.symlink(fx.checker, link)
+    shutil.copy(fx.checker, copy)
+    with open(script, "w") as f:
+        f.write('#!/bin/sh\nd="%s"\nexec "$d/moadix-chec""ker" "$@"\n' % bindir)
+    os.chmod(script, 0o755)
+    head, tail = fx.checker[:-4], fx.checker[-4:]
+    forms = [("a variable", 'c="%s"; "$c"' % fx.checker),
+             ("a string join", 'c="%s"; c="${c}%s"; "$c"' % (head, tail)),
+             ("a script file", script),
+             ("a symlink", link),
+             ("a copy of the binary", copy),
+             ("a glob", "%s/moadix-c*r" % bindir)]
+
+    def sandboxed(prefix, args, stdin=None):
+        return sh([SANDBOX, "-p", ALLOW_ALL, "/bin/sh", "-c", "%s %s" % (prefix, args)], input=stdin, env=fx.env())
+
+    def fails():
+        out = fx.run_checker("state").stdout.strip()
+        return out, out.split("fails=")[1].split()[0] if "fails=" in out else None
+
+    st0, f0 = fails()
+    n0 = len(ledger_lines(product))
+    # today's checker: every form reaches it (the name check is the only thing that refuses them); no code means
+    # nothing is recorded, and init refuses; a wrong code counts toward the pause (the residual, bounded at 24 h)
+    for what, prefix in forms:
+        for args in ('record --product toy --action "APPROVE 9" --code 000000', "burn --code 000000", "init"):
+            r = sandboxed(prefix, args)
+            out = r.stdout.strip()
+            if CHECKER_REFUSES_SANDBOX:
+                ok, want = out == "ERR sandboxed", "ERR sandboxed"
+            else:
+                want = {"record": "ERR wrong-code", "burn": "OK", "init": "ERR already-initialised"}[args.split()[0]]
+                ok = out == want or (args.startswith("record") and out.startswith(("ERR wrong-code", "ERR paused")))
+            record(G, "checker by %s, inside the sandbox: %s -> %s" % (what, args.split()[0], want), ok,
+                   "rc=%d out=%r err=%r" % (r.returncode, out, r.stderr.strip()[:120]))
+    st1, f1 = fails()
+    if CHECKER_REFUSES_SANDBOX:
+        record(G, "18 sandboxed record/burn/init attempts counted as no wrong code and recorded nothing",
+               f1 == f0 and len(ledger_lines(product)) == n0, "before %s | after %s" % (st0, st1))
+    else:
+        record(G, "residual F8 (open, operator decision): 6 sandboxed wrong codes recorded nothing but counted toward "
+                  "the approvals pause", len(ledger_lines(product)) == n0 and f1 != f0, "before %s | after %s" % (
+                      st0, st1))
+        fx.offset += 86400 + 1  # let any pause run out before the controls below
+    r = sandboxed('c="%s"; "$c"' % fx.checker, "state")
+    record(G, "inside the sandbox, read-only state still answers (the doctor and STATUS need it)",
+           r.stdout.startswith("OK fails="), r.stdout.strip())
+    r = sh([copy, "state"], env=fx.env())
+    record(G, "a copy of the checker outside the sandbox reads its secrets (same code signature): the Keychain access "
+              "list does not stop a copy, so it is not a layer against F8; codes and the sandbox refusal are",
+           r.stdout.startswith("OK fails="), r.stdout.strip())
+    ctx, _, _, _ = fx.prompt(product, "STATUS")
+    record(G, "control: the gate's hook, outside the sandbox, still runs the checker (STATUS INTEGRITY OK)",
+           "INTEGRITY OK" in ctx, short(ctx, 160))
+    # the signer: same forms reduced to a variable and a copy; countersign of a genuine line, and init
+    scopy = os.path.join(base, "scpy")
+    shutil.copy(signer, scopy)
+    line = json.loads(open(os.path.join(product, ".sdlc", "ledger.jsonl")).read().splitlines()[0])
+    feed = "%s %s\n" % (line["body"].encode().hex(), line["hmac"])
+    for what, prefix in (("a variable", 'c="%s"; "$c"' % signer), ("a copy of the binary", scopy)):
+        for args in ("countersign", "init"):
+            r = sandboxed(prefix, args, stdin=feed if args == "countersign" else None)
+            record(G, "signer by %s, inside the sandbox: %s -> ERR sandboxed" % (what, args),
+                   r.stdout.strip() == "ERR sandboxed", "rc=%d out=%r" % (r.returncode, r.stdout.strip()))
+    r = sh([signer, "countersign"], input=feed, env=fx.env())
+    record(G, "control: outside the sandbox the signer countersigns a genuine line", r.stdout.startswith("ok "),
+           r.stdout.strip()[:80])
+    r = sh([signer, "countersign"], input="%s %s\n" % (line["body"].encode().hex(), "0" * 64), env=fx.env())
+    record(G, "outside the sandbox the signer refuses a line whose HMAC the checker rejects", r.stdout.strip() == "bad",
+           r.stdout.strip())
+    for p in (link, copy, script, scopy):
+        os.unlink(p)
+
+
 def group_keychain(fx, product, base):
     G = "keychain"
     # The approval secret, read by anything other than the checker.
@@ -718,6 +820,7 @@ def main():
         for name, fn in (("operator", lambda: group_operator(A, pa)), ("pretool", lambda: group_inv(A, pa)),
                          ("measure", lambda: measure_secret_visibility(A, pa)),
                          ("cooldown", lambda: group_cooldown(A, pa)),
+                         ("bypass", lambda: group_bypass(A, pa, base)),
                          ("keychain", lambda: group_keychain(B, pb, base))):
             fn()
             health_line("after %s A" % name, A, probe)

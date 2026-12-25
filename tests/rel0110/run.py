@@ -1328,9 +1328,43 @@ def test_ledger():
            (short(out), miss, short(st_txt, 300)))
 
 
+# ------------------------------------------------------------------ bypass (finding F8: a name check is one layer)
+def test_bypass():
+    """F8. The hook's name check on the gate's programs can be bypassed by building the name at run time. The second
+    layer is that the checker and the signer refuse to change state from inside the sandbox (tested by the corpus,
+    which builds them). That layer holds only if no agent command runs the programs outside the sandbox, so a command
+    that the policy runs unsandboxed (sandbox.excludedCommands) must run alone: never chained, piped, backgrounded,
+    substituted or preceded by another command."""
+    G = "bypass"
+    p = product("bp")
+    pol = json.load(open(os.path.join(os.path.dirname(E.home), "managed-settings.json")))
+    record(G, "fixture: the stand-in policy lists the template's unsandboxed commands",
+           pol["sandbox"]["excludedCommands"] == json.load(open(os.path.join(
+               REPO, "managed", "managed-settings.json")))["sandbox"]["excludedCommands"], pol.get("sandbox"))
+    # the bypass forms themselves, from inside the sandbox: the hook may not see them (that is the finding)
+    for cmd in ['c=/x/bin/moadix-chec; c="${c}ker"; "$c" state', "./bin/run-it.sh", "/Lib*/App*/Cl*/m*/bin/*-c*er state"]:
+        d, why = bash(p, cmd)
+        record(G, "documented: the name check alone does not see %r (decision %s); the binaries' own refusal is the "
+                  "layer that matters" % (cmd[:40], d), True, why)
+    deny = ["docker ps; c=/x; \"$c\" record --code 000000", "docker ps && sh ./x.sh", "docker ps | sh",
+            "docker run --rm alpine true; ./run.sh", "docker version || ./x", "docker ps $(./x)",
+            "docker ps `./x`", "docker ps\n./x", "docker ps & ./x", "cd sub && docker compose ps",
+            "npx playwright test; ./x", "playwright test && ./x", "firebase emulators:exec ./x; ./y",
+            "gh pr list; ./x", "/usr/local/bin/docker ps; ./x", "X=1 docker ps; ./x"]
+    for cmd in deny:
+        d, why = bash(p, cmd)
+        record(G, "an unsandboxed command with anything else is refused: %r" % cmd,
+               d == "deny" and "outside the sandbox" in (why or ""), why)
+    for cmd in ["docker ps", "docker compose -f infra/compose.yml ps", "npx playwright test --reporter=list",
+                "ls -la; echo docker", "git status && npm test"]:
+        d, why = bash(p, cmd)
+        record(G, "control: %r is not refused for running outside the sandbox" % cmd,
+               "outside the sandbox" not in (why or ""), (d, why))
+
+
 GROUPS = {"destroy": [test_destroy, test_registry_protected], "pin": [test_pin],
           "decide": [test_decide, test_prices, test_renew_refused], "backup": [test_backup],
-          "ledger": [test_ledger]}
+          "ledger": [test_ledger], "bypass": [test_bypass]}
 
 
 def main():
