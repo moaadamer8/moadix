@@ -88,6 +88,7 @@ Open Claude Code in a product's git repo and type these **as the whole message**
 | `STAMP <code>` | Stamps evidence the operator made (a Lighthouse run signed in, a Firefox or Safari check): each file `.sdlc-proposals/stamps.yaml` names, committed and unchanged, is recorded with its sha256, claims and method, and the provenance audit accepts it at release while its bytes stay the same. |
 | `DECIDE <code>, then one line per item: D-<n> <option>` | Answers the decision inbox (`.sdlc/DECISIONS-PENDING.md`) in one batch: one `D-n <option>` line per item, under one code. Items not named stay open. An answer that relaxes a choice is held to the rules of the operator's own command, and reopens a closed phase that is not a mandatory gate. |
 | `PARK <code>` | Stops the product's stack (the declared `park:` commands, else the root compose file or live.compose), records the counts and tags the repo. |
+| `RESTORE-LEDGER <fingerprint> <code>` | Continues a ledger restored on a new Mac (managed/ledger_restore.py): the fingerprint is the one the installer printed and you saved. Refused unless it matches the restored ledger's key. |
 <!-- end of generated table -->
 
 The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is ready. That never changes gate state.

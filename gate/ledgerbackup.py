@@ -44,10 +44,25 @@ OVERDUE_S = 3600
 NAME = re.compile(r"^(?P<product>[A-Za-z0-9_.-]+)-seq(?P<seq>\d+)-(?P<ts>\d{8}T\d{6}Z)(?:-(?P<n>\d+))?\.tar\.gz$")
 
 
-def settings():
+def _fixture():
+    """A test fixture: the gate copy carries the test guard, or the test process imported it (an in-process unit
+    test of the repository's gate). Either way the operator's own settings and iCloud Drive are never touched."""
+    from . import stack
+    return stack.FIXTURE or "_testguard" in sys.modules
+
+
+def _opstate():
+    """The operator-state directory; in any fixture the fixture's own, never ~/.config/moadix."""
     from . import livestacks
+    if _fixture():
+        return os.environ.get("MOADIX_FIXTURE_OPSTATE") or os.path.join(
+            os.environ.get("MOADIX_GUARD_ROOT") or "/nonexistent-fixture-base", "opstate")
+    return livestacks.opstate_dir()
+
+
+def settings():
     from .v1 import hlib
-    p = os.path.join(livestacks.opstate_dir(), "settings.yaml")
+    p = os.path.join(_opstate(), "settings.yaml")
     try:
         return hlib.load_yaml(p) or {}
     except Exception:  # noqa: BLE001 - no overlay: the defaults
@@ -55,12 +70,11 @@ def settings():
 
 
 def backup_dir():
-    from . import livestacks, stack
     d = settings().get("ledger_backup_dir")
     if d:
         return os.path.expanduser(str(d))
-    if stack.FIXTURE:  # a fixture never writes to the operator's iCloud Drive
-        return os.path.join(livestacks.opstate_dir(), "ledger-backups")
+    if _fixture():  # a fixture never writes to the operator's iCloud Drive
+        return os.path.join(_opstate(), "ledger-backups")
     return os.path.expanduser(DEFAULT_DIR)
 
 

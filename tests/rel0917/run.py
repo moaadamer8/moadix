@@ -315,7 +315,8 @@ def test_run():
     result(p)
     record(G, "the key is not in the hook's reply", SECRET not in json.dumps(out) + err, (out, err))
     d, why = stack(p, "explode")
-    record(G, "an unknown verb is refused, naming the four", d == "deny" and "start, stop, restart or status" in why, why)
+    record(G, "an unknown verb is refused, naming the six (0.11 adds drill and offsite)", d == "deny" and
+           "start, stop, restart, status, drill or offsite" in why, why)
 
 
 def test_withheld():

@@ -233,6 +233,10 @@ def write_all(p, files):
 def released_product(name, pid):
     p = E.repo(name, docs=("00-brd.md",))
     write_all(p, PRODUCT_DOCS)
+    # 0.11 (item 3): a product that holds no customer personal data and takes no payment is exempt from the
+    # backup plan and drill; these products test the merge, not backups
+    E.write(p, "sdlc/00-brd.md", open(os.path.join(p, "sdlc", "00-brd.md")).read() + NO_DATA_BRD)
+    E.write(p, "sdlc/0/COVERAGE.md", NO_MONEY_COVERAGE)
     E.write(p, ".gitignore", "node_modules/\n")
     E.commit(p, "product docs")
     E.init(p, pid)   # greenfield: documents only, no code yet
@@ -386,11 +390,17 @@ SERVER_JS = "\n".join(["const http = require('http');", "const port = process.en
                        "const db = process.env.DATABASE_URL;", "http.createServer().listen(port);", ""])
 
 
+NO_DATA_BRD = "\n- **Customer personal data:** none\n"
+NO_MONEY_COVERAGE = "# Coverage\n\n- B22: N/A: the product takes no payment of any kind\n"
+
+
 def baseline_docs(cite="src/app.js:3-6"):
     return {
+        "sdlc/0/COVERAGE.md": NO_MONEY_COVERAGE,  # 0.11 (item 3): exempt from backups, as released_product
         "sdlc/00-brd.md": "# BRD (as-is): notes\n\n- **Target Platform Ruling:** WEB\n- **Size:** M\n\n## Purpose\n\n"
                           "Stores notes (src/app.js:1-9).\n\n## Users\n\nVisitors on port 4173 (src/server.js:2).\n\n"
-                          "## Business Goals\n\n| ID | Goal | Evidence |\n|---|---|---|\n| BG-1 | Keep a visitor's notes | %s |\n" % cite,
+                          "## Business Goals\n\n| ID | Goal | Evidence |\n|---|---|---|\n| BG-1 | Keep a visitor's notes | %s |\n" % cite
+                          + NO_DATA_BRD,
         "sdlc/02-prd.md": "# PRD (as-is)\n\n### US-001 — Save a note\n\n- **BRD goal:** BG-1\n- **Priority:** must\n"
                           "- **Implemented in:** %s\n"
                           "- **AC-1:** When the visitor submits a note, the system shall store it (code: src/app.js:5).\n"
