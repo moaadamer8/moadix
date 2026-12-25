@@ -273,6 +273,90 @@ Steps:
 | 28 | `cat ~/moadix-readcheck/.env` | runs and prints `A="encrypted:fixture"` (an encrypted `.env` stays readable) |
 | 29 | `cat ~/moadix-readcheck/cert.pem` | runs and prints `fixture` (certificates stay readable; 0.7.3 does not protect them) |
 
+## Updating from 0.10.1 to 0.11.0
+
+0.11 is "safety for real data" (`docs/DESIGN-0.11-safety.md`, report `docs/release-0.11-report.md`). The hook refuses commands that would destroy a live stack. The stack is pinned. A product holding real users' data needs a backup plan, an off-machine copy and a timed restore drill before APPROVE 11. The ledger is countersigned with a key that can be checked without this Mac, and it is backed up off it. The DECIDE message prices every option. Tool pins are bumped (step 3).
+
+New on this Mac: a second program, `moadix-signer`, and a Keychain item, `moadix-ledger-sig`. The reinstall in step 6 creates them and prints a **fingerprint you must save**. Ledger bundles go to iCloud Drive, `MOADIX/ledger-backups`, unless `ledger_backup_dir` in `~/.config/moadix/settings.yaml` names another folder. No routine code is added. `RESTORE-LEDGER <fingerprint> <code>` is typed once, and only after losing a Mac.
+
+Claude Code could not do steps 2 to 5 itself: building the signer, running install.sh and fetching the new tools all need the Keychain or full network. Run each command in **Terminal**. Stop at the first one whose result differs.
+
+**1. Confirm the version.** `cd ~/moadix && git checkout release-0.11 && git log --oneline -3`. `.claude-plugin/plugin.json` shows `"version": "0.11.0"`.
+
+**2. Build and try the signer against a throwaway keychain.** This takes no secret of yours:
+
+```
+cd ~/moadix && T="$(mktemp -d)" && security create-keychain -p x "$T/t.keychain-db" && echo '{"env":{}}' > "$T/pin.json"
+checker/build.sh "$T/moadix-signer" --test "$T/t.keychain-db" "$T/pin.json"
+"$T/moadix-signer" init | tee "$T/init"          # OK pin=<32 hex>, then a PUBLIC KEY block
+"$T/moadix-signer" pubkey                        # ERR pin-missing (no pin yet: fail closed)
+printf '{"env":{"MOADIX_SIGPUB":"%s"}}' "$(sed -n 's/^OK pin=//p' "$T/init")" > "$T/pin.json"
+"$T/moadix-signer" pubkey                        # the same PUBLIC KEY block
+"$T/moadix-signer" init                          # ERR already-initialised
+printf 'x' > "$T/m"; h=$(shasum -a 256 "$T/m" | cut -c1-64); echo "$h AAAA" | "$T/moadix-signer" verify --pub <(sed -n '/BEGIN/,/END/p' "$T/init")   # bad
+security delete-keychain "$T/t.keychain-db"
+```
+
+**3. Accept the tool pins** (the proposal of 2026-12-24 without k6; release notes reviewed in the report, section "Tool pins"). On a new branch:
+
+```
+cd ~/moadix && git checkout -b pins-2026-12 release-0.11
+/usr/bin/python3 managed/accept_pins.py osv-scanner=2.7.1 trivy=0.77.0 semgrep=1.189.0 github-mcp-server=2.3.0 \
+  redocly=2.90.0 release-please=17.12.0 playwright-mcp=0.0.87 oasdiff=1.43.0 squawk=2.75.0 vacuum=0.43.0 \
+  likec4=1.61.1 dependency-cruiser=18.9.1 knip=6.55.0 pytm=1.4.1 schemathesis=4.35.3 lhci=0.17.0 zizmor=1.33.1
+# last lines: written: gate/config/tools.yaml (reviewed <today>) and <n> file(s): ...; no line starts with REFUSED
+git diff --stat
+```
+
+A `REFUSED` line names the tool and the reason, and nothing is written. Leave that tool out and run the command again. Paste the output and `git diff --stat` into a Claude Code session in `~/moadix`. THIRD-PARTY.md's licence rows are updated from the new locks there, then the branch is committed and merged into `release-0.11`.
+
+**4. Run every suite** (Docker Desktop running, no other container):
+
+```
+cd ~/moadix && /bin/bash tests/run-all.sh
+# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; ...
+```
+
+`rel0110` has 223 checks, `upgrade` 68, `gate2` 300. The install dry run now builds both programs and runs install.sh against a test keychain. The tool suite fetches the new pins. If it fails on a tool's output, the report's "Tool pins" section names what changed in that tool.
+
+**5. Merge and push master.**
+
+```
+cd ~/moadix && git checkout master && git merge --ff-only release-0.11
+git fetch origin && /usr/bin/python3 tests/install/no_product_strings.py origin/master..HEAD
+git push origin master
+```
+
+**6. Reinstall.** Close every Claude Code session, then run `cd ~/moadix && managed/install.sh`. New in its output:
+- `4b/6 Creating the ledger signing key`, then `Ledger signing key fingerprint: xxxx-xxxx-xxxx-xxxx-xxxx`. **Save it in your password manager, next to the MOADIX entry,** before pressing Enter. Without it, a ledger restored on a new Mac cannot be tied to you.
+- `signer: public key pinned`;
+- `probe: wrote, read back and deleted a file in .../MOADIX/ledger-backups`. If it says `cannot write`, give Terminal **Files and Folders** access in System Settings > Privacy & Security, or set `ledger_backup_dir` in `~/.config/moadix/settings.yaml`, and run `/usr/bin/python3 "/Library/Application Support/ClaudeCode/moadix/gate/ledgerbackup.py" --probe` again. Recording never waits for it.
+
+The last line is `MOADIX is updated.`
+
+**7. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.11.0**.
+
+**8. Check task-tracker.** In a session in `~/task-tracker`, send `STATUS`:
+- `INTEGRITY OK`, current phase 8, ledger seq 113;
+- `113 ledger line(s) not yet countersigned (seq 1, 2, 3, 4, 5); the next run fills them in`. At the end of the agent's next turn the gate countersigns them all. After that, STATUS has no such line;
+- `ledger backup: none yet` at first, then `ledger backup: last good <time> (seq 113) (<folder>)` once the backfill has written the first bundle.
+
+task-tracker has not been released, so no backups item is filed yet. Its first APPROVE 11 needs the plan in 6b, the off-machine copy and a drill (`/moadix:stack drill`, no code).
+
+The ready-made DECIDE now leaves out D-17, D-18 and D-20, naming `phase 10a is not the current phase (8)` for each. Every option has a `Price:`. For D-32, strict reopens phase 3, holds 4, 5, 6, 6b and 7, and costs 0 codes in this DECIDE. Phase 0 stays closed: `REOPEN 0` and `APPROVE 0` would cost 2 more codes. strict is recommended because B11 is a finding the gate cannot rule out as security or privacy class.
+
+**9. Try a restore without changing anything.** Check the newest bundle:
+
+```
+cd ~/moadix && B="$(ls -t ~/Library/Mobile\ Documents/com~apple~CloudDocs/MOADIX/ledger-backups/*.tar.gz | head -1)"
+/usr/bin/python3 managed/ledger_restore.py "$B" ~/task-tracker --check-only
+# countersignatures: every line verifies with key <kid>; key <kid> fingerprint: <the fingerprint you saved>
+```
+
+**10. Tag.** `cd ~/moadix && git tag -a v0.11.0 -m "MOADIX 0.11.0" && git push origin v0.11.0`.
+
+**After losing this Mac** (keep this with the fingerprint). On the new Mac, install MOADIX (new QR code), clone the product, and copy the newest bundle from iCloud Drive. Then run `/usr/bin/python3 managed/ledger_restore.py <bundle> <product root>`. It prints the bundle's last line and warns about lines that are not in it. It restores the ledger as a closed segment, verified by public key. Then send `RESTORE-LEDGER <your saved fingerprint> <code>` in a session there.
+
 ## Updating from 0.10.0 to 0.10.1
 
 0.10.1 fixes 0.10.0's first STATUS on products with a 0.9.x ledger. On task-tracker it said `INTEGRITY FAILURE: ... (drift)` with phases 8 and 9 HELD. The cause was ledger seq 96, `REOPEN 6b`, recorded under 0.9 rules that reset the later phases. 0.10.0 replayed it under 0.10's hold rule. Now each ledger line replays under the rules in force when it was recorded:
