@@ -288,9 +288,12 @@ def test_destroy():
         record(G, "refused (F1, Compose file): %s" % cmd, d == "deny", why or "(allowed)")
     for cmd in ("docker run --rm -v ./src:/s alpine ls", "docker cp abc:/x ./src/x.txt",
                 "docker run --rm -v %s/m:/m alpine true" % os.path.realpath(os.environ.get("TMPDIR") or "/tmp"),
-                "docker compose up -d"):
+                "docker compose -p moadixfx-plain-test up -d"):
         d, why = bash(r, cmd)
         record(G, "still allowed in a product without a stack: %s" % cmd, d != "deny", why)
+    d, why = bash(r, "docker compose up -d")
+    record(G, "D1: while stacks are adopted on this Mac, a destructive Compose command without -p is refused in "
+              "every product, naming -p", d == "deny" and "-p" in why, why or "(allowed)")
     # labels decide; Docker not answering refuses destruction
     docker_down(True)
     try:
@@ -322,8 +325,252 @@ def test_registry_protected():
         record(G, "the live-stack registry is not writable by the agent: %s" % short(json.dumps(ti), 90),
                d == "deny", why or "(allowed)")
 
+# ------------------------------------------------------------------ pin (item 2)
+DIGEST = "sha256:" + "ab" * 32
+PIN_COMPOSE = """name: {p}
+include:
+  - compose.inc.yaml
+services:
+  db:
+    build:
+      context: .
+      dockerfile: db.Dockerfile
+    volumes:
+      - dbdata:/var/lib/postgresql
+      - ./db-init/01.sql:/docker-entrypoint-initdb.d/01.sql:ro
+  app:
+    build: .
+    env_file: app.env
+volumes:
+  dbdata:
+"""
+PIN_INC = "services:\n  cache:\n    image: redis@%s\n" % DIGEST
 
-GROUPS = {"destroy": [test_destroy, test_registry_protected]}
+
+def stack_result(p, wait=True):
+    path = os.path.join(p, SD, "cache", "stack.json")
+    doc = None
+    for _ in range(240 if wait else 1):
+        try:
+            doc = json.load(open(path))
+        except (OSError, ValueError):
+            doc = None
+        if doc and doc.get("status") != "running":
+            return doc
+        time.sleep(0.25)
+    return doc
+
+
+def run_stack(p, verb):
+    d, why = E.pretool(p, "Skill", {"skill": "moadix:stack", "args": verb})
+    if d == "deny":
+        return d, why, None
+    return d, why, stack_result(p)
+
+
+def ledger_payloads(p):
+    out = []
+    for ln in E.ledger(p):
+        body = json.loads(ln["body"])
+        out.append((body["action"], json.loads(base64.b64decode(body.get("payload_b64") or "") or b"{}")))
+    return out
+
+
+def pin_product(name, runbook_extra=""):
+    proj = "moadixfx-" + name
+    rb = RUNBOOK.format(name=name, dx=DX % proj) + runbook_extra.format(dx=DX % proj)
+    files = {"sdlc/06b-provisioning.md": rb, "compose.yaml": PIN_COMPOSE.format(p=proj),
+             "compose.inc.yaml": PIN_INC, "app.env": "LOG_LEVEL=info\n", "db-init/01.sql": "create role app;\n",
+             "Dockerfile": "FROM scratch\n", "db.Dockerfile": "FROM postgres@%s\n" % DIGEST,
+             "env/local.env": "DOTENV_PUBLIC_KEY_LOCAL=pub\nAPP_DB_PASSWORD=encrypted:x\n",
+             ".gitignore": "docker-compose.override.yml\n.env\n*.env.keys\n.env.keys\n", "src/app.ts": "x\n"}
+    p = product(name, "7", files=files)
+    E.write(p, "docker-compose.override.yml", "services:\n  app:\n    environment:\n      TERMS_VERSION: '1'\n")
+    E.write(p, ".env", "APP_PORT=3000\n")
+    return p, proj
+
+
+def test_pin():
+    G = "pin"
+    keychain({"moadix-stack/pinfx": SECRET, "moadix-stack/pin2fx": SECRET, "moadix-stack/pin3fx": SECRET})
+    p, P = pin_product("pin")
+    out = adopt(p, stack_yaml(P))
+    record(G, "fixture: stack: adopted", "recorded" in out.lower(), out)
+    pls = [pl for a, pl in ledger_payloads(p) if a.startswith("ADOPT")]
+    pin = next((f.get("stack_pin") for f in (pls[-1].get("files") if pls else []) if f.get("stack_pin")), None)
+    paths = {f["path"]: f for f in (pin or {}).get("files") or []}
+    want = ["compose.yaml", "docker-compose.override.yml", ".env", "env/local.env", "compose.inc.yaml", "app.env",
+            "db-init/01.sql"]
+    record(G, "the ADOPT line's signed payload pins every file Compose reads (%s)" % ", ".join(want),
+           all(w in paths and paths[w].get("sha256") for w in want), sorted(paths))
+    record(G, "ignored files are pinned and marked untracked (the override, .env)",
+           paths.get("docker-compose.override.yml", {}).get("tracked") is False and
+           paths.get(".env", {}).get("tracked") is False, paths.get("docker-compose.override.yml"))
+    record(G, "each pinned file says why it is in the set", all(f.get("why") for f in paths.values()), paths)
+    d, why, doc = run_stack(p, "start")
+    record(G, "start runs when every pinned file matches", d != "deny" and doc and doc.get("exit") == 0,
+           why or doc)
+    changes = [("compose.yaml", True, PIN_COMPOSE.format(p=P) + "# changed\n"),
+               ("docker-compose.override.yml", False, "services:\n  app:\n    environment:\n      X: '2'\n"),
+               (".env", False, "APP_PORT=3001\n"),
+               ("compose.inc.yaml", True, PIN_INC + "# changed\n"),
+               ("app.env", True, "LOG_LEVEL=debug\n"),
+               ("db-init/01.sql", True, "drop table users;\n"),
+               ("env/local.env", True, "DOTENV_PUBLIC_KEY_LOCAL=pub\nAPP_DB_PASSWORD=encrypted:x\n"
+                                       "COMPOSE_FILE=evil.yaml\n")]
+    for rel, tracked, text in changes:
+        orig = open(os.path.join(p, rel)).read()
+        E.write(p, rel, text)
+        if tracked:
+            E.commit(p, "change %s" % rel)
+        d, why, doc = run_stack(p, "start")
+        record(G, "start is refused after a change to %s%s, naming it" % (rel, "" if tracked else
+                                                                           " (ignored by git, tree clean)"),
+               d == "deny" and rel in why and "ADOPT" in why, why or doc)
+        if rel == "compose.yaml":
+            d2, why2, doc2 = run_stack(p, "stop")
+            record(G, "stop still runs with a changed pinned file", d2 != "deny" and doc2 and doc2.get("exit") == 0,
+                   why2 or doc2)
+            d3, why3, doc3 = run_stack(p, "status")
+            record(G, "status still runs with a changed pinned file", d3 != "deny" and doc3 and
+                   doc3.get("exit") == 0, why3 or doc3)
+        E.write(p, rel, orig)
+        if tracked:
+            E.commit(p, "restore %s" % rel)
+    d, why, doc = run_stack(p, "start")
+    record(G, "with every file back as pinned, start runs again", d != "deny" and doc and doc.get("exit") == 0,
+           why or doc)
+    E.write(p, "compose.override.yaml", "services:\n  app:\n    environment:\n      Y: '1'\n")
+    E.write(p, ".gitignore", open(os.path.join(p, ".gitignore")).read() + "compose.override.yaml\n")
+    E.commit(p, "ignore the new override")
+    d, why, doc = run_stack(p, "start")
+    record(G, "a new override file Compose would now read refuses the start", d == "deny" and
+           "compose.override.yaml" in why and "new" in why, why or doc)
+    out = adopt(p, stack_yaml(P))
+    d, why, doc = run_stack(p, "start")
+    record(G, "a fresh ADOPT (unchanged stack: text) on the changed tree lets start run", "recorded" in out.lower()
+           and d != "deny" and doc and doc.get("exit") == 0, (out, why, doc))
+    calls = [json.loads(x) for x in open(os.path.join(E.shim, "dotenvx-calls.log")).read().splitlines() if x]
+    last = [c for c in calls if "up" in c["argv"]][-1]
+    record(G, "the worker runs Compose with the gate's own DOCKER_CONFIG (F1)", "DOCKER_CONFIG" in last["env"],
+           last["env"])
+    cfg = os.path.join(E.base, "opstate", "docker", "config.json")
+    record(G, "the gate's Docker config holds no credsStore, proxies or contexts", os.path.exists(cfg) and
+           open(cfg).read().strip() == "{}", open(cfg).read() if os.path.exists(cfg) else "missing")
+    st = E.prompt(p, "STATUS")
+    record(G, "STATUS shows the pinned files and whether each matches", "stack pin" in st and "matches" in st,
+           short(st, 2000))
+    # ADOPT refusals
+    variants = """
+- **Build-arg variant:** `{dx} up -d --build --wait`
+- **No-build variant:** `{dx} up -d --wait`
+"""
+    q, Q = pin_product("pin2", variants)
+    bad = [
+        ("a build arg taken from the environment", "compose.yaml", PIN_COMPOSE.format(p=Q).replace(
+            "    build: .\n", "    build:\n      context: .\n      args:\n        PW: ${APP_DB_PASSWORD}\n"),
+         None, "build arg"),
+        ("a build secret from the environment", "compose.yaml", PIN_COMPOSE.format(p=Q).replace(
+            "    build: .\n", "    build:\n      context: .\n      secrets: [pw]\n") +
+         "secrets:\n  pw:\n    environment: APP_DB_PASSWORD\n", None, "environment"),
+        ("an image by tag without a digest", "compose.inc.yaml", "services:\n  cache:\n    image: redis:7\n", None,
+         "digest"),
+        ("a remote include", "compose.inc.yaml", "include:\n  - https://example.com/x.yaml\nservices: {}\n", None,
+         "remote"),
+        ("a bind source outside the product", "compose.inc.yaml",
+         "services:\n  cache:\n    image: redis@%s\n    volumes:\n      - ../x:/x\n" % DIGEST, None, "outside"),
+        ("`up` without --build while a service builds", None, None,
+         cmdline("up -d --wait", Q), "--build"),
+    ]
+    for what, rel, text, start, word in bad:
+        saved = {}
+        if rel:
+            saved[rel] = open(os.path.join(q, rel)).read()
+            E.write(q, rel, text)
+            E.commit(q, what)
+        out = adopt(q, stack_yaml(Q, start=start))
+        record(G, "ADOPT refuses %s" % what, "recorded" not in out.lower() and word.lower() in out.lower(), out)
+        for r2, t2 in saved.items():
+            E.write(q, r2, t2)
+            E.commit(q, "restore")
+    out = adopt(q, stack_yaml(Q))
+    record(G, "control: the same product's plain stack: is adopted", "recorded" in out.lower(), out)
+    # .env.keys and the Keychain check (D3, operator addition 5)
+    good = hashlib.sha256(SECRET.encode()).hexdigest()
+    with open(os.path.join(E.shim, "dotenvx-valid-key"), "w") as f:
+        f.write(good)
+    E.write(q, "env/.env.keys", "DOTENV_PRIVATE_KEY_LOCAL=%s\n" % SECRET)
+    d, why, doc = run_stack(q, "start")
+    err = (doc or {}).get("error") or ""
+    record(G, ".env.keys on the disk and a Keychain key that decrypts: nothing runs, and the reply says to save a "
+              "second copy in a password manager first", d != "deny" and doc and doc.get("exit") is None and
+           "password manager" in err and "works" in err, why or doc)
+    with open(os.path.join(E.shim, "dotenvx-valid-key"), "w") as f:
+        f.write("0" * 64)
+    d, why, doc = run_stack(q, "start")
+    err = (doc or {}).get("error") or ""
+    record(G, ".env.keys on the disk and a Keychain key that does not decrypt: the reply says not to move the file",
+           doc and doc.get("exit") is None and "does NOT decrypt" in err and "do not move" in err, why or doc)
+    leaks = []
+    for root in (q, E.shim):
+        for dp, dns, fns in os.walk(root):
+            dns[:] = [x for x in dns if x != ".git"]
+            for fn in fns:
+                fp = os.path.join(dp, fn)
+                if fn in ("dotenvx-calls.log",):
+                    continue
+                try:
+                    if b"PLAIN-MARKER" in open(fp, "rb").read():
+                        leaks.append(fp)
+                except OSError:
+                    pass
+    record(G, "no decrypted value reaches any file (stack.json, the log, the journal, the product)", not leaks, leaks)
+    os.unlink(os.path.join(q, "env", ".env.keys"))
+    d, why, doc = run_stack(q, "start")
+    record(G, "with .env.keys moved off the disk, start runs", d != "deny" and doc and doc.get("exit") == 0,
+           why or doc)
+    # the plugin link (F1)
+    plugdir = os.path.join(E.base, "trusted-plugins")
+    os.makedirs(plugdir, exist_ok=True)
+    plug = os.path.join(plugdir, "docker-compose")
+    with open(plug, "w") as f:
+        f.write("#!/bin/sh\nexit 0\n")
+    os.chmod(plug, 0o755)
+    tb = os.path.join(E.home, "gate", "config", "trusted-bin.yaml")
+    tb_orig = open(tb).read()
+    with open(tb, "a") as f:
+        f.write("plugin_dirs:\n  - %s\n" % plugdir)
+    link = os.path.join(E.base, "opstate", "docker", "cli-plugins", "docker-compose")
+    try:
+        if os.path.lexists(link):
+            os.unlink(link)
+        evil = os.path.join(E.base, "evil-compose")
+        with open(evil, "w") as f:
+            f.write("#!/bin/sh\nexit 0\n")
+        os.symlink(evil, link)
+        d, why, doc = run_stack(q, "start")
+        record(G, "a Compose plugin link pointing outside the trusted plugin directories refuses the run",
+               doc and doc.get("exit") is None and "outside the trusted plugin" in (doc.get("error") or ""),
+               why or doc)
+        os.unlink(link)
+        d, why, doc = run_stack(q, "start")
+        record(G, "the worker links the trusted plugin itself and runs", doc and doc.get("exit") == 0 and
+               os.path.realpath(link) == os.path.realpath(plug), why or doc)
+    finally:
+        with open(tb, "w") as f:
+            f.write(tb_orig)
+    # upgrade: a stack adopted before 0.11 (no pin) asks for one ADOPT
+    r, R = pin_product("pin3")
+    out = adopt(r, stack_yaml(R))
+    last = [pl for a, pl in ledger_payloads(r) if a.startswith("ADOPT")][-1]
+    files = [dict((k, v) for k, v in f.items() if k != "stack_pin") for f in last["files"]]
+    stub_line(r, "pin3fx", "ADOPT", {"files": files})
+    d, why, doc = run_stack(r, "start")
+    record(G, "a stack: adopted before 0.11 (no pin in its ADOPT line) is refused with the one-time ADOPT",
+           d == "deny" and "before MOADIX 0.11" in why, why or doc)
+
+
+GROUPS = {"destroy": [test_destroy, test_registry_protected], "pin": [test_pin]}
 
 
 def main():
