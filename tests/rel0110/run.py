@@ -780,9 +780,19 @@ def test_prices():
            sorted(mg.get("phases") or []) == ["0", "3", "5", "7"], mg)
     msg = inbox.decide_message(p, cur(p)) or ""
     sect = msg.split("- %s " % mg["id"], 1)[-1]
-    record(G, "D-32: strict's price names phase 3 reopened, the held phases, and phase 0 as a mandatory gate (2 codes)",
-           "reopens phase 3" in sect and "holds" in sect and "mandatory gate(s) 0" in sect and "2 code(s)" in sect,
-           sect[:1500])
+    strict_line = next((ln for ln in sect.splitlines() if ln.strip().startswith("- strict")), "")
+    record(G, "D-32: strict's price names phase 3 reopened, the held phases, and phase 0 as a mandatory gate it leaves "
+              "closed: 0 codes for this answer, and REOPEN 0 with APPROVE 0 named as 2 more codes if chosen later",
+           "reopens phase 3" in strict_line and "holds" in strict_line and "0 code(s) beyond this DECIDE" in strict_line
+           and "REOPEN 0 and APPROVE 0 would cost 2 more code(s)" in strict_line, strict_line)
+    whys = [ln for ln in msg.splitlines() if ln.strip().startswith("Why:")]
+    record(G, "every Why line keeps whole finding ids and lists (no sentence cut at the dot inside an id)",
+           whys and all(ln.count("(") == ln.count(")") for ln in whys), whys)
+    from gate import decidecond
+    sample = "reopens nothing; 2 refused by WAIVE's checks (gap-critic.B11, typescript-reviewer.F6). The renewed ones"
+    first = getattr(decidecond, "first_sentence", lambda t: t.split(".")[0])(sample)
+    record(G, "the Why's first sentence of a price keeps dotted ids (task-tracker's D-32 cut 'gap-critic.B11')",
+           first == "reopens nothing; 2 refused by WAIVE's checks (gap-critic.B11, typescript-reviewer.F6)", first)
     record(G, "... and says strict does not reopen phase 0 and that 5 and 7 are judged again",
            "does not reopen it" in sect and "5, 7 are judged again" in sect, sect[:1500])
     record(G, "D-32: renew-all's price: reopens nothing, 0 codes, and the date the renewals expire again",
