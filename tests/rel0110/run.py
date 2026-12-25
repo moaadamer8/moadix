@@ -603,8 +603,21 @@ def cur(p):
     return state.current_state(p)[0]
 
 
-def to_yaml(doc):
-    return json.dumps(doc, indent=1) + "\n"  # JSON is YAML
+def to_yaml(doc, ind=0):
+    """Block YAML the gate's reader takes (scalars as JSON; maps and lists of maps as blocks)."""
+    pad, out = " " * ind, []
+    for k, v in doc.items():
+        if isinstance(v, dict):
+            out.append("%s%s:" % (pad, k))
+            out.append(to_yaml(v, ind + 2).rstrip("\n"))
+        elif isinstance(v, list) and v and isinstance(v[0], dict):
+            out.append("%s%s:" % (pad, k))
+            for d in v:
+                body = to_yaml(d, ind + 4).rstrip("\n")
+                out.append(pad + "  - " + body[ind + 4:])
+        else:
+            out.append("%s%s: %s" % (pad, k, json.dumps(v)))
+    return "\n".join(out) + "\n"
 
 
 def propose(p, name, doc):
@@ -721,8 +734,8 @@ def test_decide():
     n0 = len(E.ledger(p))
     out = E.prompt(p, "DECIDE %s\n%s wide\n%s proceed" % (E.fresh(), bz_id, pp_id))
     open_ids = {i["id"] for i in inbox.open_items(p, cur(p))}
-    record(G, "D8: a DECIDE with one valid line and one unmet line records the valid one", recorded(out) and
-           bz_id not in open_ids and len(E.ledger(p)) == n0 + 1, short(out, 800))
+    record(G, "D8: a DECIDE with one valid line and one unmet line records the valid one", " recorded (ledger seq" in out and
+           bz_id not in open_ids and len(E.ledger(p)) == n0 + 1, (n0, len(E.ledger(p)), sorted(open_ids), bz_id))
     record(G, "... leaves the unmet one open and names it with the check that failed",
            pp_id in open_ids and "Left open, not recorded: %s proceed" % pp_id in out and "phase 10a" in out,
            short(out, 800))

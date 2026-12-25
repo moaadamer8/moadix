@@ -146,6 +146,10 @@ def classify(root, st, label, an=None):
     elif direct:
         why = "it references changed ID(s) %s" % ", ".join(direct[:6])
     mandatory = label in auto.MANDATORY
+    kept = sorted(w for w, k in (st.get("_kept_expired") or {}).items() if label in (k.get("phases") or []))
+    if not why and kept:  # 0.11 (item 5, F3): strict kept the waivers it relied on expired, so it is judged again
+        why = "it was closed relying on waiver(s) %s, which a DECIDE kept expired: the findings count open" % ", ".join(
+            kept[:6])
     if why:
         return ("reset" if mandatory else "suspect", why)
     if label == "9" and (an["ids"] or an["tree"]):

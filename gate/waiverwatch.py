@@ -87,8 +87,8 @@ def run(root, today=None):
         tags.add(mtag)
     for w in ws:
         wid, exp = str(w["id"]), _date(w["expiry"])
-        if exp < install:
-            continue  # the migration item covers it
+        if exp < install and wid not in (st.get("_renew_refused") or {}):
+            continue  # the migration item covers it (0.11, F7: unless its renewal was refused: it files its own)
         left = (exp - today).days
         if 0 <= left <= WARN_DAYS:
             tag = "waiver-warn:%s:%s" % (wid, exp.isoformat())

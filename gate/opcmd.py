@@ -653,6 +653,9 @@ def _decide_gate(root, st, answers, payload, message):
     phases = {p["label"]: p for p in st["phases"]}
     out, waivers, reopen, issues, seen = [], [], [], {}, set()
     reopen_items, needs_code, refused, revoked = [], [], [], []  # 0.10 (items 4 and 7)
+    kept, left_open = [], []  # 0.11 (item 5): waivers strict keeps expired; lines whose condition is not met (D8)
+    from . import decidecond
+    memo = {}
     wpay = st.get("_waiver_payload") or {}
     for did, key in answers:
         if did in seen:
@@ -667,6 +670,10 @@ def _decide_gate(root, st, answers, payload, message):
         if o is None:
             return "%s has no option %r (its options: %s)" % (did, key, ", ".join(x["key"] for x in it["options"]))
         eff = o["effect"]
+        unmet = decidecond.unmet(root, st, it, key, memo)
+        if unmet:  # D8: this line is not recorded; its item stays open and the reply names it
+            left_open.append({"id": did, "key": key, "unmet": unmet})
+            continue
         rec = {"id": did, "key": key, "effect": eff, "phase": it["phase"], "kind": it["kind"]}
         for k in ("check", "finding"):
             if it.get(k):
@@ -674,6 +681,8 @@ def _decide_gate(root, st, answers, payload, message):
         out.append(rec)
         if eff == "strict" and it.get("source") == "gate" and it["kind"] in ("waiver-expired", "waiver-migration"):
             # 0.10 (item 7): the waivers stay expired, so each closed phase that relied on one is reopened
+            kept += [{"waiver": str(w0), "item": did, "phases": [str(x) for x in it.get("phases") or []]}
+                     for w0 in it.get("waivers") or []]
             for lab in it.get("phases") or []:
                 ph = phases.get(lab)
                 if not ph or ph["status"] not in state.DONE:
@@ -753,6 +762,13 @@ def _decide_gate(root, st, answers, payload, message):
                             did, it["phase"], issue, "fourth" if n == 3 else "%dth" % (n + 1), R6_CYCLES))
             reopen.append(it["phase"])
             issues[issue] = n + 1
+    if left_open and not out:
+        return "no line of this DECIDE can be recorded: %s" % "; ".join(
+            "%s %s: %s" % (x["id"], x["key"], "; ".join(x["unmet"])) for x in left_open)
+    if left_open:
+        payload["left_open"] = left_open
+    if kept:
+        payload["kept_expired"] = kept
     payload["answers"] = out
     payload["message_sha256"] = hashlib.sha256(message.strip().encode()).hexdigest()
     payload["phase"] = st["current_phase"]
@@ -2267,6 +2283,11 @@ def _handle(hook_input):
             policy.describe(payload["policies"]), payload["files"][0]["result_sha256"][:12])
     if name == "DECIDE":
         nxt = " Answered: %s." % "; ".join("%s %s (%s)" % (a["id"], a["key"], a["effect"]) for a in payload["answers"])
+        for x in payload.get("left_open") or []:  # 0.11 (D8): recorded without it; the code is spent once
+            nxt += " Left open, not recorded: %s %s, because %s." % (x["id"], x["key"], "; ".join(x["unmet"]))
+        if payload.get("kept_expired"):
+            nxt += (" Kept expired: %s; a held phase that relied on one is judged again, never restored as it was." %
+                    ", ".join(k["waiver"] for k in payload["kept_expired"]))
         if payload.get("waivers"):
             nxt += " It records the waiver(s) %s." % ", ".join(w["id"] for w in payload["waivers"])
         if payload.get("unfixed_accepted"):

@@ -217,8 +217,8 @@ def validate(doc, phases, fix_all=False, gate=False):
         raise InboxError("options must list 2 to 8 options, the strict one first")
     norm, keys = [], set()
     for i, o in enumerate(opts):
-        if not isinstance(o, dict) or sorted(o) != ["effect", "key", "text"]:
-            raise InboxError("option %d must have exactly key, effect and text" % (i + 1))
+        if not isinstance(o, dict) or sorted(x for x in o if x != "condition") != ["effect", "key", "text"]:
+            raise InboxError("option %d must have exactly key, effect and text (and, optionally, condition)" % (i + 1))
         k, eff = str(o["key"]), str(o["effect"])
         if not KEY.match(k) and KEY.match(k.lower()):  # 0.9.15 (GF-6): the operator types the key in DECIDE
             raise InboxError("option key %r must be lower-case letters, digits and '-': write %r" % (k, k.lower()))
@@ -229,7 +229,21 @@ def validate(doc, phases, fix_all=False, gate=False):
         if (i == 0) != (eff == "strict"):
             raise InboxError("the first option, and only the first, is the strict one (effect strict)")
         keys.add(k)
-        norm.append({"key": k, "effect": eff, "text": _text(o["text"], "option %s text" % k)})
+        no = {"key": k, "effect": eff, "text": _text(o["text"], "option %s text" % k)}
+        # 0.11 (item 5): a condition the gate evaluates; an option stating one in prose only is refused
+        from . import decidecond
+        if o.get("condition") is not None:
+            if eff == "strict":
+                raise InboxError("option %s: the strict option is always available, so it takes no condition" % k)
+            try:
+                no["condition"] = decidecond.validate(o["condition"], phases)
+            except decidecond.CondError as e:
+                raise InboxError("option %s: %s" % (k, e)) from None
+        elif eff != "strict" and decidecond.states_condition(no["text"]):
+            raise InboxError("option %s states a condition in its text (%r) but has no `condition:`: give the checks "
+                             "the gate evaluates (%s), so the ready-made DECIDE offers it only when they hold" % (
+                                 k, decidecond.COND_TEXT.search(no["text"]).group(0), ", ".join(decidecond.CHECKS)))
+        norm.append(no)
     rec = str(doc.get("recommendation") or "")
     if rec not in keys:
         raise InboxError("recommendation %r is not one of the option keys (%s)" % (rec, ", ".join(sorted(keys))))
@@ -495,11 +509,15 @@ def stop(root, st):
         why.append("open item(s) block phase %s: %s" % (cur, ", ".join(it["id"] for it in blocking)))
     if not why:
         return False, None
-    lines = ["D-%s %s" % (it["id"][2:], it["recommendation"]) for it in blocking]
     text = "Stop: every remaining path depends on the operator (%s)." % "; ".join(why)
     if blocking:
-        text += " The DECIDE that would unblock it, with the agent's recommendations: DECIDE <code> / %s (%s)." % (
-            " / ".join(lines), "; ".join("%s: %s" % (it["id"], it["why"]) for it in blocking))
+        ready, _not = ready_items(root, st, blocking)
+        lines = ["%s %s" % (it["id"], rec) for it, rec, _w, _p in ready]
+        if lines:
+            text += " The DECIDE that would unblock it, with the recommendations: DECIDE <code> / %s (%s)." % (
+                " / ".join(lines), "; ".join("%s: %s" % (it["id"], w) for it, _r, w, _p in ready))
+        if _not:
+            text += " Not ready (left out): %s." % "; ".join("%s: %s" % (it["id"], "; ".join(rs)) for it, rs in _not)
     return True, text
 
 
@@ -536,15 +554,44 @@ def decide_message(root, st):
     op = open_items(root, st)
     if not op:
         return None
-    lines = ["MOADIX: %d decision(s) wait for you. Answer them all with one code:" % len(op), "", "DECIDE <code>"]
-    lines += ["%s %s" % (it["id"], it["recommendation"]) for it in op[:60]]
-    lines += ["", "The items (recommended option first; change a line's key to choose another):"]
-    for it in op[:60]:
-        lines.append("- %s (phase %s, %s): %s. Options: %s." % (
-            it["id"], it["phase"], it["kind"], it["what"], ", ".join(
-                "%s%s" % (o["key"], " (recommended)" if o["key"] == it["recommendation"] else "")
-                for o in it["options"])))
+    ready, notready = ready_items(root, st, op[:60])
+    if ready:
+        lines = ["MOADIX: %d decision(s) wait for you. Answer them with one code:" % len(ready), "", "DECIDE <code>"]
+        lines += ["%s %s" % (it["id"], rec) for it, rec, _w, _p in ready]
+        lines += ["", "The items (change a line's key to choose another option; each option shows its price):"]
+    else:
+        lines = ["MOADIX: no decision can be answered now: every open item waits on a condition."]
+    for it, rec, why, prices in ready:
+        from . import decidecond
+        lines.append("- %s (phase %s, %s): %s" % (it["id"], it["phase"], it["kind"], it["what"]))
+        for o in it["options"]:
+            lines.append("  - %s%s: %s. Price: %s" % (o["key"], " (recommended)" if o["key"] == rec else "", o["text"],
+                                                       decidecond.price_text(prices[o["key"]])))
+        lines.append("  Why: %s" % why)
+    if notready:
+        lines += ["", "Not ready (left out of the DECIDE above):"]
+        lines += ["- %s: %s" % (it["id"], "; ".join(rs)) for it, rs in notready]
     return "\n".join(lines)
+
+
+def ready_items(root, st, items):
+    """([(item, recommended key, why, prices)], [(item, [unmet reasons])]). 0.11 (item 5): an item whose recommended
+    option's condition is not met is not ready; the recommendation follows decidecond.recommend (D9)."""
+    from . import decidecond
+    memo, ready, notready = {}, [], []
+    for it in items:
+        rs = decidecond.unmet(root, st, it, it.get("recommendation"), memo)
+        if rs:
+            notready.append((it, rs))
+            continue
+        try:
+            rec, why, prices = decidecond.recommend(root, st, it, memo)
+        except Exception as e:  # noqa: BLE001 - the message still goes out, with the agent's recommendation
+            rec, why = it["recommendation"], "%s (the gate could not compute the prices: %s)" % (it.get("why"), e)
+            prices = {o["key"]: {"reopen": [], "held": [], "mandatory": [], "maybe_mandatory": [], "codes": 0,
+                                 "findings": [], "refused": [], "note": "not computed"} for o in it["options"]}
+        ready.append((it, rec, why, prices))
+    return ready, notready
 
 
 def review_text(root, st, label):

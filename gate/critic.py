@@ -416,7 +416,8 @@ def ingest(root, st, label, ev, receipt_sha, evidence_sha, epoch=None):
     run = {"n": len(reg["runs"]) + 1, "commit": commit, "receipt_sha256": receipt_sha,
            "evidence_sha256": evidence_sha, "map": {}, "late": [], "regressions": [], "problems": [], "prints": {},
            "counts": {}, "frozen": {}, "severity": {}, "demoted": [],
-           "epoch": int(epoch) if isinstance(epoch, int) else runcap.epoch(st or {}, label)}
+           "epoch": int(epoch) if isinstance(epoch, int) else runcap.epoch(st or {}, label),
+           "at": __import__("time").strftime("%Y-%m-%dT%H:%M:%SZ", __import__("time").gmtime())}  # 0.11 (after-run)
     memo = {}
     pre = prefix(st, label)
     # 0.10 (item 2): after the first run of an epoch, a run judges only what changed since the previous run (or, in

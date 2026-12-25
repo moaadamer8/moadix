@@ -42,6 +42,9 @@ sys.path.insert(0, os.path.join(REPO, "tests", "lib"))
 import fixtures  # noqa: E402
 
 FIXED_BASELINES = ("v0.9.18",)
+# the rules this repository's gate writes on every new line (0.11: "0.11"); old lines keep the rules they carry
+CURRENT_RULES = __import__("re").search(r'^RULES = "([0-9.]+)"', open(os.path.join(REPO, "gate", "state.py")).read(),
+                                        __import__("re").M).group(1)
 SD = "." + "sdlc"
 DRIVE = os.path.join(HERE, "drive.py")
 RESULTS = []
@@ -290,7 +293,7 @@ def run_baseline(tag):
                after.get("problems") == [], (ctx[-300:], statuses(after, ("5", "6", "6b", "7")), after.get("problems")))
         body, pl = E.payload(p, len(E.ledger(p)))
         record(G, "%s -> this gate: ... and the line carries its rules, signed with it" % tag,
-               body["action"].startswith("REOPEN 5") and pl.get("rules") == "0.10", (body["action"], pl.get("rules")))
+               body["action"].startswith("REOPEN 5") and pl.get("rules") == CURRENT_RULES, (body["action"], pl.get("rules")))
         auto_dir = os.path.join(p, SD, "auto-signed")
         signed = []
         for name in sorted(os.listdir(auto_dir)) if os.path.isdir(auto_dir) else []:
@@ -301,7 +304,7 @@ def run_baseline(tag):
         mine = [j for j in signed + pend if str(j.get("ts")) >= t_up]
         record(G, "%s -> this gate: the journal entries it wrote after the update carry their rules too" % tag,
                d.get("ok") and not d.get("problems") and any(j.get("action") == "CLEAN" for j in mine) and
-               all((j.get("payload") or {}).get("rules") == "0.10" for j in mine),
+               all((j.get("payload") or {}).get("rules") == CURRENT_RULES for j in mine),
                (d, [(j.get("action"), j.get("ts"), (j.get("payload") or {}).get("rules")) for j in signed + pend][-6:]))
 
         # a real drift still fails

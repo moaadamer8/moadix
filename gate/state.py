@@ -174,9 +174,10 @@ PHASE_VERBS = ("APPROVE", "PROCEED-PAST", "REOPEN", "COLLAPSE", "AUTO-CLOSE", "A
 # 0.9 rules unless a line recorded under 0.10 comes before it, which only a 0.10 gate writes (RULES_010_VERBS, or a
 # payload key in RULES_010_KEYS). Bump RULES only when the replay gives a recorded line a new meaning, and keep the
 # old meaning for lines that carry the old value.
-RULES = "0.10"
+RULES = "0.11"  # 0.11 (item 5): DECIDE's kept_expired and renew_refused change what the hold and the waiver watch do
+RULES_010 = "0.10"
 LEGACY_RULES = "0.9"
-KNOWN_RULES = (LEGACY_RULES, RULES)
+KNOWN_RULES = (LEGACY_RULES, RULES_010, RULES)
 RULES_010_VERBS = ("AUTO-CARRY", "MIGRATE") + HOLD_VERBS
 RULES_010_KEYS = {"INIT": ("risk",), "DECIDE": ("reopen_needs_code", "revoked", "renew_refused"),
                   "APPROVE": ("security_residuals",), "POLICY-ACCEPT": ("residual",)}
@@ -189,7 +190,7 @@ def recorded_rules(verb, pl, after_010):
     if r in KNOWN_RULES:
         return r
     if after_010 or verb in RULES_010_VERBS or any(k in pl for k in RULES_010_KEYS.get(verb, ())):
-        return RULES
+        return RULES_010  # a line without `rules` is never 0.11: every 0.11 gate line carries them
     return LEGACY_RULES
 
 
@@ -337,6 +338,7 @@ def replay(product_id, entries, pending=(), signed=None):
 
     rejected = []
     records = []  # 0.9.17 (GF-10): STACK and CLEAN lines, signed or pending
+    kept_expired, renew_refused = {}, {}  # 0.11 (item 5): from DECIDE lines recorded under the 0.11 rules
     decisions, cycles, accepts, lanes = {}, {}, [], []  # 0.9.1: DECIDE answers, AUTO-REOPEN cycles per issue (R6), POLICY-ACCEPT
     # 0.9.10 (A5 3.2, 3.2.1): each reopen's history per issue, the open AUTO-REOPEN per scope, and the commit each
     # phase was closed on before its last reopen (phase 4's threat model is compared with it when it closes again)
@@ -627,6 +629,17 @@ def replay(product_id, entries, pending=(), signed=None):
                                  "fingerprints": old.get("fingerprints") or {} if w.get("renews") else {},
                                  "carry": old.get("carry") if w.get("renews") else None,
                                  "decided": w.get("decided")}
+            if line["rules"] == RULES:  # 0.11 (item 5, F3, F7): what strict keeps and what renew-all refused
+                for k0 in pl.get("kept_expired") or []:
+                    if isinstance(k0, dict) and k0.get("waiver"):
+                        kept_expired[str(k0["waiver"])] = dict(k0, seq=e["seq"], feature=fid)
+                for r0 in pl.get("renew_refused") or []:
+                    if isinstance(r0, dict) and r0.get("id"):
+                        renew_refused[str(r0["id"])] = dict(r0, seq=e["seq"], feature=fid)
+                for w in pl.get("waivers") or []:
+                    if isinstance(w, dict) and w.get("id"):
+                        kept_expired.pop(str(w["id"]), None)
+                        renew_refused.pop(str(w["id"]), None)
             for rv in pl.get("revoked") or []:  # 0.10 (item 4): D-n revoke ends a policy acceptance
                 if isinstance(rv, dict) and rv.get("finding") and (wpay.get(str(rv["finding"])) or {}).get(
                         "decided") == "policy":
@@ -682,6 +695,8 @@ def replay(product_id, entries, pending=(), signed=None):
         "_auto_pending": [{"action": a.get("action"), "ts": a.get("ts")} for a in pending or []],
         "_auto_rejected": rejected,
         "_decisions": decisions,
+        "_kept_expired": kept_expired,
+        "_renew_refused": renew_refused,
         "_reopen_cycles": cycles,
         "_reopen_history": history,
         "_size_override": sizes,
