@@ -1026,6 +1026,30 @@ def sec_coverage(root, hd, got, routes, memo=None, exempt=None):
 # a later Playwright MCP adds under such a name is withheld too.
 LIVE_SERVER = "plugin_%s_playwright" % PLUGIN
 WITHHELD = re.compile(r"network|evaluate|run_code|cookie|storage_state|route|har\b", re.I)
+# 0.11 (F10): allowlists, not the pattern. The server runs outside the sandbox and browser_run_code_unsafe "executes
+# arbitrary JavaScript in the Playwright server process" (its README: RCE-equivalent). A tool a later server adds
+# is refused until it is listed here. LIVE_TOOLS is the live verifier's set (agents/live-verifier.md); MAIN_TOOLS
+# adds what the main agent had in 10a and 10b, except run_code.
+LIVE_TOOLS = frozenset((
+    "browser_navigate", "browser_navigate_back", "browser_snapshot", "browser_click", "browser_type",
+    "browser_fill_form", "browser_select_option", "browser_press_key", "browser_hover", "browser_drag",
+    "browser_drop", "browser_file_upload", "browser_handle_dialog", "browser_wait_for", "browser_find",
+    "browser_tabs", "browser_resize", "browser_take_screenshot", "browser_console_messages",
+    "browser_start_tracing", "browser_stop_tracing", "browser_start_video", "browser_stop_video", "browser_close"))
+MAIN_TOOLS = LIVE_TOOLS | {
+    "browser_evaluate", "browser_network_requests", "browser_network_request", "browser_emulate_media",
+    "browser_highlight", "browser_hide_highlight", "browser_annotate", "browser_start_recording",
+    "browser_stop_recording", "browser_video_chapter", "browser_video_show_actions", "browser_video_hide_actions",
+    "browser_resume"}
+
+
+def playwright_refusal(tool):
+    """For the main agent: a refusal for a tool of MOADIX's Playwright MCP that is not on MAIN_TOOLS, else None."""
+    srv = tool[len("mcp__"):].split("__", 1) if tool.startswith("mcp__") else []
+    if len(srv) == 2 and srv[0] == LIVE_SERVER and srv[1] not in MAIN_TOOLS:
+        return ("%s is refused: MOADIX's Playwright MCP runs outside the sandbox, and only its browser tools are "
+                "allowed (%s runs code in the server's process, or is not yet reviewed)" % (tool, srv[1]))
+    return None
 BUTTON_RE = re.compile(r"<button\b(?P<attrs>[^>]*)>(?P<body>.*?)</button>|<input\b(?P<iattrs>[^>]*\btype=[\"']?"
                        r"(?:submit|button|reset)\b[^>]*)>|<(?P<tag>[a-z][\w-]*)\b(?P<rattrs>[^>]*\brole=[\"']button"
                        r"[\"'][^>]*)>", re.I | re.S)
@@ -1560,7 +1584,7 @@ def restrict(tool, tool_input, cwd, role):
     if tool.startswith("mcp__") and roles()[role].get("live"):
         srv = tool[len("mcp__"):].split("__", 1)
         if len(srv) == 2 and srv[0] == LIVE_SERVER:
-            if WITHHELD.search(srv[1]):
+            if srv[1] not in LIVE_TOOLS:
                 return "deny", ("%s is withheld from the live verifier: network-reading tools put headers, cookies "
                                 "and tokens into the transcript (v1's 10a defect)" % srv[1])
             return "allow", "live verifier %s driving the browser" % role

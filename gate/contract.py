@@ -1678,7 +1678,17 @@ def coverage_doc():
          "Use docker's own flags instead of `cd`: `docker compose --project-directory app -f app/compose.yaml up -d`, "
          "`docker build -f app/Dockerfile app`, `docker run --rm -w /work <image> <command>`, `docker exec -w /app "
          "<container> <command>`, and `--env-file <file>` instead of an environment prefix. One docker command per "
-         "Bash call.",
+         "Bash call. The same holds for every command the policy runs outside the sandbox (docker, gh, firebase): "
+         "the hook refuses one with anything around it. Docker's CLI is allowlisted (no plugin subcommands, no "
+         "`buildx bake`, no `--config`, `--context` or `-H`, no Compose provider service or remote include); `gh pr "
+         "create` names `--head`, `--title` and `--body`; `firebase deploy` names `--only` from hosting, firestore, "
+         "storage and database.",
+         "",
+         "**End-to-end tests run through `/moadix:run-tests`.** Playwright runs inside the sandbox (0.11), where it "
+         "cannot reach the app. `/moadix:run-tests` runs the `ui` targets of product-tests.yaml in a live run: the "
+         "gate starts the app in its confined runner and runs them there. The Playwright MCP's browser tools stay "
+         "available where the phase allows them; `browser_run_code_unsafe` is refused (it runs code outside the "
+         "sandbox).",
          "",
          "**Live gates: the app's origin.** Every gate that talks to the running app (Schemathesis, ZAP, Lighthouse "
          "CI, axe) reaches it at one origin the gate owns, `http://%s:<port>` (product-tools.yaml `live.port`), and "

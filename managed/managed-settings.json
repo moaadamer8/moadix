@@ -145,6 +145,9 @@
     "CLAUDE_CODE_DISABLE_CRON": "1",
     "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1",
     "DISABLE_AUTOUPDATER": "1",
+    "BUILDX_GIT_INFO": "0",
+    "BUILDX_GIT_LABELS": "0",
+    "BUILDX_GIT_CHECK_DIRTY": "0",
     "MOADIX_PIN": "__PIN__"
   },
   "sandbox": {
@@ -154,8 +157,6 @@
     "autoAllowBashIfSandboxed": true,
     "excludedCommands": [
       "docker *",
-      "npx playwright *",
-      "playwright *",
       "gh *",
       "firebase *"
     ],

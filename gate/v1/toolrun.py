@@ -166,6 +166,7 @@ def node():
 
 
 GITHUB_KEYCHAIN_SERVICE = "moadix-github-readonly"
+GITHUB_KEYCHAIN_ACCOUNT = "moadix"
 
 
 def github_token():
@@ -175,9 +176,13 @@ def github_token():
     its absence is not an error anywhere else. Fixture gates read a test variable."""
     if FIXTURE:
         return os.environ.get("MOADIX_TEST_GITHUB_TOKEN") or None
+    # 0.11 (F11): through the signer, which holds the item so that only its code signature reads it (an item made by
+    # `security add-generic-password` is readable by any caller of /usr/bin/security). A legacy item reads as absent
+    # here; managed/secret_migrate.py moves it.
     try:
-        p = subprocess.run(["/usr/bin/security", "find-generic-password", "-s", GITHUB_KEYCHAIN_SERVICE, "-w"],
-                           capture_output=True, text=True, timeout=20)
+        p = subprocess.run([os.path.join(HOME, "bin", "moadix-signer"), "secret-get", GITHUB_KEYCHAIN_SERVICE,
+                            GITHUB_KEYCHAIN_ACCOUNT], capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
     return (p.stdout.strip() or None) if p.returncode == 0 else None

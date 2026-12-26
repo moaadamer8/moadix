@@ -418,7 +418,10 @@ GATES = {
 
 # 0.9.9 (row 9): /moadix:run-tests's run (gate/testrun.py). Never a validator, so not in GATES (every GATES entry is a
 # phase's validator); run_gate takes it by name.
-DEV_GATES = {"dev-tests": {"phases": {}, "image": "node", "tier": "E-test", "product": True, "needs": ["package.json"]}}
+DEV_GATES = {"dev-tests": {"phases": {}, "image": "node", "tier": "E-test", "product": True, "needs": ["package.json"]},
+             # 0.11 (F9): the ui targets, against the app the gate starts (live.compose), in the Chromium image
+             "dev-ui": {"phases": {}, "image": "chromium", "tier": "L", "product": True, "live": True,
+                        "needs": ["package.json"]}}
 
 
 def applies(root, st, gate, label):
@@ -486,11 +489,13 @@ SERVICE_GATES = ("tests", "stryker", "dev-tests")  # 0.7.6 (MF-51): the gates th
 DEV_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")
 
 
-def dev_targets(root, pt):
+def dev_targets(root, pt, level="unit"):
     """0.9.9 (row 9; MF-38, MF-39, MF-40): what /moadix:run-tests runs, as [(id, argv, workdir, junit name)] and
-    the notes. product-tests.yaml's unit-level targets ({artifact} is the target's JUnit file under /out); a ui
-    target needs the running app and a browser, so it is named and not run (the phase 8 gate runs the stack). With
-    no product-tests.yaml targets, tests.command as one target. Every path stays inside the export."""
+    the notes. product-tests.yaml's unit-level targets ({artifact} is the target's JUnit file under /out). With
+    no product-tests.yaml targets, tests.command as one target. Every path stays inside the export.
+    0.11 (F9): level "ui" gives the ui targets instead, for the second, live run (dev-ui: the app started in the
+    confined runner, the browser in the gate's Chromium image); Playwright no longer runs outside the sandbox. A ui
+    run with none is an empty list, never a refusal."""
     import hlib
     import product_tests
     out, notes = [], []
@@ -501,9 +506,10 @@ def dev_targets(root, pt):
         tid = str(t.get("id") or "")
         if not DEV_ID.match(tid):
             raise confined.Refused("product-tests.yaml target id %r is not a name" % tid)
-        if str(t.get("level") or "unit") != "unit":
-            notes.append("target %s (level %s) not run: it drives the running app; the phase 8 gate runs it on its "
-                         "stack" % (tid, t.get("level")))
+        if str(t.get("level") or "unit") != level:
+            if level == "unit":
+                notes.append("target %s (level %s) runs in the live run: the gate starts the app in the confined "
+                             "runner and runs it there" % (tid, t.get("level")))
             continue
         junit = product_tests.artifact_name(tid)
         globs = t.get("test_globs") or t.get("test_glob") or []
@@ -525,6 +531,8 @@ def dev_targets(root, pt):
         if wd.startswith("/") or ".." in wd.split("/"):
             raise confined.Refused("product-tests.yaml target %s: workdir %r leaves the product" % (tid, wd))
         out.append((tid, argv, os.path.normpath(wd), junit))
+    if level != "unit":
+        return out, notes
     if not out and not any(n.startswith("target ") for n in notes):
         cmd = (pt.get("tests") or {}).get("command")
         if isinstance(cmd, list) and cmd and all(isinstance(x, str) for x in cmd):
@@ -589,6 +597,19 @@ def tool_script(gate, root, pt, files=None):
         import shlex
         return (WORK + LINK_PRODUCT + " && %s > /out/run.log 2>&1; echo $? > /out/run.rc" % " ".join(shlex.quote(x) for x in cmd))
     raise ValueError(gate)
+
+
+def dev_ui_script(root, pt, port):
+    """0.11 (F9): /moadix:run-tests's live run: wait for the app, then each ui target in the work copy with the app's
+    origin as BASE_URL and PLAYWRIGHT_BASE_URL and the image's browsers (/ms-playwright), keeping each exit status."""
+    import shlex
+    url = confined.app_origin(port)
+    parts = [wait_for(port) + WORK + LINK_PRODUCT + " && : > /out/run.log && export BASE_URL=%s PLAYWRIGHT_BASE_URL=%s "
+             "PLAYWRIGHT_BROWSERS_PATH=/ms-playwright CI=1" % (shlex.quote(url), shlex.quote(url))]
+    for tid, argv, wd, _junit in dev_targets(root, pt, "ui")[0]:
+        parts.append("echo '== target %s ==' >> /out/run.log; (cd /tmp/work/%s && %s) >> /out/run.log 2>&1; "
+                     "echo $? > /out/rc-%s" % (tid, shlex.quote(wd), " ".join(shlex.quote(x) for x in argv), tid))
+    return "; ".join(parts) + "; true"
 
 
 def wait_for(port, out="/out"):
@@ -1423,8 +1444,9 @@ def run_gate(root, st, gate, label, run_id=None, treeish="HEAD", keep=None):
                 gx = r.volume("gx")
                 r.load(gx, _write(tmp, "gx.tar", _tar_of(files)), img)
                 mounts.append((gx, "/gx", True))
-            script = live_script(gate, port, spec, (pt.get("live") or {}).get("paths") or ["/"],
-                                 confined.limits(g["tier"], pt)["memory_mb"], refusals)
+            script = dev_ui_script(root, pt, port) if gate == "dev-ui" else live_script(
+                gate, port, spec, (pt.get("live") or {}).get("paths") or ["/"],
+                confined.limits(g["tier"], pt)["memory_mb"], refusals)
         else:
             if gate in SERVICE_GATES and (pt.get("tests") or {}).get("services"):
                 net = r.network("svc")
@@ -1522,9 +1544,9 @@ def verdict(gate, d, pt, root, st):
             return parse_mutation(_read(d, "mutation.json"), threshold(root, st))
         if gate == "tests":
             return parse_junit(_read(d, "junit.xml"))
-        if gate == "dev-tests":
+        if gate in ("dev-tests", "dev-ui"):
             fails, notes, data = [], [], {"targets": []}
-            for tid, _a, _w, junit in dev_targets(root, pt)[0]:
+            for tid, _a, _w, junit in dev_targets(root, pt, "ui" if gate == "dev-ui" else "unit")[0]:
                 rc = _rc(d, "rc-%s" % tid)
                 if not os.path.isfile(os.path.join(d, junit)):
                     fails.append("target %s exited %s and wrote no JUnit report (/out/%s)" % (tid, rc, junit))

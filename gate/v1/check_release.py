@@ -111,8 +111,11 @@ def remote_checks(root, head, errs, notes, unknown, record):
     owner, name = repo.split("/")
     tok = token()
     if not tok:
-        unknown.append("no read-only GitHub token in the login Keychain (service moadix-github-readonly); the "
-                       "gate cannot read CI or code scanning, and that is UNKNOWN, not a pass")
+        unknown.append("no read-only GitHub token the signer holds (service moadix-github-readonly, account moadix); "
+                       "the gate cannot read CI or code scanning, and that is UNKNOWN, not a pass. Store it once in "
+                       "Terminal with `\"/Library/Application Support/ClaudeCode/moadix/bin/moadix-signer\" secret-put "
+                       "moadix-github-readonly moadix`, or move a 0.10 item with `cd ~/moadix && /usr/bin/python3 "
+                       "managed/secret_migrate.py moadix moadix-github-readonly`")
         return
     try:
         argv, pin = toolrun.argv_for("github-mcp-server", READ_ONLY_ARGS)

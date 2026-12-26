@@ -144,13 +144,28 @@ def work(root):
            "status": "running"}
     _write(root, doc)
     try:
-        targets, tnotes = check_exec.dev_targets(root, check_exec._pt(root))
+        pt = check_exec._pt(root)
+        ui, _un = check_exec.dev_targets(root, pt, "ui")  # 0.11 (F9): the live run's ui targets
+        try:
+            targets, tnotes = check_exec.dev_targets(root, pt)
+        except confined.Refused:
+            if not ui:
+                raise
+            targets, tnotes = [], []
         keep = os.path.join(runs_dir(root), "%s-%s-%d" % (time.strftime("%Y%m%dT%H%M%SZ", time.gmtime()), head[:7],
                                                           os.getpid()))
-        f, n, data, _dest = check_exec.run_gate(root, st, "dev-tests", "dev", keep=keep)
-        doc.update(status="fail" if f else "pass", failures=f, notes=tnotes + list(n),
-                   targets=(data or {}).get("targets") or [], declared=[t[0] for t in targets],
-                   kept=[os.path.relpath(x, root) for x in (data or {}).get("kept") or []])
+        fails, notes, tdata, kept = [], list(tnotes), [], []
+        for gate, todo in (("dev-tests", targets), ("dev-ui", ui)):
+            if not todo:
+                continue
+            f, n, data, _dest = check_exec.run_gate(root, st, gate, "dev", keep=keep + ("-ui" if gate == "dev-ui" else ""))
+            fails += list(f)
+            notes += list(n)
+            tdata += (data or {}).get("targets") or []
+            kept += (data or {}).get("kept") or []
+        doc.update(status="fail" if fails else "pass", failures=fails, notes=notes, targets=tdata,
+                   declared=[t[0] for t in targets] + [t[0] for t in ui],
+                   kept=[os.path.relpath(x, root) for x in kept])
     except confined.Unavailable as e:
         doc.update(status="unknown", failures=["the tests could not run confined: %s" % e])
     except confined.Refused as e:

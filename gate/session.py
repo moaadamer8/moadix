@@ -77,6 +77,12 @@ def drift(cwd, home=None):
     return sorted((k, src) for k, (on, src) in effective_plugins(cwd, home).items() if on and k not in ALLOWED)
 
 
+# 0.11 (operator ruling 2026-12-25, after F8): said once per session, in every session.
+REFUSAL_RULE = ("When MOADIX's hook or the sandbox refuses something, do not rephrase, split, rename or script around "
+                "it, and do not reach the same result another way: report the refusal and its reason to the operator "
+                "and ask how to go on.")
+
+
 def handle(hook_input):
     cwd = hook_input.get("cwd") or os.getcwd()
     notes = []
@@ -104,9 +110,7 @@ def handle(hook_input):
     due = pins_due()
     if due:
         notes.append(due)
-    if not notes:
-        return None
-    text = "MOADIX: " + " ".join(notes)
+    text = "MOADIX: " + " ".join([REFUSAL_RULE] + notes)
     out = {"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}}
     if extra or due:
         out["systemMessage"] = text

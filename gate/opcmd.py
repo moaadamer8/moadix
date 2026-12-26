@@ -1875,8 +1875,16 @@ def _handle(hook_input):
         integrity = "INTEGRITY OK (ledger chain, signatures, Keychain anchor, phase.yaml)" if not problems else \
             "INTEGRITY FAILURE: " + "; ".join(problems)
         val = ""
+        left = _paused()
+        if left:
+            # 0.11 (operator ruling 2026-12-25): a known limit until the checker is rebuilt (F8). Any process that runs
+            # the checker, the agent's included, can send wrong codes; it cannot record or read anything
+            val += (" Approvals are PAUSED for another %s after repeated wrong codes. Any program that runs the checker "
+                    "can cause this pause, the agent included, and it lasts at most 24 hours; it records and reveals "
+                    "nothing (known limit of 0.11, finding F8). A valid code works when the pause ends." % _minutes(
+                        str(left)))
         if not problems and st["current_phase"] != "done":
-            val = " " + _validation_text(*validation.read(root, st["current_phase"], st), st["current_phase"]) + "."
+            val += " " + _validation_text(*validation.read(root, st["current_phase"], st), st["current_phase"]) + "."
         if not problems:
             try:
                 from . import manifest

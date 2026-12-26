@@ -278,6 +278,10 @@ def decide(hook_input):
             return deny(r[1])
         if r and r[0] == "replace":
             return allow("verifier launched with the gate's brief in place of the given prompt", r[1])
+    if tool.startswith("mcp__"):
+        why = verify.playwright_refusal(tool)  # 0.11 (F10): every session, not only a product's
+        if why:
+            return deny(why)
     if tool in manifest.SKILL_TOOLS or tool.startswith("mcp__"):
         session = cache["_session"]
         if session:

@@ -22,7 +22,7 @@ subcommand other than up, stop, start, restart, down (never with -v) or ps, a pr
 (moadix-*, *-test), and any secret but one dotenvx key. Restart is stop, then start.
 
 The worker runs OUTSIDE the sandbox, in the gate's process, as PARK does: from the product root, with a minimal PATH
-(the trusted directories) and HOME. The key is read from the login Keychain with /usr/bin/security and put in the
+(the trusted directories) and HOME. The key is read from the login Keychain through the signer (0.11, F11) and put in the
 child's environment only: never argv, a file, the journal, evidence or the reply. Output that holds the key (raw,
 base64 or hex) is withheld; other output is returned as a bounded tail, redacted by check_exec.redact.
 
@@ -461,19 +461,47 @@ def security_bin():
     return "/usr/bin/security"
 
 
+def signer_bin():
+    """0.11 (F11): the stack secret is held by the signer (only its code signature reads the item; it refuses
+    inside a sandbox). The installed one; a fixture's stub in the fixture's home."""
+    return os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "bin", "moadix-signer")
+
+
 def setup_command(svc, pid):
-    return "security add-generic-password -s %s -a %s -w" % (svc, pid)
+    """What the operator types in Terminal to store the secret (it asks for the value, not shown)."""
+    return '"%s" secret-put %s %s' % (signer_bin(), svc, pid)
+
+
+MIGRATE = "cd ~/moadix && /usr/bin/python3 managed/secret_migrate.py"
 
 
 def read_secret(svc, pid):
-    """The secret's value, or None. Read by the gate only, never printed."""
+    """The secret's value, or None. Read by the gate only, through the signer, never printed."""
     try:
-        p = subprocess.run([security_bin(), "find-generic-password", "-s", svc, "-a", pid, "-w"], capture_output=True,
-                           text=True, timeout=20, stdin=subprocess.DEVNULL)
+        p = subprocess.run([signer_bin(), "secret-get", svc, pid], capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL)
     except (OSError, subprocess.SubprocessError):
         return None
     v = p.stdout.rstrip("\n") if p.returncode == 0 else ""
     return v or None
+
+
+def secret_state(svc, pid):
+    """'ok' (the signer holds it), 'legacy' (made by `security`, readable by any caller of /usr/bin/security),
+    'missing', or 'unknown'. Never reads the value into this process."""
+    try:
+        p = subprocess.run([signer_bin(), "secret-check", svc, pid], capture_output=True, text=True, timeout=20,
+                           stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return "unknown"
+    out = p.stdout.strip()
+    if p.returncode == 0 and out == "OK":
+        return "ok"
+    if out == "ERR not-readable":
+        return "legacy"
+    if out == "ERR not-found":
+        return "missing"
+    return "unknown"
 
 
 def item_present(svc, pid):
@@ -496,10 +524,15 @@ def keychain_line(root):
         svc = str((raw.get("secrets") or [{}])[0].get("keychain") or "moadix-stack")
     except (AttributeError, IndexError, TypeError):
         svc = "moadix-stack"
-    if item_present(svc, pid):
-        return True, "Keychain item %s/%s present (its value is not read here)" % (svc, pid)
-    return False, ("Keychain item %s/%s MISSING: store the dotenvx key once in Terminal with `%s` (it prompts for the "
-                   "value)" % (svc, pid, setup_command(svc, pid)))
+    held = secret_state(svc, pid)
+    if held == "ok":
+        return True, "Keychain item %s/%s present, held by the signer (its value is not read here)" % (svc, pid)
+    if held == "legacy" or (held != "missing" and item_present(svc, pid)):
+        return False, ("Keychain item %s/%s was made by `security add-generic-password`, so any program that runs "
+                       "/usr/bin/security reads it without a prompt (0.11, F11). Move it to the signer once in "
+                       "Terminal: `%s %s`" % (svc, pid, MIGRATE, pid))
+    return False, ("Keychain item %s/%s MISSING: store the dotenvx key once in Terminal with `%s` (it asks for the "
+                   "value, not shown)" % (svc, pid, setup_command(svc, pid)))
 
 
 # ---------------------------------------------------------------- the call (hook side)

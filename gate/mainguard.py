@@ -165,6 +165,85 @@ def unsandboxed(words):
             return pat
     return None
 
+
+FIREBASE_DEPLOY_SAFE = {"hosting", "firestore", "storage", "database"}  # 0.11 (F10): targets that run no local code
+
+
+def _fb_keys(doc, names):
+    """Every key in names anywhere in a parsed firebase.json."""
+    out = []
+    if isinstance(doc, dict):
+        for k, v in doc.items():
+            if k in names:
+                out.append(k)
+            out += _fb_keys(v, names)
+    elif isinstance(doc, list):
+        for v in doc:
+            out += _fb_keys(v, names)
+    return out
+
+
+def _fb_framework_hosting(doc):
+    """True when a hosting entry builds from a framework source (Firebase's web frameworks support)."""
+    h = doc.get("hosting") if isinstance(doc, dict) else None
+    for e in (h if isinstance(h, list) else [h] if isinstance(h, dict) else []):
+        if isinstance(e, dict) and ("source" in e or "frameworksBackend" in e):
+            return True
+    return False
+
+
+# 0.11 (F10): the docker CLI's allowlist. None: every subcommand of the group (core engine objects).
+DOCKER_GLOBAL_OK = {"-D", "--debug", "-v", "--version", "--help"}
+DOCKER_GROUPS = {"container": None, "image": None, "volume": None, "network": None,
+                 "buildx": {"build", "b", "ls", "version", "du", "prune", "inspect"},
+                 "builder": {"build", "prune", "ls", "du", "inspect"},
+                 "system": {"df", "info", "events", "prune"}, "compose": None}
+DOCKER_ALLOWED = set(DOCKER_GROUPS) | {
+    "build", "run", "exec", "ps", "logs", "images", "inspect", "pull", "push", "tag", "stop", "start", "restart",
+    "rm", "rmi", "kill", "cp", "create", "top", "port", "stats", "wait", "version", "info", "events", "diff", "save",
+    "load", "export", "history", "attach", "pause", "unpause", "rename", "update", "commit", "search", "import"}
+COMPOSE_ALLOWED = {"up", "down", "ps", "logs", "build", "exec", "run", "config", "pull", "push", "stop", "start",
+                   "restart", "images", "top", "port", "ls", "version", "create", "rm", "kill", "pause", "unpause",
+                   "wait", "events", "cp", "attach", "scale", "stats", "watch", "volumes", "commit", "export"}
+
+
+def _compose_model_reason(path, seen):
+    """Refusal for a Compose file (and the local files it includes or extends), or None."""
+    from . import destroy
+    real = os.path.realpath(path)
+    if real in seen:
+        return None
+    seen.add(real)
+    doc = destroy._load(path)
+    if doc is None:
+        return None
+    rel = os.path.basename(path)
+    base = os.path.dirname(path)
+    refs = []
+    for inc in doc.get("include") or []:
+        items = inc.get("path") if isinstance(inc, dict) else inc
+        refs += [items] if isinstance(items, str) else [str(x) for x in items or []]
+    for sname, svc in (doc.get("services") or {}).items() if isinstance(doc.get("services"), dict) else []:
+        if not isinstance(svc, dict):
+            continue
+        if "provider" in svc:
+            return ("%s: service %s is a provider service; Compose runs its type as a program on this Mac outside "
+                    "the sandbox" % (rel, sname))
+        b = svc.get("build")
+        if isinstance(b, dict) and b.get("ssh"):
+            return "%s: service %s's build forwards your SSH agent (build.ssh)" % (rel, sname)
+        ext = svc.get("extends")
+        if isinstance(ext, dict) and ext.get("file"):
+            refs.append(str(ext["file"]))
+    for r in refs:
+        if _computed(r) or "://" in r or r.startswith(("oci:", "git@")):
+            return ("%s includes %s, which is remote or only known at run time; the gate cannot check what it would "
+                    "run" % (rel, r))
+        why = _compose_model_reason(os.path.join(base, r), seen)
+        if why:
+            return why
+    return None
+
 class Refuse(Exception):
     pass
 
@@ -506,6 +585,8 @@ class _Guard(object):
             self.cred_tool(verb, args, cwd, direct and words[0] == verb and not open_args)
             return
         pat = unsandboxed(words)
+        if pat and verb == "docker" and direct and words[0] == verb and not open_args:
+            self.docker(args, cwd)
         if pat and not (direct and words[0] == verb and not open_args):
             # 0.11 (F8): the policy runs this command outside the sandbox. The gate's programs refuse to change
             # state from inside the sandbox; that layer holds only if nothing else rides along unsandboxed.
@@ -821,6 +902,56 @@ class _Guard(object):
         else:
             self.firebase(args, cwd)
 
+    # -------------------------------------------------------------- docker (allowlist; 0.11, F10)
+    # docker runs outside the sandbox (excludedCommands "docker *"). The engine's containers run in Docker's Linux VM;
+    # what runs on this Mac is the CLI and its plugins. So the CLI is allowlisted like gh: no global option that
+    # points it at another configuration (whose cliPluginsExtraDirs, plugin hooks or credential helpers run
+    # programs), engine or context; no plugin subcommand (extension install can ship a binary the Mac runs);
+    # no buildx bake; and a Compose model with a provider service (Compose runs its `type` as a program on this
+    # Mac) or a remote include is refused. Host paths and the live stack are destroy.py's (items 1 and 2).
+    def docker(self, args, cwd):
+        i = 0
+        while i < len(args) and args[i].startswith("-"):
+            name = args[i].split("=", 1)[0]
+            if name in DOCKER_GLOBAL_OK:
+                i += 1
+            elif name in ("-l", "--log-level"):
+                i += 1 if "=" in args[i] else 2
+            else:
+                raise Refuse("docker %s is refused: a global option that points docker at another configuration, "
+                             "engine or context lets it run programs on this Mac outside the sandbox" % name)
+        rest = args[i:]
+        if not rest:
+            return
+        sub, sargs = rest[0], rest[1:]
+        if sub not in DOCKER_ALLOWED:
+            raise Refuse("docker %s is not on the allowlist (allowed: %s). Plugin subcommands and the rest run "
+                         "programs on this Mac outside the sandbox" % (sub, ", ".join(sorted(DOCKER_ALLOWED))))
+        if sub in DOCKER_GROUPS:
+            ops = [x for x in sargs if not x.startswith("-")]
+            if ops and DOCKER_GROUPS[sub] is not None and ops[0] not in DOCKER_GROUPS[sub]:
+                raise Refuse("docker %s %s is not on the allowlist (allowed: %s)" % (
+                    sub, ops[0], ", ".join(sorted(DOCKER_GROUPS[sub]))))
+        if any(x == "--ssh" or x.startswith("--ssh=") for x in sargs):
+            raise Refuse("docker --ssh forwards your SSH agent into a build the agent wrote")
+        if sub == "compose":
+            self.compose(sargs, cwd)
+
+    def compose(self, sargs, cwd):
+        from . import destroy
+        _proj, _c, csub, _rest, files, pdir = destroy._compose_parts(["compose"] + list(sargs), {})
+        if csub and csub not in COMPOSE_ALLOWED:
+            raise Refuse("docker compose %s is not on the allowlist (allowed: %s)" % (
+                csub, ", ".join(sorted(COMPOSE_ALLOWED))))
+        if any(_computed(f) for f in files) or (pdir and _computed(pdir)):
+            raise Refuse("docker compose with a Compose file only known at run time")
+        if cwd is None:
+            raise Refuse("docker compose from an unknown directory: which Compose files it reads is unknown")
+        for path in destroy._compose_files(files, pdir, cwd):
+            why = _compose_model_reason(path, set())
+            if why:
+                raise Refuse(why)
+
     def _in_repo_file(self, path, cwd, what):
         if path == "-":
             raise Refuse("%s from stdin is refused (only a file inside this repository)" % what)
@@ -862,6 +993,19 @@ class _Guard(object):
         if pair == ("auth", "status") and any(f in ("-t", "--show-token") or f.startswith("--show-token=")
                                               for f in flags):
             raise Refuse("gh auth status --show-token prints your token")
+        if pair == ("pr", "create"):
+            # 0.11 (F10): gh runs outside the sandbox; without --head it runs `git status` in this directory, and
+            # without --title and --body it runs `git log`, and a repository's git config can name programs those
+            # run (core.fsmonitor, a textconv or signature program). With all three gh reads only refs and config.
+            have = lambda *names: any(f in names or f.split("=", 1)[0] in names for f in flags)  # noqa: E731
+            missing = [n for n, ok in (("--head", have("-H", "--head")), ("--title", have("-t", "--title")),
+                                       ("--body or --body-file", have("-b", "--body", "-F", "--body-file")))
+                       if not ok]
+            if missing or have("--fill", "--fill-first", "--fill-verbose", "-f", "--web", "-w", "--dry-run"):
+                raise Refuse("gh pr create runs outside the sandbox, so it must name --head <branch>, --title and "
+                             "--body (or --body-file), and not --fill, --web or --dry-run: without them gh runs git "
+                             "in this directory, whose configuration can name programs to run (missing: %s)" % (
+                                 ", ".join(missing) or "none; a refused flag is present"))
         for j, a in enumerate(args):
             if a in ("-F", "--body-file") and j + 1 < len(args):
                 self._in_repo_file(args[j + 1], cwd, "gh %s" % a)
@@ -939,6 +1083,8 @@ class _Guard(object):
         cmd = pos[0]
         if cmd == "help" or "--help" in flags or "-h" in flags:
             return
+        cfg = self._fb_config(flags, cwd, cmd) if cmd in FIREBASE_LOCAL or cmd in (
+            "deploy", "hosting:channel:deploy") else None
         if cmd in FIREBASE_LOCAL:
             only = None
             for j, f in enumerate(flags):
@@ -951,6 +1097,9 @@ class _Guard(object):
                 raise Refuse("firebase %s must name --only from %s: the functions emulator (and the default, which "
                              "includes it) runs product code outside the sandbox" % (
                                  cmd, ",".join(sorted(FIREBASE_SAFE_EMULATORS))))
+            if "hosting" in parts and cfg is not None and _fb_framework_hosting(cfg[1]):
+                raise Refuse("%s serves hosting from a framework source (hosting.source), which the emulator builds "
+                             "and runs as product code outside the sandbox" % cfg[0])
             if project is not None:
                 self._fb_project(project, cwd, cmd)
             return
@@ -966,10 +1115,65 @@ class _Guard(object):
         if cmd in ("deploy", "hosting:channel:deploy"):
             if "--force" in flags or "-f" in flags:
                 raise Refuse("firebase deploy --force deletes what the source no longer has")
-            hooks = self._fb_hooks(cwd)
+            if cfg is None:
+                raise Refuse("firebase %s: there is no firebase.json here or above, so what it would run is unknown"
+                             % cmd)
+            hooks = _fb_keys(cfg[1], ("predeploy", "postdeploy"))
             if hooks:
-                raise Refuse("firebase.json has %s hooks, which firebase runs as shell commands outside the sandbox; "
-                             "remove them and build before deploying" % ", ".join(hooks))
+                raise Refuse("%s has %s hooks, which firebase runs as shell commands outside the sandbox; "
+                             "remove them and build before deploying" % (cfg[0], ", ".join(sorted(set(hooks)))))
+            parts = {"hosting"}
+            if cmd == "deploy":
+                only = None
+                for j, f in enumerate(flags):
+                    if f == "--only" and j + 1 < len(flags):
+                        only = flags[j + 1]
+                    elif f.startswith("--only="):
+                        only = f.split("=", 1)[1]
+                parts = {x.split(":", 1)[0] for x in (only or "").split(",") if x}
+                if not parts or not parts <= FIREBASE_DEPLOY_SAFE:
+                    raise Refuse("firebase deploy must name --only from %s (0.11, F10): deploying functions or "
+                                 "extensions loads their code on this Mac outside the sandbox" % ",".join(
+                                     sorted(FIREBASE_DEPLOY_SAFE)))
+            if "hosting" in parts and _fb_framework_hosting(cfg[1]):
+                raise Refuse("%s deploys hosting from a framework source (hosting.source), which firebase builds "
+                             "on this Mac outside the sandbox; build it and deploy the static output" % cfg[0])
+
+    def _fb_config(self, flags, cwd, cmd):
+        """(path, parsed firebase.json) that firebase will read: --config, else the nearest firebase.json at or
+        above the working directory (the CLI's own search). None when there is none."""
+        import json
+        given = None
+        for j, f in enumerate(flags):
+            if f in ("--config", "-c") and j + 1 < len(flags):
+                given = flags[j + 1]
+            elif f.startswith("--config="):
+                given = f.split("=", 1)[1]
+        if given is not None:
+            if _computed(given):
+                raise Refuse("firebase %s --config names a file only known at run time" % cmd)
+            if not cwd:
+                raise Refuse("firebase %s --config from an unknown directory" % cmd)
+            path = _join(cwd, given)
+            self._in_repo_file(given, cwd, "firebase --config")
+        else:
+            if not cwd:
+                raise Refuse("firebase %s from an unknown directory: which firebase.json it reads is unknown" % cmd)
+            path, d = None, cwd
+            while True:
+                if os.path.isfile(os.path.join(d, "firebase.json")):
+                    path = os.path.join(d, "firebase.json")
+                    break
+                if d == os.path.dirname(d):
+                    break
+                d = os.path.dirname(d)
+            if path is None:
+                return None
+        try:
+            with open(path) as f:
+                return path, json.load(f)
+        except (OSError, ValueError):
+            raise Refuse("%s could not be read, so what firebase %s would run is unknown" % (path, cmd)) from None
 
     def _fb_project(self, project, cwd, cmd):
         prot = protected_projects()
@@ -992,21 +1196,6 @@ class _Guard(object):
         if hit or not re.match(r"^[a-z][a-z0-9-]{3,62}$", project):
             raise Refuse("firebase %s against %s: a protected production project (or not a plain project id/alias)" % (
                 cmd, ", ".join(hit) or project))
-
-    @staticmethod
-    def _fb_hooks(cwd):
-        import json
-        root = _repo_root(cwd) or cwd
-        p = os.path.join(root or "", "firebase.json")
-        if not root or not os.path.isfile(p):
-            return []
-        try:
-            with open(p) as f:
-                text = f.read()
-            json.loads(text)
-        except (OSError, ValueError):
-            raise Refuse("firebase.json could not be read, so its deploy hooks are unknown") from None
-        return sorted(set(re.findall(r'"((?:pre|post)deploy)"', text)))
 
     # -------------------------------------------------------------- vercel
     def vercel(self, words, open_args):

@@ -47,6 +47,7 @@
 #include <sys/stat.h>
 #include <sys/wait.h>
 #include <libgen.h>
+#include <readpassphrase.h>
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -163,6 +164,48 @@ static OSStatus kc_get(const char *svc, const char *acct, unsigned char *out, si
         memset(data, 0, len); SecKeychainItemFreeContent(NULL, data);
     }
     return s;
+}
+
+/* 0.11 (F11): the stack's secret (the dotenvx private key), held in an item only this program reads.
+ * `security add-generic-password` makes an item whose access list trusts /usr/bin/security, so any process that runs
+ * /usr/bin/security (or a copy of it) reads it without a prompt. Items made here trust only this program's code
+ * signature, like the signing key; secret-get and secret-put refuse inside a sandbox, so the agent's commands cannot
+ * use them however they name this program. Services are limited to moadix-stack* and moadix-github-readonly (the
+ * gate's read-only GitHub token, made the same way before 0.11), so the signing key is never served. */
+static int secret_names_ok(const char *svc, const char *acct) {
+    size_t ls = strlen(svc), la = strlen(acct);
+    if ((strncmp(svc, "moadix-stack", 12) && strcmp(svc, "moadix-github-readonly")) || ls > 64 || la == 0 || la > 64)
+        return 0;
+    for (size_t i = 0; i < ls; i++) if (!(islower((unsigned char)svc[i]) || isdigit((unsigned char)svc[i]) || svc[i] == '-')) return 0;
+    for (size_t i = 0; i < la; i++)
+        if (!(isalnum((unsigned char)acct[i]) || acct[i] == '-' || acct[i] == '_' || acct[i] == '.')) return 0;
+    return 1;
+}
+
+static int cmd_secret_get(const char *svc, const char *acct, int print) {
+    static unsigned char v[8192]; size_t n = 0;
+    OSStatus s = kc_get(svc, acct, v, sizeof v - 1, &n);
+    if (s == errSecItemNotFound) die(44, "not-found");
+    if (s) die(45, "not-readable");  /* an item made by `security`: run managed/stack_secret_migrate.py */
+    if (print) { fwrite(v, 1, n, stdout); fputc('\n', stdout); } else printf("OK\n");
+    memset(v, 0, sizeof v);
+    return 0;
+}
+
+static int cmd_secret_put(const char *svc, const char *acct) {
+    static char v[8192];
+    unsigned char probe[16]; size_t pn = 0;
+    OSStatus e = kc_get(svc, acct, probe, sizeof probe, &pn);
+    if (e != errSecItemNotFound) die(46, "exists");  /* readable or not, an item is there: never overwritten */
+    if (!readpassphrase("value (not shown): ", v, sizeof v, isatty(0) ? RPP_REQUIRE_TTY : RPP_STDIN)) die(2, "no-value");
+    size_t n = strlen(v);
+    while (n && (v[n - 1] == '\n' || v[n - 1] == '\r')) v[--n] = 0;
+    if (!n) die(2, "empty-value");
+    OSStatus s = kc_create(svc, acct, v, (UInt32)n);
+    memset(v, 0, sizeof v);
+    if (s) die(47, "create-failed");
+    printf("OK\n");
+    return 0;
 }
 
 /* "MOADIX_SIGPUB": "<32 hex>" from the root-owned pin file (the checker's rules). */
@@ -365,15 +408,20 @@ static int cmd_verify(const char *pemfile) {
 
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (argc < 2) die(2, "usage: init|pubkey|countersign|verify --pub <pem>");
+    if (argc < 2) die(2, "usage: init|pubkey|countersign|verify --pub <pem>|secret-put|secret-get|secret-check <svc> <acct>");
     const char *c = argv[1];
     if (!strcmp(c, "verify")) {
         if (argc != 4 || strcmp(argv[2], "--pub")) die(2, "usage: verify --pub <pem>");
         return cmd_verify(argv[3]);
     }
-    if ((!strcmp(c, "init") || !strcmp(c, "countersign")) && sandboxed()) die(60, "sandboxed");
+    int secret = !strcmp(c, "secret-put") || !strcmp(c, "secret-get") || !strcmp(c, "secret-check");
+    if ((!strcmp(c, "init") || !strcmp(c, "countersign") || secret) && sandboxed()) die(60, "sandboxed");
+    if (secret && (argc != 4 || !secret_names_ok(argv[2], argv[3]))) die(2, "usage: secret-* <moadix-stack...|moadix-github-readonly> <account>");
     SecKeychainSetUserInteractionAllowed(false);
     open_kc();
+    if (!strcmp(c, "secret-get")) return cmd_secret_get(argv[2], argv[3], 1);
+    if (!strcmp(c, "secret-check")) return cmd_secret_get(argv[2], argv[3], 0);
+    if (!strcmp(c, "secret-put")) return cmd_secret_put(argv[2], argv[3]);
     if (!strcmp(c, "init")) return cmd_init();
     if (!strcmp(c, "pubkey")) return cmd_pubkey();
     if (!strcmp(c, "countersign")) return cmd_countersign();

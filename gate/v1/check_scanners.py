@@ -130,7 +130,9 @@ def secret_digests(mode, target, out, common):
     i = args.index("--report-format")
     args[i + 1] = "json"
     try:
-        rc, so, se, _info = toolrun.run("gitleaks", [mode, target, "--report-path", rep] + args, cwd=out,
+        logopts = ["--log-opts=--full-history --all --no-textconv --no-ext-diff --no-show-signature"] \
+            if mode == "git" else []  # 0.11 (F10), as in the scan below
+        rc, so, se, _info = toolrun.run("gitleaks", [mode, target, "--report-path", rep] + logopts + args, cwd=out,
                                         writable=[out])
         if rc != 0 or not os.path.exists(rep):
             raise RuntimeError("gitleaks %s (value check) exited %d: %s" % (mode, rc, (se or so).strip()[-300:]))
@@ -163,7 +165,11 @@ def run_gitleaks(root, out, notes):
             os.makedirs(tree)
             export_head(root, tree)
             target = tree
-        rc, so, se, info = toolrun.run("gitleaks", [mode, target, "--report-path", rep] + common, cwd=out,
+        # 0.11 (F10): gitleaks runs `git log -p` itself, outside Claude Code's sandbox; a planted git configuration
+        # could name a textconv, external-diff or signature program for it to run
+        logopts = ["--log-opts=--full-history --all --no-textconv --no-ext-diff --no-show-signature"] if mode == "git" \
+            else []
+        rc, so, se, info = toolrun.run("gitleaks", [mode, target, "--report-path", rep] + logopts + common, cwd=out,
                                        writable=[out])
         if rc != 0 or not os.path.exists(rep):
             raise RuntimeError("gitleaks %s exited %d: %s" % (mode, rc, (se or so).strip()[-300:]))
