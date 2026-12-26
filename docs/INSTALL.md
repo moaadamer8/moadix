@@ -316,23 +316,17 @@ git diff --stat
 
 A `REFUSED` line names the tool and the reason, and nothing is written. Leave that tool out and run the command again. Paste the output and `git diff --stat` into a Claude Code session in `~/moadix`. THIRD-PARTY.md's licence rows are updated from the new locks there, then the branch is committed and merged into `release-0.11`.
 
-**4. Run every suite** (Docker Desktop running, no other container):
+**4. Run the Terminal-only suites** (Docker Desktop running, no other container). The fixture suites already passed on this commit inside Claude Code (the report's "Test runs" section gives the commit and the log), and from 0.11 nothing runs twice:
 
 ```
-cd ~/moadix && /bin/bash tests/run-all.sh
+cd ~/moadix && /bin/bash tests/run-all.sh --terminal
+# run-all: a changed run passed at <commit> since <commit>, where a full fixture run passed at <commit>
 # last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; ...
 ```
 
-`rel0110` has 321 checks, `upgrade` 68, `gate2` 300. The install dry run now builds both programs and runs install.sh against a test keychain. The tool suite fetches the new pins. If it fails on a tool's output, the report's "Tool pins" section names what changed in that tool. In Terminal the gate's git runs confined in every suite (in Claude Code's sandbox it cannot be), so a suite that fails only here, on a git command, means the confinement needs a fix: paste the failure into a session.
+If it stops with "no passing fixture run is recorded", the commit you have is not the one that was tested: check `git log --oneline -1` against the report, and do not go on. This run includes the corpus (step 4b), the policy rendering, the install dry run (which builds both programs and runs install.sh against a test keychain), the tool suite (which fetches the new pins; if it fails on a tool's output, the report's "Tool pins" section names what changed in that tool) and the real-engine suite (no pass of it is recorded yet, so it runs). The corpus's output is in `~/.cache/moadix-run-all/latest/corpus.log`.
 
-**4b. Run the corpus** (the attacks on the real checker and signer; test keychains only, in `~/moadix-scratch/corpus`):
-
-```
-cd ~/moadix && /usr/bin/python3 tests/corpus/run.py 2>&1 | tee ~/moadix-scratch/corpus-0.11.txt | tail -5
-# last line: <n> checks, 0 failed
-```
-
-New in it: group `bypass` (the checker and the signer reached by a variable, a string join, a script, a symlink, a copy and a glob from inside a sandbox: the signer answers `ERR sandboxed`; the checker's wrong codes still count, the known limit) and group `unsandboxed` (a planted `.git` whose fsmonitor the gate's confined git does not run; `/usr/bin/security` and a copy of it reading an item `security` made; the signer's items, which a foreign program cannot read and the signer refuses to serve inside a sandbox). Any failure: stop and paste the output into a session.
+**4b. What the corpus checks** (the attacks on the real checker and signer; test keychains only, in `~/moadix-scratch/corpus`). It ran in step 4; do not run it again. New in it: group `bypass` (the checker and the signer reached by a variable, a string join, a script, a symlink, a copy and a glob from inside a sandbox: the signer answers `ERR sandboxed`; the checker's wrong codes still count, the known limit) and group `unsandboxed` (a planted `.git` whose fsmonitor the gate's confined git does not run; `/usr/bin/security` and a copy of it reading an item `security` made; the signer's items, which a foreign program cannot read and the signer refuses to serve inside a sandbox), and group `safegit` (every kind of git command the gate runs, under the real confinement, answering as unconfined git does: Claude Code's sandbox cannot run that profile, so this is the only place it meets the gate's commands). Any failure: stop and paste `corpus.log` into a session.
 
 **5. Merge and push master.**
 

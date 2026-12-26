@@ -99,8 +99,18 @@ The agent can call `/moadix:request-review <phase>` (plugin) to say a phase is r
 
 `tests/run-all.sh` runs every suite below and prints one summary line. `--fixtures` runs only the suites that also run inside Claude Code; `--help` lists the other options.
 
+From 0.11 (the operator's testing rule of 2026-12-26) each suite runs once per release:
+
+- **During work, `--changed`:** only the suites the changed files need. `tests/suites.map` maps files to suites; a file it does not name runs everything. Changes to the hook, the ledger, the checker, the signer or the operator commands also run the corpus cases the sandbox can run.
+- **One full fixture run per release, `--fixtures`, on the final commit.** A passing run started on a clean tree is recorded in `~/.cache/moadix-run-all/record` with its commit.
+- **In Terminal, `--terminal`:** only the suites Claude Code's sandbox cannot run (rel083, rel081, the corpus, render, dryrun, tools and the real-engine suite). It refuses to start unless a fixture run passed for the same commit. It runs the real-engine suite only when something that builds or runs containers changed since that suite last passed; `--with-engine` forces it.
+
+Fixture suites run up to four at once (`--jobs N`). The suites that measure time or wait on a budget (gate2, inc6, mainguard, rel084, rel099) and the Terminal-only ones always run alone. With no option it still runs every suite, the engine included: `managed/install.sh` uses that run to check a new Claude Code version.
+
 ```sh
 /bin/bash tests/run-all.sh                 # every suite: the fixture suites, then the Terminal-only ones (sandbox-exec, keychains, tools, Docker); stops at the first failing suite
+/bin/bash tests/run-all.sh --changed       # 0.11: only what the changes since the last full fixture run need
+/bin/bash tests/run-all.sh --terminal      # 0.11: only the Terminal-only suites, after a passing fixture run on this commit
 /usr/bin/python3 tests/gate2/run.py        # gate suite (fixtures only; runs inside Claude Code)
 /usr/bin/python3 tests/verifiers/run.py    # verifiers: brief replacement, restrictions, evidence, probe
 /usr/bin/python3 tests/release/run.py      # shipped plugin folders changed => plugin.json version bumped

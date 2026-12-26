@@ -11,6 +11,14 @@
            lines; --keep-going runs the rest; a two-part command (fetch_tools.py && run.py) runs both parts
   pre      a precondition stops the run before any suite, with one line and exit 2: the Claude Code sandbox for
            the Terminal-only suites, Docker not running, another container running; --fixtures needs neither
+  changed  0.11: --changed picks suites from tests/suites.map (first line wins; tests/<dir>/ and docs built in; an
+           unmapped file runs everything; the core files add the sandbox's corpus cases; the sandbox leaves the
+           Terminal-only suites for --terminal)
+  record   0.11: a passing run on a clean tree is recorded with its commit; --terminal refuses without one for HEAD
+           (a full run, or a changed run whose base had one)
+  jobs     0.11: fixture suites run up to --jobs at once; SERIAL and Terminal-only suites run alone
+  engine   0.11: --terminal and --changed skip the real-engine suite when only container-free files changed since its
+           recorded pass; uncommitted changes, --with-engine and a run of every suite run it
   docs     the report, INSTALL, README, the version
 
 Fixtures only: stub suites and a stub docker under $TMPDIR. It never runs a real suite.
@@ -127,7 +135,7 @@ def test_run():
     record(G, "the first line names the version and the log", "MOADIX 9.9.9" in out.splitlines()[0])
 
     root = fake_root({"a": (3, 0), "b": (5, 1), "c": (2, 0)})
-    rc, out = run([], root, plan)
+    rc, out = run(["--jobs", "1"], root, plan)
     s = last(out)
     record(G, "stops at the first failing suite: exit 1, the rest not run, the failure named",
            rc == 1 and "3 suites, 1 passed, 1 failed, 1 not run" in s and s.endswith("failed: b") and
@@ -210,8 +218,13 @@ def test_pre():
     # 0.9.9 (the operator's run on 0.9.9): this case ran the repository's real corpus suite, which takes longer than
     # run()'s 120 s on the operator's Mac (TimeoutExpired). The probe is the real one (no PROBE override); the suite
     # it would start is a stub, so outside the sandbox the run ends in seconds and passes
-    croot = fake_root({"corpus": (1, 0)})
-    rc, out = run(["--terminal", "--only", "corpus"], croot, plan_of("corpus|terminal|tests/corpus/run.py"))
+    croot = git_root({"corpus": (1, 0)})
+    clogs = tempfile.mkdtemp(dir=BASE)
+    with open(os.path.join(clogs, "record"), "w") as f:  # 0.11: --terminal needs a passing fixture run
+        f.write("%s full - 20261226T000000Z %s\n" % (subprocess.run(GIT + ["-C", croot, "rev-parse", "HEAD"],
+                capture_output=True, text=True).stdout.strip(), clogs))
+    rc, out = run(["--terminal", "--only", "corpus"], croot, plan_of("corpus|terminal|tests/corpus/run.py"),
+                  {"MOADIX_RUN_ALL_LOGS": clogs})
     in_sandbox = subprocess.run(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
                                 capture_output=True).returncode != 0
     if in_sandbox:
@@ -220,6 +233,257 @@ def test_pre():
     else:
         record(G, "the real probe: outside the sandbox, --terminal runs the (stub) Terminal-only suite",
                rc == 0 and "1 suites, 1 passed" in last(out), out)
+
+
+# ------------------------------------------------------------------ 0.11: --changed, the record, --terminal, jobs, engine
+GIT = ["/usr/bin/git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgSign=false"]
+
+
+def git_root(suites, files=None):
+    """fake_root as a git repository with one commit; files: {path: text} added to it."""
+    root = fake_root(suites)
+    for path, text in (files or {}).items():
+        os.makedirs(os.path.dirname(os.path.join(root, path)) or root, exist_ok=True)
+        with open(os.path.join(root, path), "w") as f:
+            f.write(text)
+    commit(root, "base")
+    return root
+
+
+def commit(root, msg, files=None):
+    for path, text in (files or {}).items():
+        os.makedirs(os.path.dirname(os.path.join(root, path)), exist_ok=True)
+        with open(os.path.join(root, path), "w") as f:
+            f.write(text)
+    if not os.path.isdir(os.path.join(root, ".git")):
+        subprocess.run(GIT + ["init", "-q", "-b", "master", root], check=True)
+    subprocess.run(GIT + ["-C", root, "add", "-A"], check=True)
+    subprocess.run(GIT + ["-C", root, "commit", "-q", "--allow-empty", "-m", msg], check=True)
+    return subprocess.run(GIT + ["-C", root, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+
+
+def record_lines(logs):
+    p = os.path.join(logs, "record")
+    return [ln.split() for ln in open(p)] if os.path.exists(p) else []
+
+
+def listed(out):
+    return [ln.split()[0] for ln in out.splitlines() if ln.strip() and not ln.startswith("run-all:")]
+
+
+MAP = ("src/b/*  b\n"
+       "src/both/*  b c\n"
+       "docs/*  @fixtures\n"
+       "gate/pretool.py  a\n")
+
+
+def test_changed():
+    G = "changed"
+    logs = tempfile.mkdtemp(dir=BASE)
+    env = {"MOADIX_RUN_ALL_LOGS": logs, "MOADIX_RUN_ALL_SANDBOX_PROBE": "true"}
+    plan = plan_of("a|fixture|tests/a/run.py", "b|fixture|tests/b/run.py", "c|fixture|tests/c/run.py",
+                   "guard-selftest|fixture|tests/g/run.py", "k|terminal|tests/k/run.py")
+    root = git_root({"a": (1, 0), "b": (2, 0), "c": (3, 0), "g": (1, 0), "k": (1, 0)},
+                    {"tests/suites.map": MAP, "src/b/x.py": "1\n", "docs/d.md": "d\n", "other.txt": "o\n"})
+    h0 = subprocess.run(GIT + ["-C", root, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    rc, out = run(["--fixtures"], root, plan, env)
+    rec = record_lines(logs)
+    record(G, "a full fixture run that passes on a clean tree is recorded with its commit",
+           rc == 0 and rec and rec[-1][:3] == [h0, "full", "-"] and "recorded: full run passed" in out, (out, rec))
+    rc, out = run(["--changed"], root, plan, env)
+    record(G, "nothing changed since that run: --changed runs nothing and says so",
+           rc == 0 and "nothing changed since %s" % h0[:12] in out, out)
+
+    with open(os.path.join(root, "src", "b", "x.py"), "w") as f:
+        f.write("2\n")
+    rc, out = run(["--changed", "--list"], root, plan, env)
+    record(G, "an uncommitted change to a mapped file selects its suites only", listed(out) == ["b"], out)
+    record(G, "it names the base it compared with", "since %s" % h0[:12] in out, out)
+    commit(root, "b", {"src/both/y.py": "y\n"})
+    rc, out = run(["--changed", "--list"], root, plan, env)
+    record(G, "committed changes count too; a line can name several suites", listed(out) == ["b", "c"], out)
+    commit(root, "t", {"tests/a/helper.py": "h\n"})
+    rc, out = run(["--changed", "--list"], root, plan, env)
+    record(G, "a file under tests/<dir>/ selects the suite whose command is tests/<dir>/run.py",
+           listed(out) == ["a", "b", "c"], out)
+    commit(root, "core", {"gate/pretool.py": "x\n"})
+    rc, out = run(["--changed", "--list"], root, plan, env)
+    record(G, "a hook, ledger, checker, signer or operator-command file adds the sandbox's corpus cases",
+           "guard-selftest" in listed(out), out)
+    commit(root, "docs", {"docs/d.md": "e\n"})
+    rc, out = run(["--changed", "--list"], root, plan, env)
+    record(G, "@fixtures selects every fixture suite", listed(out) == ["a", "b", "c", "guard-selftest"], out)
+    commit(root, "other", {"other.txt": "p\n"})
+    rc, out = run(["--changed", "--list"], root, plan, env)
+    record(G, "a file the map does not name runs everything, and says which file",
+           listed(out) == ["a", "b", "c", "guard-selftest", "k"] and "other.txt is not in tests/suites.map" in out,
+           out)
+    rc, out = run(["--changed", "--list", "--base", h0], root, plan, env)
+    record(G, "--base compares with another commit", "since %s" % h0[:12] in out, out)
+    rc, out = run(["--changed", "--list", "--base", "nope"], root, plan, env)
+    record(G, "a --base that is not a commit stops with exit 2", rc == 2 and "not a commit" in out, out)
+    rc, out = run(["--changed", "--list"], root, plan, dict(env, MOADIX_RUN_ALL_SANDBOX_PROBE="false"))
+    record(G, "inside Claude Code's sandbox the Terminal-only suites are left out and named for --terminal",
+           "k" not in listed(out) and "left for tests/run-all.sh --terminal" in out and ": k" in out, out)
+
+    # docs: the gate never reads them, so a doc needs the suites whose source names it
+    r3 = git_root({"a": (1, 0), "b": (1, 0)}, {"tests/suites.map": MAP.replace("docs/*  @fixtures\n", ""),
+                                               "docs/A.md": "a\n", "docs/N.md": "n\n", "docs/L.md": "l\n",
+                                               "tests/lib/helper.py": "# reads L.md\n"})
+    with open(os.path.join(r3, "tests", "b", "run.py"), "a") as f:
+        f.write("# checks docs/A.md\n")
+    p3 = plan_of("a|fixture|tests/a/run.py", "b|fixture|tests/b/run.py")
+    l3 = dict(env, MOADIX_RUN_ALL_LOGS=tempfile.mkdtemp(dir=BASE))
+    h3 = commit(r3, "b names A.md")
+    for doc, want, what in (("docs/A.md", ["b"], "a doc selects the suites whose source names it"),
+                            ("docs/N.md", None, "a doc no suite names selects nothing"),
+                            ("docs/L.md", ["a", "b"], "a doc a shared test library names runs everything")):
+        with open(os.path.join(r3, doc), "a") as f:
+            f.write("more\n")
+        rc, out = run(["--changed", "--list", "--base", h3], r3, p3, l3)
+        record(G, what, ("nothing changed" in out and rc == 0) if want is None else listed(out) == want, out)
+        subprocess.run(GIT + ["-C", r3, "checkout", "-q", "--", doc], check=True)
+
+    # a fresh repository with no record compares with master's merge base; here HEAD is master, so nothing changed
+    r2 = git_root({"a": (1, 0)}, {"tests/suites.map": MAP})
+    rc, out = run(["--changed", "--list"], r2, plan_of("a|fixture|tests/a/run.py"),
+                  dict(env, MOADIX_RUN_ALL_LOGS=tempfile.mkdtemp(dir=BASE)))
+    record(G, "with no recorded full run, the base is the merge base with master", rc == 0 and "nothing changed" in out,
+           out)
+
+    # the real map: every line names suites of the real plan, and nothing in it maps gate code
+    rc, out = run(["--list"])
+    names = set(listed(out))
+    bad = []
+    for ln in open(os.path.join(REPO, "tests", "suites.map")):
+        ln = ln.split("#", 1)[0].split()
+        bad += [s for s in ln[1:] if s not in names and s not in ("@all", "@fixtures")]
+    record(G, "tests/suites.map names only suites of the real plan", not bad, bad)
+
+
+def test_record():
+    G = "record"
+    logs = tempfile.mkdtemp(dir=BASE)
+    env = {"MOADIX_RUN_ALL_LOGS": logs, "MOADIX_RUN_ALL_SANDBOX_PROBE": "true"}
+    plan = plan_of("a|fixture|tests/a/run.py", "k|terminal|tests/k/run.py")
+    root = git_root({"a": (1, 0), "k": (1, 0)}, {"tests/suites.map": "src/*  a\n"})
+    rc, out = run(["--terminal"], root, plan, env)
+    record(G, "--terminal with no passing fixture run for this commit stops before any suite, exit 2",
+           rc == 2 and "no passing fixture run is recorded" in out and "PASS" not in out, out)
+    with open(os.path.join(root, "dirty"), "w") as f:
+        f.write("x")
+    rc, out = run(["--fixtures"], root, plan, env)
+    record(G, "a fixture run on a tree with changes is not recorded",
+           rc == 0 and not record_lines(logs) and "not recorded" in out and "had changes" in out, out)
+    os.remove(os.path.join(root, "dirty"))
+    bad = git_root({"a": (1, 1)})
+    rc, out = run(["--fixtures"], bad, plan_of("a|fixture|tests/a/run.py"), env)
+    record(G, "a failing fixture run is not recorded", rc == 1 and not record_lines(logs), out)
+    rc, out = run(["--fixtures", "--only", "a"], root, plan, env)
+    record(G, "a run of chosen suites (--only, --skip) is not recorded as full", not record_lines(logs), out)
+    rc, out = run(["--fixtures"], root, plan, env)
+    rc, out = run(["--terminal"], root, plan, env)
+    record(G, "after a passing fixture run on this commit, --terminal runs only the Terminal-only suites",
+           rc == 0 and "a full fixture run passed at" in out and "PASS  k" in out and "PASS  a" not in out, out)
+    h1 = commit(root, "next", {"src/x.py": "1\n"})
+    rc, out = run(["--terminal"], root, plan, env)
+    record(G, "a new commit needs its own fixture run", rc == 2 and h1[:12] in out, out)
+    rc, out = run(["--changed"], root, plan, env)
+    record(G, "a --changed run that passes on a clean tree is recorded with its base",
+           rc == 0 and record_lines(logs)[-1][:2] == [h1, "changed"] and "PASS  a" in out, (out, record_lines(logs)))
+    rc, out = run(["--terminal"], root, plan, env)
+    record(G, "--terminal accepts a changed run whose base had a full run (the chain is named)",
+           rc == 0 and "a changed run passed at %s since" % h1[:12] in out and "PASS  k" in out, out)
+    rc, out = run(["--terminal", "--list"], root, plan, dict(env, MOADIX_RUN_ALL_LOGS=tempfile.mkdtemp(dir=BASE)))
+    record(G, "--list never needs a record", rc == 0 and listed(out) == ["k"], out)
+
+
+def stamp_root(suites, sleep):
+    """stub suites that write their start and end times to $BASE/times/<name> and sleep in between."""
+    root = fake_root({n: (1, 0) for n in suites})
+    times = os.path.join(BASE, "times-%d" % len(os.listdir(BASE)))
+    os.makedirs(times)
+    for n in suites:
+        with open(os.path.join(root, "tests", n, "run.py"), "w") as f:
+            f.write("import time\nt=time.time()\ntime.sleep(%s)\nopen(%r,'w').write('%%f %%f' %% (t, time.time()))\n"
+                    "print('1 checks, 1 passed, 0 failed')\n" % (sleep, os.path.join(times, n)))
+    return root, times
+
+
+def spans(times):
+    return {n: tuple(float(x) for x in open(os.path.join(times, n)).read().split()) for n in os.listdir(times)}
+
+
+def test_jobs():
+    G = "jobs"
+    names = ["p1", "p2", "p3", "p4", "s1", "p5"]
+    root, times = stamp_root(names, 1.0)
+    plan = plan_of(*["%s|fixture|tests/%s/run.py" % (n, n) for n in names])
+    t = time.time()
+    rc, out = run(["--jobs", "4"], root, plan, {"MOADIX_RUN_ALL_SERIAL": "s1"})
+    took = time.time() - t
+    sp = spans(times)
+    s1 = sp.get("s1", (0, 0))
+    overlap = [n for n, (a, b) in sp.items() if n != "s1" and a < s1[1] and b > s1[0]]
+    record(G, "--jobs 4: four suites run at once; the summary adds every suite up",
+           rc == 0 and "6 suites, 6 passed, 0 failed, 0 not run; 6 checks" in last(out) and took < 5.5,
+           (took, out))
+    record(G, "a SERIAL suite runs alone (no other suite runs while it does)", not overlap and len(sp) == 6,
+           (overlap, sp))
+    record(G, "the first line says how many run at once", "up to 4 at once" in out.splitlines()[0], out)
+    root, times = stamp_root(["q1", "q2"], 0.5)
+    plan2 = plan_of("q1|fixture|tests/q1/run.py", "q2|fixture|tests/q2/run.py")
+    rc, out = run(["--jobs", "1"], root, plan2)
+    sp = spans(times)
+    record(G, "--jobs 1 runs one suite at a time", rc == 0 and sp["q1"][1] <= sp["q2"][0], sp)
+    root, times = stamp_root(["t1", "t2"], 0.5)
+    rc, out = run([], root, plan_of("t1|terminal|tests/t1/run.py", "t2|terminal|tests/t2/run.py"),
+                  {"MOADIX_RUN_ALL_SANDBOX_PROBE": "true"})
+    sp = spans(times)
+    record(G, "Terminal-only suites always run one at a time", rc == 0 and sp["t1"][1] <= sp["t2"][0], sp)
+    root = fake_root({"a": (3, 0), "b": (5, 1), "c": (2, 0), "d": (1, 0)})
+    rc, out = run(["--jobs", "2"], root, plan_of(*["%s|fixture|tests/%s/run.py" % (n, n) for n in "abcd"]))
+    record(G, "after a failure no new suite starts; one already started finishes",
+           rc == 1 and "1 failed" in last(out) and "PASS  d" not in out, out)
+    rc, out = run(["--jobs", "0"], root, plan)
+    record(G, "--jobs needs a number from 1", rc == 2 and "--jobs" in out, out)
+    real = open(SCRIPT).read()
+    record(G, "the suites that measure time or wait on a budget are SERIAL in the real script",
+           'SERIAL="${MOADIX_RUN_ALL_SERIAL-gate2,inc6,mainguard,rel084,rel099}"' in real)
+
+
+def test_engine():
+    G = "engine"
+    logs = tempfile.mkdtemp(dir=BASE)
+    dk = stub_docker(0, 0)
+    env = {"MOADIX_RUN_ALL_LOGS": logs, "MOADIX_RUN_ALL_SANDBOX_PROBE": "true", "MOADIX_RUN_ALL_DOCKER": dk}
+    plan = plan_of("a|fixture|tests/a/run.py", "k|terminal|tests/k/run.py", "engine|docker|tests/e/run.py")
+    root = git_root({"a": (1, 0), "k": (1, 0), "e": (4, 0)}, {"tests/suites.map": "docs/*  a\ngate/*  a\n"})
+    run(["--fixtures"], root, plan, env)
+    rc, out = run(["--terminal"], root, plan, env)
+    record(G, "no engine pass recorded: --terminal runs the engine suite, and records its pass",
+           rc == 0 and "PASS  engine" in out and record_lines(logs)[-1][1] == "engine", (out, record_lines(logs)))
+    commit(root, "docs", {"docs/x.md": "x\n"})
+    run(["--changed"], root, plan, env)
+    rc, out = run(["--terminal"], root, plan, env)
+    record(G, "only files that cannot build or run containers changed: the engine suite is skipped, with the reason",
+           rc == 0 and "PASS  engine" not in out and "real-engine suite is not run" in out and "--with-engine" in out,
+           out)
+    rc, out = run(["--terminal", "--with-engine"], root, plan, env)
+    record(G, "--with-engine runs it anyway", rc == 0 and "PASS  engine" in out, out)
+    commit(root, "gate", {"gate/confined.py": "x\n"})
+    run(["--changed"], root, plan, env)
+    rc, out = run(["--terminal"], root, plan, env)
+    record(G, "a gate file changed: the engine suite runs (any file not known to be container-free counts)",
+           rc == 0 and "PASS  engine" in out, out)
+    rc, out = run([], root, plan, env)
+    record(G, "a run of every suite (install.sh's check of a new Claude Code version) always runs it",
+           "PASS  engine" in out, out)
+    with open(os.path.join(root, "docs", "y.md"), "w") as f:
+        f.write("y\n")
+    rc, out = run(["--terminal", "--list"], root, plan, env)
+    record(G, "uncommitted changes: the engine suite is not skipped (not sure means run it)", "engine" in listed(out),
+           out)
 
 
 # ------------------------------------------------------------------ docs
@@ -234,6 +498,12 @@ def test_docs():
     v = json.load(open(os.path.join(REPO, ".claude-plugin", "plugin.json")))["version"]
     record(G, "the plugin's version is 0.9.6 or later", tuple(int(x) for x in v.split(".")) >= (0, 9, 6), v)
     record(G, "the script is executable", os.access(SCRIPT, os.X_OK))
+    record(G, "0.11: the README gives --changed and --terminal and the one-run-per-release rule",
+           "--changed" in readme and "--terminal" in readme and "One full fixture run per release" in readme)
+    record(G, "0.11: INSTALL's update runs --terminal, not every suite again",
+           "/bin/bash tests/run-all.sh --terminal" in inst.split("## Updating from 0.10.1 to 0.11.0", 1)[-1])
+    rep = open(os.path.join(REPO, "docs", "release-0.11-report.md")).read()
+    record(G, "0.11: the report records the full fixture run's commit and result", "## Test runs" in rep)
 
 
 def main():
@@ -241,6 +511,10 @@ def main():
         test_plan()
         test_run()
         test_pre()
+        test_changed()
+        test_record()
+        test_jobs()
+        test_engine()
         test_docs()
     finally:
         shutil.rmtree(BASE, ignore_errors=True) if not os.environ.get("KEEP") else print("kept", BASE)

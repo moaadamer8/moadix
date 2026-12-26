@@ -111,6 +111,20 @@ The question for each route: can it run code the agent wrote on this Mac, outsid
 
 **Refusals met during this audit, reported as the new rule asks.** The hook refused a read-only `grep` that named `gate/hook.py` (the name check); I did not reword it, and tested the hook's wiring through the hook instead. The sandbox refused deleting `zz-probe/.git/config`, which my rename probe left in the repository; it is INSTALL step 1's `rm -rf ~/moadix/zz-probe`.
 
+## Test runs
+
+The operator's testing rule (2026-12-26): one full fixture run per release, on the final commit; `--changed` during work; `--terminal` in Terminal for what the sandbox cannot run, refused without a passing fixture run for the same commit. Built in 0.11: `tests/run-all.sh --changed` (`tests/suites.map`, `tests/lib/runall.py`), the record (`~/.cache/moadix-run-all/record`), `--terminal`'s refusal, `--jobs` (default 4), the engine skip. Tested by rel096 (groups `changed`, `record`, `jobs`, `engine`).
+
+**The first full fixture run of 0.11 failed** (commit a5e8efe, log `~/.cache/moadix-run-all/20261226T102808Z-46005`, 2541 s serial): 11 of 49 suites, from three causes, all mine:
+
+- **The gate's confined git broke every suite that imports the repository's `gate` package inside Claude Code's sandbox** (skills, mainguard, gate2, verifiers, upgrade): `gate/__init__.py` installed the wrapper there unconditionally, and sandbox-exec cannot nest in the sandbox. rel0110, the only suite I ran before committing, uses fixture gates, which hid it. Fixed: the wrapper is skipped only when the process is itself inside a Seatbelt sandbox (`sandbox_check`, the signer's test); outside one it always wraps, and a failing sandbox-exec makes git fail. Tested both ways: rel0110 `safegit` here, corpus `safegit` in Terminal.
+- **`commands/coverage.md` was not regenerated** after the end-to-end paragraph was added to the contract text (inc7, inc8, rel071, rel073, rel078, rel0100).
+- **Two agent-facing strings carried release tags** (prompt-lint, rel0100).
+
+It is not recorded and does not count. The full run on the final commit is below.
+
+**The corpus now covers what the fixture suites covered in Terminal.** Before this rule, the fixture suites also ran in Terminal, where the gate's git runs under the real profile. `--terminal` no longer runs them, so corpus group `safegit` runs every kind of git command the gate uses under the real profile and compares each with unconfined git.
+
 ## Tool pins
 
 The proposal of 2026-12-24, without its k6 line, gives 17 bumps. Release notes were read for every release in each range: on GitHub's release pages, in redocly's package CHANGELOG, and through the GitHub API for semgrep, likec4, knip, dependency-cruiser and github-mcp-server. MOADIX's own use of each tool was checked against them.

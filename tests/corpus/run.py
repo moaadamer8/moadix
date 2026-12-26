@@ -730,6 +730,76 @@ def group_unsandboxed(fx, base, probe):
     os.unlink(cp)
 
 
+def group_safegit(base):
+    """F10, the other side: every kind of git command the gate runs still works under the confinement (Terminal only:
+    Claude Code's sandbox cannot nest it). The fixture suites ran the gate's git unconfined in the sandbox, and from
+    0.11 tests/run-all.sh --terminal does not run them again, so this group is where the real profile meets them."""
+    G = "safegit"
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("safegit_corpus", os.path.join(REPO, "gate", "safegit.py"))
+    sg = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sg)  # wrap() only; nothing is patched in this process
+    record(G, "in Terminal the gate's process is not sandboxed, so it wraps git (sandboxed() is False)",
+           not sg.sandboxed(), "")
+    r = subprocess.run([SANDBOX, "-p", ALLOW_ALL, PY, "-c", "import importlib.util as u; s = u.spec_from_file_location("
+                        "'s', %r); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.sandboxed())"
+                        % os.path.join(REPO, "gate", "safegit.py")], capture_output=True, text=True)
+    record(G, "under sandbox-exec, sandboxed() is True (there git is already confined with the process)",
+           r.stdout.strip() == "True", r.stdout + r.stderr[-200:])
+    work = os.path.join(base, "safegit")
+    os.makedirs(work)
+    repo = os.path.join(work, "r")
+    env = dict(os.environ, GIT_AUTHOR_NAME="c", GIT_AUTHOR_EMAIL="c@example.invalid", GIT_COMMITTER_NAME="c",
+               GIT_COMMITTER_EMAIL="c@example.invalid", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
+
+    def g(*args, confined=True, cwd=None, stdin=None):
+        argv = sg.wrap(["/usr/bin/git"] + list(args)) if confined else ["/usr/bin/git"] + list(args)
+        return subprocess.run(argv, capture_output=True, text=True, env=env, cwd=cwd or repo, input=stdin, timeout=60)
+
+    r = g("init", "-q", "-b", "main", repo, cwd=work)
+    record(G, "confined: git init", r.returncode == 0, r.stderr[-200:])
+    with open(os.path.join(repo, "a.txt"), "w") as f:
+        f.write("one\ntwo\n")
+    steps = [("add", ["add", "a.txt"]), ("commit", ["commit", "-q", "-m", "first"]),
+             ("tag", ["tag", "v1"]), ("notes", ["notes", "add", "-m", "n", "HEAD"]),
+             ("branch", ["branch", "side"]), ("checkout", ["checkout", "-q", "side"]),
+             ("commit 2", ["commit", "-q", "--allow-empty", "-m", "second"]), ("checkout back", ["checkout", "-q", "main"])]
+    for name, args in steps:
+        r = g(*args)
+        record(G, "confined: git %s" % name, r.returncode == 0, r.stderr[-200:])
+    with open(os.path.join(repo, "a.txt"), "a") as f:
+        f.write("three\n")
+    with open(os.path.join(repo, "junk.tmp"), "w") as f:
+        f.write("x")
+    reads = [["status", "--porcelain"], ["diff"], ["diff", "--stat", "HEAD"], ["log", "--oneline", "--all"],
+             ["show", "--stat", "HEAD"], ["ls-tree", "-r", "HEAD"], ["ls-files"], ["cat-file", "-p", "HEAD"],
+             ["rev-parse", "HEAD", "--show-toplevel"], ["merge-base", "main", "side"], ["rev-list", "--count", "side"],
+             ["for-each-ref"], ["describe", "--tags"], ["name-rev", "HEAD"], ["symbolic-ref", "HEAD"],
+             ["grep", "-n", "two"], ["blame", "a.txt"], ["config", "--get", "core.bare"], ["notes", "list"],
+             ["remote", "-v"], ["write-tree"], ["hash-object", "a.txt"], ["check-ignore", "-v", "--no-index", "x"]]
+    for args in reads:
+        c, u = g(*args), g(*args, confined=False)
+        record(G, "confined `git %s` answers as unconfined git does" % " ".join(args),
+               (c.returncode, c.stdout) == (u.returncode, u.stdout), "confined rc %d %r | unconfined rc %d %r" % (
+                   c.returncode, (c.stdout + c.stderr)[-160:], u.returncode, (u.stdout + u.stderr)[-160:]))
+    tar = os.path.join(work, "x.tar")
+    r = g("archive", "--format=tar", "-o", tar, "HEAD")
+    record(G, "confined: git archive -o (the gate's exports)", r.returncode == 0 and os.path.getsize(tar) > 0,
+           r.stderr[-200:])
+    r = g("clone", "--quiet", "--no-local", "--no-checkout", repo, os.path.join(work, "clone"), cwd=work)
+    record(G, "confined: git clone --no-local (secscan; runs git-upload-pack from git's own helpers)",
+           r.returncode == 0, r.stderr[-200:])
+    patch = g("diff", confined=False).stdout
+    for name, args, stdin in (("stash", ["stash", "-q"], None), ("stash pop", ["stash", "pop", "-q"], None),
+                              ("apply --check", ["apply", "--check", "-R"], patch),
+                              ("read-tree", ["read-tree", "HEAD"], None), ("reset", ["reset", "-q", "--hard"], None),
+                              ("clean", ["clean", "-fq"], None)):
+        r = g(*args, stdin=stdin)
+        record(G, "confined: git %s" % name, r.returncode == 0, r.stderr[-200:])
+    record(G, "after reset and clean the tree is as committed", g("status", "--porcelain").stdout == "",
+           g("status", "--porcelain").stdout)
+
+
 def group_keychain(fx, product, base):
     G = "keychain"
     # The approval secret, read by anything other than the checker.
@@ -904,6 +974,7 @@ def main():
                          ("cooldown", lambda: group_cooldown(A, pa)),
                          ("bypass", lambda: group_bypass(A, pa, base)),
                          ("unsandboxed", lambda: group_unsandboxed(A, base, probe)),
+                         ("safegit", lambda: group_safegit(base)),
                          ("keychain", lambda: group_keychain(B, pb, base))):
             fn()
             health_line("after %s A" % name, A, probe)

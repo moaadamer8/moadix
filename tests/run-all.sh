@@ -5,9 +5,17 @@
 #                                    docs/INSTALL.md gives (rel083, rel081, the attack corpus, policy rendering,
 #                                    the install dry run, the tool suite after fetch_tools.py, the real-engine suite)
 #   tests/run-all.sh --fixtures      only the fixture suites (these also run inside Claude Code)
-#   tests/run-all.sh --terminal      only the Terminal-only suites
+#   tests/run-all.sh --terminal      only the Terminal-only suites; refused unless a fixture run passed for this commit
+#   tests/run-all.sh --changed       only the suites the files changed since the last full fixture run need
+#                                    (tests/suites.map; --base REF compares with REF instead)
 #   options: --keep-going (run every suite even after one fails), --skip a,b (leave suites out, e.g. --skip engine),
-#            --only a,b (just these), --list (print the plan and stop)
+#            --only a,b (just these), --list (print the plan and stop), --jobs N (fixture suites at once, default 4;
+#            the suites in SERIAL and the Terminal-only ones always run alone), --with-engine (run the real-engine
+#            suite even when nothing that builds or runs containers changed since it last passed)
+#
+# 0.11 (the operator's testing rule, 2026-12-26): one full fixture run per release, on the final commit; --changed
+# during work; --terminal afterwards runs only what Claude Code's sandbox cannot. A passing run started on a clean
+# tree is recorded in <logs>/record (tests/lib/runall.py), which --terminal, --changed and the engine skip read.
 #
 # Before the first suite runs it checks what the chosen suites need and stops with one line naming what is
 # missing: the Terminal-only suites cannot run inside Claude Code's sandbox (nested sandbox-exec, the Keychain),
@@ -83,18 +91,30 @@ dryrun|terminal|tests/install/dryrun.py
 tools|terminal|managed/fetch_tools.py HOME/.cache/moadix-tools && tests/tools/run.py
 engine|docker|tests/confined-engine/run.py"
 if [ -n "${MOADIX_RUN_ALL_SUITES:-}" ]; then SUITES="$MOADIX_RUN_ALL_SUITES"; fi  # the self-test's fake plan
+# suites that never share the machine: their checks measure time (gate2, inc6, mainguard, rel084) or wait on the
+# gate's own runs with a budget (rel099)
+SERIAL="${MOADIX_RUN_ALL_SERIAL-gate2,inc6,mainguard,rel084,rel099}"
+LIB="$ROOT/tests/lib/runall.py"
+[ -f "$LIB" ] || LIB="$(cd "$(dirname "$0")" && pwd)/lib/runall.py"
+BASE="${MOADIX_RUN_ALL_LOGS:-$HOME/.cache/moadix-run-all}"
+RECORD="$BASE/record"
 
-MODE=all KEEP=0 SKIP="" ONLY="" LIST=0
+MODE=all KEEP=0 SKIP="" ONLY="" LIST=0 JOBS=4 WITH_ENGINE=0 BASEREF=""
 while [ $# -gt 0 ]; do
   case "$1" in
     --fixtures) MODE=fixtures ;;
     --terminal) MODE=terminal ;;
     --all) MODE=all ;;
+    --changed) MODE=changed ;;
+    --base) shift; BASEREF="${1:-}" ;;
+    --jobs|-j) shift; JOBS="${1:-}"
+      case "$JOBS" in ''|*[!0-9]*|0) echo "run-all: --jobs needs a number from 1"; exit 2 ;; esac ;;
+    --with-engine) WITH_ENGINE=1 ;;
     --keep-going) KEEP=1 ;;
     --skip) shift; SKIP="${1:-}" ;;
     --only) shift; ONLY="${1:-}" ;;
     --list) LIST=1 ;;
-    -h|--help) sed -n '2,22p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,33p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "run-all: unknown argument $1 (see --help)"; exit 2 ;;
   esac
   shift
@@ -104,14 +124,47 @@ in_list() {  # in_list name "a,b,c"
   case ",$2," in *",$1,"*) return 0 ;; *) return 1 ;; esac
 }
 
+if [ ! -x "$PY" ]; then echo "run-all: stopped before any suite: $PY is not there"; exit 2; fi
+probe="${MOADIX_RUN_ALL_SANDBOX_PROBE:-/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true}"
+if eval "$probe" >/dev/null 2>&1; then INSANDBOX=0; else INSANDBOX=1; fi
+HEADC=$(git -C "$ROOT" rev-parse HEAD 2>/dev/null)
+if [ -n "$HEADC" ] && [ -z "$(git -C "$ROOT" status --porcelain 2>/dev/null)" ]; then CLEAN=1; else CLEAN=0; fi
+
+CHANGED=""
+NOTES=""
+CBASE=""
+if [ "$MODE" = changed ]; then
+  CBASE=$("$PY" "$LIB" base --root "$ROOT" --file "$RECORD" --base "$BASEREF")
+  if [ -n "$BASEREF" ] && [ -z "$CBASE" ]; then echo "run-all: --base $BASEREF is not a commit"; exit 2; fi
+  if [ -z "$CBASE" ]; then
+    NOTES="run-all: no recorded full run and no merge base with master to compare with: every suite runs"
+    CHANGED="@all"
+  else
+    pf=$(mktemp "${TMPDIR:-/tmp}/run-all-plan.XXXXXX")
+    printf '%s\n' "$SUITES" >"$pf"
+    CHANGED=$("$PY" "$LIB" select --root "$ROOT" --plan "$pf" --base "$CBASE" 2>"$pf.why") || {
+      cat "$pf.why"; rm -f "$pf" "$pf.why"; exit 2; }
+    NOTES=$(cat "$pf.why"); rm -f "$pf" "$pf.why"
+    if [ -z "$CHANGED" ]; then
+      [ -n "$NOTES" ] && echo "$NOTES"
+      echo "run-all: nothing changed since ${CBASE:0:12} that any suite reads: no suite to run"
+      exit 0
+    fi
+  fi
+fi
+
 PLAN=""
 known=","
+LEFT=""
 while IFS='|' read -r name kind cmd; do
   [ -z "$name" ] && continue
   known="$known$name,"
   case "$MODE" in
     fixtures) [ "$kind" = fixture ] || [ "$kind" = both ] || continue ;;
     terminal) [ "$kind" != fixture ] || continue ;;
+    changed)
+      if [ "$CHANGED" != "@all" ] && ! in_list "$name" "$CHANGED"; then continue; fi
+      if [ "$INSANDBOX" = 1 ] && { [ "$kind" = terminal ] || [ "$kind" = docker ]; }; then LEFT="$LEFT,$name"; continue; fi ;;
   esac
   if [ -n "$ONLY" ] && ! in_list "$name" "$ONLY"; then continue; fi
   if [ -n "$SKIP" ] && in_list "$name" "$SKIP"; then continue; fi
@@ -123,6 +176,20 @@ EOF
 for n in $(echo "$ONLY,$SKIP" | tr ',' ' '); do
   if ! in_list "$n" "$known"; then echo "run-all: no suite is called $n (see --list)"; exit 2; fi
 done
+if [ -n "$NOTES" ]; then echo "$NOTES"; fi
+if [ -n "$LEFT" ]; then echo "run-all: left for tests/run-all.sh --terminal in Terminal (this sandbox cannot run them): ${LEFT#,}"; fi
+
+# --terminal and --changed: the real-engine suite runs when anything that builds or runs containers changed since it
+# last passed, or when that is not known (no pass recorded, changes not committed). A run of every suite (the
+# default, and install.sh's check of a new Claude Code version) always runs it
+if [ "$WITH_ENGINE" = 0 ] && { [ "$MODE" = terminal ] || [ "$MODE" = changed ]; } && printf '%s' "$PLAN" | cut -d'|' -f1 | grep -qx engine; then
+  if why=$("$PY" "$LIB" engine --root "$ROOT" --file "$RECORD"); then
+    PLAN=$(printf '%s' "$PLAN" | grep -v '^engine|')
+    [ -n "$PLAN" ] && PLAN="$PLAN
+"
+    echo "run-all: the real-engine suite is not run: $why (--with-engine runs it)"
+  fi
+fi
 if [ -z "$PLAN" ]; then echo "run-all: no suite selected"; exit 2; fi
 
 if [ "$LIST" = 1 ]; then
@@ -132,13 +199,18 @@ fi
 
 # ---------------------------------------------------------------- preconditions, before any suite runs
 needs() { printf '%s' "$PLAN" | cut -d'|' -f2 | grep -qx "$1"; }
-if [ ! -x "$PY" ]; then echo "run-all: stopped before any suite: $PY is not there"; exit 2; fi
-if [ "$MODE" != fixtures ] && { needs terminal || needs both || needs docker; }; then
-  probe="${MOADIX_RUN_ALL_SANDBOX_PROBE:-/usr/bin/sandbox-exec -p '(version 1)(allow default)' /usr/bin/true}"
-  if ! eval "$probe" >/dev/null 2>&1; then
+if [ "$MODE" != fixtures ] && [ "$MODE" != changed ] && { needs terminal || needs both || needs docker; }; then
+  if [ "$INSANDBOX" = 1 ]; then
     echo "run-all: stopped before any suite: the Terminal-only suites cannot run here (a nested sandbox-exec is refused, so this is Claude Code's sandbox); run this in Terminal, or use --fixtures"
     exit 2
   fi
+fi
+if [ "$MODE" = terminal ]; then
+  if ! why=$("$PY" "$LIB" covered --root "$ROOT" --file "$RECORD"); then
+    echo "run-all: stopped before any suite: $why; run tests/run-all.sh --fixtures (or --changed) on this commit first, so no suite runs twice"
+    exit 2
+  fi
+  echo "run-all: $why"
 fi
 if needs docker; then
   dk="${MOADIX_RUN_ALL_DOCKER:-docker}"
@@ -155,7 +227,6 @@ fi
 
 # ---------------------------------------------------------------- the run
 STAMP=$(date -u +%Y%m%dT%H%M%SZ)-$$
-BASE="${MOADIX_RUN_ALL_LOGS:-$HOME/.cache/moadix-run-all}"
 LOG="$BASE/$STAMP"
 mkdir -p "$LOG" || { echo "run-all: stopped before any suite: cannot write $LOG"; exit 2; }
 ln -sfn "$STAMP" "$BASE/latest" 2>/dev/null || true
@@ -166,7 +237,7 @@ say() { printf '%s\n' "$*" | tee -a "$RUNLOG"; }
 T0=$(date +%s)
 total=$(printf '%s' "$PLAN" | grep -c .)
 ran=0 ok=0 bad=0 checks=0 failed_names=""
-say "run-all: $total suites ($MODE), MOADIX $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/.claude-plugin/plugin.json" 2>/dev/null | head -1) at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null), log $LOG"
+say "run-all: $total suites ($MODE, up to $JOBS at once), MOADIX $(sed -n 's/.*"version": *"\([^"]*\)".*/\1/p' "$ROOT/.claude-plugin/plugin.json" 2>/dev/null | head -1) at $(git -C "$ROOT" rev-parse --short HEAD 2>/dev/null), log $LOG"
 # 0.9.17: an idle sleep mid-run suspends the suites while the wall clock runs on, so a suite's waits run out on wake
 # (rel099 on 2026-12-09: 901 s asleep). caffeinate -i holds an idle-sleep assertion until this script's pid exits
 CAF="${MOADIX_RUN_ALL_CAFFEINATE:-/usr/bin/caffeinate}"
@@ -176,20 +247,24 @@ if [ -x "$CAF" ]; then
 else
   say "run-all: $CAF is not there, so the Mac may sleep during the run and a suite's waits can run out"
 fi
-while IFS='|' read -r name kind cmd; do
-  [ -z "$name" ] && continue
-  if [ "$bad" -gt 0 ] && [ "$KEEP" = 0 ]; then break; fi
-  ran=$((ran + 1))
+# one suite: its output to its log, then its seconds and exit code (the .rc file appears last, when it is done)
+run_one() {  # run_one name cmd
   # run each part of the command with the pinned python (fetch_tools && tools/run.py is two parts)
-  line=$(printf '%s' "$cmd" | sed "s#HOME/#$HOME/#g; s#\\([A-Za-z0-9_./-]*\\.py\\)#\"$PY\" \\1#g")
+  local line s0 rc
+  line=$(printf '%s' "$2" | sed "s#HOME/#$HOME/#g; s#\\([A-Za-z0-9_./-]*\\.py\\)#\"$PY\" \\1#g")
   s0=$(date +%s)
-  (cd "$ROOT" && eval "$line") </dev/null >"$LOG/$name.log" 2>&1
+  (cd "$ROOT" && eval "$line") </dev/null >"$LOG/$1.log" 2>&1
   rc=$?
+  echo $(( $(date +%s) - s0 )) >"$LOG/$1.secs"
+  echo "$rc" >"$LOG/$1.rc.part" && mv "$LOG/$1.rc.part" "$LOG/$1.rc"
+}
+report_one() {  # report_one name: its PASS or FAIL line; suites run together report in the order they finish
+  local name="$1" rc secs last n
+  rc=$(cat "$LOG/$name.rc"); secs=$(cat "$LOG/$name.secs")
   cat "$LOG/$name.log" >>"$RUNLOG"
   last=$(grep -E '[0-9]+ checks, [0-9]+ passed' "$LOG/$name.log" | tail -1 | sed 's/^ *//')
   n=$(printf '%s' "$last" | sed -n 's/^\([0-9][0-9]*\) checks.*/\1/p')
   [ -n "$n" ] && checks=$((checks + n))
-  secs=$(( $(date +%s) - s0 ))
   if [ "$rc" = 0 ]; then
     ok=$((ok + 1)); printf '  PASS  %-16s %s (%d s)\n' "$name" "${last:-exit 0}" "$secs" | tee -a "$RUNLOG"
   else
@@ -199,11 +274,59 @@ while IFS='|' read -r name kind cmd; do
     grep -E '^ *FAIL' "$LOG/$name.log" | head -5 | sed 's/^/          /' | tee -a "$RUNLOG"
     if [ "$name" = engine ]; then say "          the engine suite's whole output: $HOME/.cache/moadix-engine-suite/last-run.log"; fi
   fi
+}
+RUNNING=""
+reap() {  # report the suites that have finished
+  local n still=""
+  for n in $RUNNING; do
+    if [ -f "$LOG/$n.rc" ]; then report_one "$n"; else still="$still $n"; fi
+  done
+  RUNNING="$still"
+}
+count() { set -- $RUNNING; echo $#; }
+drain() { while [ "$(count)" -gt 0 ]; do reap; [ "$(count)" -gt 0 ] && sleep 0.2; done; }
+alone() {  # alone name kind: runs by itself (one job, a Terminal-only suite, a SERIAL suite)
+  [ "$JOBS" -le 1 ] && return 0
+  in_list "$1" "$SERIAL" && return 0
+  case "$2" in
+    fixture) return 1 ;;
+    both) [ "$MODE" = fixtures ] || [ "$MODE" = changed ] && return 1; return 0 ;;
+    *) return 0 ;;
+  esac
+}
+while IFS='|' read -r name kind cmd; do
+  [ -z "$name" ] && continue
+  if [ "$bad" -gt 0 ] && [ "$KEEP" = 0 ]; then break; fi
+  if alone "$name" "$kind"; then
+    drain
+    if [ "$bad" -gt 0 ] && [ "$KEEP" = 0 ]; then break; fi
+    ran=$((ran + 1)); run_one "$name" "$cmd"; report_one "$name"
+  else
+    while [ "$(count)" -ge "$JOBS" ]; do reap; [ "$(count)" -ge "$JOBS" ] && sleep 0.2; done
+    if [ "$bad" -gt 0 ] && [ "$KEEP" = 0 ]; then break; fi
+    ran=$((ran + 1)); run_one "$name" "$cmd" &
+    RUNNING="$RUNNING $name"
+  fi
 done <<EOF
 $PLAN
 EOF
+drain  # a suite already started finishes, even after a failure
 
 notrun=$((total - ran))
+# the record (tests/lib/runall.py), before the summary so that stays the last line: a run that passed, started on a
+# clean tree, so its commit is what ran
+if [ -n "$HEADC" ]; then
+  if [ -f "$LOG/engine.rc" ] && [ "$(cat "$LOG/engine.rc")" = 0 ]; then
+    say "$("$PY" "$LIB" record --root "$ROOT" --file "$RECORD" --log "$LOG" --kind engine --commit "$HEADC" --clean "$CLEAN")"
+  fi
+  kind=""
+  if [ "$MODE" = changed ]; then kind=changed
+  elif { [ "$MODE" = fixtures ] || [ "$MODE" = all ]; } && [ -z "$ONLY" ] && [ -z "$SKIP" ]; then kind=full; fi
+  if [ -n "$kind" ] && [ "$bad" = 0 ] && [ "$notrun" = 0 ]; then
+    say "$("$PY" "$LIB" record --root "$ROOT" --file "$RECORD" --log "$LOG" --kind "$kind" --commit "$HEADC" \
+      --clean "$CLEAN" --base "$CBASE" --summary "$total,$ok,$bad,$notrun")"
+  fi
+fi
 summary="run-all: $total suites, $ok passed, $bad failed, $notrun not run; $checks checks; $(( $(date +%s) - T0 )) s; log $LOG"
 if [ "$bad" -gt 0 ]; then summary="$summary; failed:$failed_names"; fi
 say "$summary"
