@@ -20,9 +20,13 @@ This takes about 10 minutes. You need your macOS password once, and your phone w
 
 ```
 cd ~/moadix
-git log --oneline -1          # note the commit you are installing
+git log --oneline -1
 managed/install.sh
 ```
+
+What each line shows:
+
+- `git log --oneline -1`: note the commit you are installing
 
 What happens and what it asks for:
 
@@ -165,16 +169,27 @@ Without the token, phase 11's check-release reports UNKNOWN ("no read-only GitHu
 Product settings the new checks read go in `.sdlc/config/product-tools.yaml` (the agent proposes it in `.sdlc-proposals/config/`, you `ADOPT` it):
 
 ```
-images: [shop-api:1.4.0]                   # phase 9: trivy image (optional)
-env: {files: [.env.production]}            # phase 6b (default .env.production; keys from .env.example)
-live: {base_url: http://127.0.0.1:4173}    # phase 10a: loopback only
-load:                                      # phase 10c
-  base_url: http://127.0.0.1:4173          # loopback only
+images: [shop-api:1.4.0]
+env: {files: [.env.production]}
+live: {base_url: http://127.0.0.1:4173}
+load:
+  base_url: http://127.0.0.1:4173
   scripts: [load/checkout.js]
-  invariant_check: [python3, load/invariants.py]   # the product's own SQL invariant check, required
-release: {repo: owner/name}                # phase 11 (default: the origin remote)
-claude_security: {effort: medium}          # phase 9: low | medium | high
+  invariant_check: [python3, load/invariants.py]
+release: {repo: owner/name}
+claude_security: {effort: medium}
 ```
+
+What each line shows:
+
+- `images: [shop-api:1.4.0]`: phase 9: trivy image (optional)
+- `env: {files: [.env.production]}`: phase 6b (default .env.production; keys from .env.example)
+- `live: {base_url: http://127.0.0.1:4173}`: phase 10a: loopback only
+- `load:`: phase 10c
+- `base_url: http://127.0.0.1:4173`: loopback only
+- `invariant_check: [python3, load/invariants.py]`: the product's own SQL invariant check, required
+- `release: {repo: owner/name}`: phase 11 (default: the origin remote)
+- `claude_security: {effort: medium}`: phase 9: low | medium | high
 
 ## Increment 6: feature cycles and onboarding (once, when updating to 0.4.0)
 
@@ -290,18 +305,42 @@ Claude Code could not do steps 2 to 5 itself: building the signer, running insta
 ```
 cd ~/moadix && T="$(mktemp -d)" && security create-keychain -p x "$T/t.keychain-db" && echo '{"env":{}}' > "$T/pin.json"
 checker/build.sh "$T/moadix-signer" --test "$T/t.keychain-db" "$T/pin.json"
-"$T/moadix-signer" init | tee "$T/init"          # OK pin=<32 hex>, then a PUBLIC KEY block
-"$T/moadix-signer" pubkey                        # ERR pin-missing (no pin yet: fail closed)
+"$T/moadix-signer" init | tee "$T/init"
+"$T/moadix-signer" pubkey
 printf '{"env":{"MOADIX_SIGPUB":"%s"}}' "$(sed -n 's/^OK pin=//p' "$T/init")" > "$T/pin.json"
-"$T/moadix-signer" pubkey                        # the same PUBLIC KEY block
-"$T/moadix-signer" init                          # ERR already-initialised
-printf 'x' > "$T/m"; h=$(shasum -a 256 "$T/m" | cut -c1-64); echo "$h AAAA" | "$T/moadix-signer" verify --pub <(sed -n '/BEGIN/,/END/p' "$T/init")   # bad
-echo test-value | "$T/moadix-signer" secret-put moadix-stack-try me     # OK
-"$T/moadix-signer" secret-get moadix-stack-try me                      # test-value
-/usr/bin/sandbox-exec -p '(version 1)(allow default)' "$T/moadix-signer" secret-get moadix-stack-try me   # ERR sandboxed
-"$T/moadix-signer" secret-get moadix-ledger-sig operator               # ERR usage: ... (never its own key)
+"$T/moadix-signer" pubkey
+"$T/moadix-signer" init
+printf 'x' > "$T/m"; h=$(shasum -a 256 "$T/m" | cut -c1-64); echo "$h AAAA" | "$T/moadix-signer" verify --pub <(sed -n '/BEGIN/,/END/p' "$T/init")
+echo test-value | "$T/moadix-signer" secret-put moadix-stack-try me
+"$T/moadix-signer" secret-get moadix-stack-try me
+echo test-value | "$T/moadix-signer" secret-match moadix-stack-try me
+echo other | "$T/moadix-signer" secret-match moadix-stack-try me
+echo gh-test | "$T/moadix-signer" secret-put moadix-github-readonly me
+"$T/moadix-signer" secret-get moadix-github-readonly me
+/usr/bin/sandbox-exec -p '(version 1)(allow default)' "$T/moadix-signer" secret-get moadix-github-readonly me
+"$T/moadix-signer" secret-get moadix-ledger-sig operator
+"$T/moadix-signer" stack-run moadix-stack-try me DOTENV_PRIVATE_KEY merge -- sh -c env
+echo "00 $(printf '0%.0s' $(seq 64))" | "$T/moadix-signer" countersign
 security delete-keychain "$T/t.keychain-db"
 ```
+
+What each line shows:
+
+- `"$T/moadix-signer" init | tee "$T/init"`: OK pin=<32 hex>, then a PUBLIC KEY block
+- `"$T/moadix-signer" pubkey`: ERR pin-missing (no pin yet: fail closed)
+- `"$T/moadix-signer" pubkey`: the same PUBLIC KEY block
+- `"$T/moadix-signer" init`: ERR already-initialised
+- `printf 'x' > "$T/m"; h=$(shasum -a 256 "$T/m" | cut -c1-64); echo "...`: bad
+- `echo test-value | "$T/moadix-signer" secret-put moadix-stack-try me`: OK
+- `"$T/moadix-signer" secret-get moadix-stack-try me`: ERR stack-secret-not-served (...) (a stack key is never printed)
+- `echo test-value | "$T/moadix-signer" secret-match moadix-stack-try me`: OK
+- `echo other | "$T/moadix-signer" secret-match moadix-stack-try me`: ERR different
+- `echo gh-test | "$T/moadix-signer" secret-put moadix-github-readonly me`: OK
+- `"$T/moadix-signer" secret-get moadix-github-readonly me`: gh-test (the read-only GitHub token is the one item it prints)
+- `/usr/bin/sandbox-exec -p '(version 1)(allow default)' "$T/moadix-si...`: ERR sandboxed
+- `"$T/moadix-signer" secret-get moadix-ledger-sig operator`: ERR usage: ... (never its own key)
+- `"$T/moadix-signer" stack-run moadix-stack-try me ... sh -c env`: ERR shape: dotenvx run ... -- docker compose ...
+- `echo "00 ..." | "$T/moadix-signer" countersign`: ERR checker-not-trusted (owner, mode or path) (no checker at the fixed path in this test: it signs nothing)
 
 **3. Accept the tool pins** (the proposal of 2026-12-24 without k6; release notes reviewed in the report, section "Tool pins"). On a new branch:
 
@@ -310,9 +349,10 @@ cd ~/moadix && git checkout -b pins-2026-12 release-0.11
 /usr/bin/python3 managed/accept_pins.py osv-scanner=2.7.1 trivy=0.77.0 semgrep=1.189.0 github-mcp-server=2.3.0 \
   redocly=2.90.0 release-please=17.12.0 playwright-mcp=0.0.87 oasdiff=1.43.0 squawk=2.75.0 vacuum=0.43.0 \
   likec4=1.61.1 dependency-cruiser=18.9.1 knip=6.55.0 pytm=1.4.1 schemathesis=4.35.3 lhci=0.17.0 zizmor=1.33.1
-# last lines: written: gate/config/tools.yaml (reviewed <today>) and <n> file(s): ...; no line starts with REFUSED
 git diff --stat
 ```
+
+Expected: last lines: written: gate/config/tools.yaml (reviewed <today>) and <n> file(s): ...; no line starts with REFUSED.
 
 A `REFUSED` line names the tool and the reason, and nothing is written. Leave that tool out and run the command again. Paste the output and `git diff --stat` into a Claude Code session in `~/moadix`. THIRD-PARTY.md's licence rows are updated from the new locks there, then the branch is committed and merged into `release-0.11`.
 
@@ -320,9 +360,9 @@ A `REFUSED` line names the tool and the reason, and nothing is written. Leave th
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh --terminal
-# run-all: a changed run passed at <commit> since <commit>, where a full fixture run passed at <commit>
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; ...
 ```
+
+Expected: run-all: a changed run passed at <commit> since <commit>, where a full fixture run passed at <commit>. last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; .
 
 If it stops with "no passing fixture run is recorded", the commit you have is not the one that was tested: check `git log --oneline -1` against the report, and do not go on. This run includes the corpus (step 4b), the policy rendering, the install dry run (which builds both programs and runs install.sh against a test keychain), the tool suite (which fetches the new pins; if it fails on a tool's output, the report's "Tool pins" section names what changed in that tool) and the real-engine suite (no pass of it is recorded yet, so it runs). The corpus's output is in `~/.cache/moadix-run-all/latest/corpus.log`.
 
@@ -347,10 +387,16 @@ The last line is `MOADIX is updated.`
 
 ```
 cd ~/moadix && /usr/bin/python3 managed/secret_migrate.py task-tracker
-# moadix-stack/task-tracker: moved to the signer; the value read back unchanged. ...
-/usr/bin/python3 managed/secret_migrate.py moadix moadix-github-readonly      # only if you stored the token
-managed/doctor.sh ~/task-tracker      # the stack line ends: held by the signer (its value is not read here)
+/usr/bin/python3 managed/secret_migrate.py moadix moadix-github-readonly
+managed/doctor.sh ~/task-tracker
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 managed/secret_migrate.py moadix moadix-github-rea...`: only if you stored the token
+- `managed/doctor.sh ~/task-tracker`: the stack line ends: held by the signer (its value is not read here)
+
+Expected: moadix-stack/task-tracker: moved to the signer; the value read back unchanged. .
 
 The script never prints the value. If the signer cannot store it, the old item is put back and nothing changes. Keep the copy in your password manager. A new product's key is stored with `"/Library/Application Support/ClaudeCode/moadix/bin/moadix-signer" secret-put moadix-stack <product>` (it asks for the value, not shown).
 
@@ -365,13 +411,34 @@ task-tracker has not been released, so no backups item is filed yet. Its first A
 
 The ready-made DECIDE now leaves out D-17, D-18 and D-20, naming `phase 10a is not the current phase (8)` for each. Every option has a `Price:`. For D-32, strict reopens phase 3, holds 4, 5, 6, 6b and 7, and costs 0 codes in this DECIDE. Phase 0 stays closed: `REOPEN 0` and `APPROVE 0` would cost 2 more codes. strict is recommended because B11 is a finding the gate cannot rule out as security or privacy class.
 
+**8b. task-tracker's stack: the Keychain, the key file, the new ADOPT.** Do these in order; each one depends on the last.
+
+1. **Check the Keychain item.** In Terminal:
+
+   ```
+   managed/doctor.sh ~/task-tracker
+   ```
+
+   The stack line ends `held by the signer`. If it names a legacy item, step 6b was skipped: run it first. If it says missing, store the key with `"/Library/Application Support/ClaudeCode/moadix/bin/moadix-signer" secret-put moadix-stack task-tracker` (it asks for the value, not shown).
+2. **Copy the key to your password manager.** Open `~/task-tracker/env/.env.keys` in a text editor, copy the value of the `DOTENV_PRIVATE_KEY_LOCAL` line into a new entry next to the MOADIX one, and close the editor without saving. The signer's item is the copy the gate uses; this is the one you keep if this Mac is lost. The signer never prints a stack key (`secret-get` refuses it), so this entry is the only readable copy.
+3. **Move env/.env.keys off the disk.** The stack does not start while it is in the product: an image the agent builds could copy it. Move it to a folder outside every product and outside iCloud Drive's synced folders:
+
+   ```
+   mkdir -p ~/moadix-keys && chmod 700 ~/moadix-keys
+   mv ~/task-tracker/env/.env.keys ~/moadix-keys/task-tracker.env.keys
+   ```
+
+   Delete that copy once the password-manager entry is checked: the start in item 4 proves the signer's item decrypts the env file.
+4. **Adopt stack: again.** Stacks adopted before 0.11 have no file pin, so their next start is refused with "the adopted stack: has no pin of the files Compose reads (it was adopted before MOADIX 0.11)". In a session in `~/task-tracker`, ask the agent to propose `stack:` unchanged in `.sdlc-proposals/product.yaml`, then send the adopt command for product.yaml with your code (the form STATUS shows). The reply lists each pinned file with its sha256. Then ask the agent to run `/moadix:stack start`; `.sdlc/cache/stack.json` shows `exit: 0`.
+
 **9. Try a restore without changing anything.** Check the newest bundle:
 
 ```
 cd ~/moadix && B="$(ls -t ~/Library/Mobile\ Documents/com~apple~CloudDocs/MOADIX/ledger-backups/*.tar.gz | head -1)"
 /usr/bin/python3 managed/ledger_restore.py "$B" ~/task-tracker --check-only
-# countersignatures: every line verifies with key <kid>; key <kid> fingerprint: <the fingerprint you saved>
 ```
+
+Expected: countersignatures: every line verifies with key <kid>; key <kid> fingerprint: <the fingerprint you saved>.
 
 **10. Tag.** `cd ~/moadix && git tag -a v0.11.0 -m "MOADIX 0.11.0" && git push origin v0.11.0`.
 
@@ -395,8 +462,9 @@ Run each command in **Terminal** unless the step says otherwise. Stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 `upgrade` has 66 checks, `rel0101` 13, `gate2` 300, `rel0100` 193, the corpus 137 and the engine suite 80.
 
@@ -404,8 +472,9 @@ cd ~/moadix && /bin/bash tests/run-all.sh
 
 ```
 cd ~/moadix && /usr/bin/python3 managed/propose_pins.py | tee ~/moadix-scratch/pin-proposal.md
-# no row says "could not ask the registry"; every "proposed" row's candidate is higher than its pin
 ```
+
+Expected: no row says "could not ask the registry"; every "proposed" row's candidate is higher than its pin.
 
 k6 shows `current`, or a 2.x candidate, never 1.8.3. Paste the file into a Claude Code session in `~/moadix`. Accepted bumps are built as the next update, on their own branch.
 
@@ -462,8 +531,9 @@ Run each command in **Terminal** unless the step says otherwise. Stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 `gate2` has 300 checks, `rel0100` has 193, the corpus 137 and the engine suite 80.
 
@@ -471,8 +541,9 @@ cd ~/moadix && /bin/bash tests/run-all.sh
 
 ```
 cd ~/moadix && /usr/bin/python3 managed/propose_pins.py | tee ~/moadix-scratch/pin-proposal.md
-# every row has a candidate, or "-" with a reason; no row says "could not ask the registry"
 ```
+
+Expected: every row has a candidate, or "-" with a reason; no row says "could not ask the registry".
 
 Paste the file into a Claude Code session in `~/moadix`. Each candidate's release notes are read for changes to the flags and outputs the gate uses. The accepted bumps are built on their own branch, with new checksums and lockfiles from `fetch_tools.py` and the tools and engine suites, as the next update. Until then the reminder at session start stays.
 
@@ -521,10 +592,15 @@ Run each command in **Terminal** unless the step says otherwise. Stop at the fir
 **0. Get back to Claude Code 2.1.341 now.** 0.9.17's doctor cannot pin, so do it by hand, once. Close **every** Claude Code session first.
 
 ```
-export DISABLE_AUTOUPDATER=1        # this Terminal's Claude Code processes stay on 2.1.341 until step 4
+export DISABLE_AUTOUPDATER=1
 curl -fsSL https://claude.ai/install.sh | bash -s 2.1.341
-claude --version                    # 2.1.341 (Claude Code)
+claude --version
 ```
+
+What each line shows:
+
+- `export DISABLE_AUTOUPDATER=1`: this Terminal's Claude Code processes stay on 2.1.341 until step 4
+- `claude --version`: 2.1.341 (Claude Code)
 
 Run steps 1 to 4 in this same Terminal window, and open no Claude Code session until step 4 is done. Until 0.9.18's policy is in place, a session started elsewhere can update Claude Code again. If one does, repeat step 0.
 
@@ -534,8 +610,9 @@ Run steps 1 to 4 in this same Terminal window, and open no Claude Code session u
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -630,8 +707,9 @@ Run each command in **Terminal** unless the step says otherwise. Stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -729,8 +807,9 @@ Run each command in **Terminal** unless the step says otherwise. Stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -895,8 +974,9 @@ Run each command in **Terminal** unless the step says otherwise. Stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -969,8 +1049,9 @@ Run each command in **Terminal** unless the step says otherwise. Stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1035,8 +1116,9 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1077,8 +1159,9 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1117,8 +1200,9 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code. `release-0.9.9` contains 0.9.6, 0.9.7 and 0.9.8.
 
@@ -1169,9 +1253,14 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
-/usr/bin/python3 gate/pins.py check ~/task-tracker   # read-only: a stage FROM postgres:18-alpine@sha256:… is checked, not noted as unknown
+/usr/bin/python3 gate/pins.py check ~/task-tracker
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 gate/pins.py check ~/task-tracker`: read-only: a stage FROM postgres:18-alpine@sha256:… is checked, not noted as unknown
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code. `release-0.9.8` contains 0.9.6 and 0.9.7.
 
@@ -1208,8 +1297,9 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code. `release-0.9.7` contains 0.9.6: if 0.9.6 is not on master yet, this merge brings both.
 
@@ -1245,8 +1335,9 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix && /bin/bash tests/run-all.sh
-# last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>
 ```
+
+Expected: last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; <checks> checks; <s> s; log <dir>.
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1285,10 +1376,16 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix
-/usr/bin/python3 tests/rel095/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
-/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
-/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+/usr/bin/python3 tests/rel095/run.py
+/usr/bin/python3 tests/corpus/run.py
+/usr/bin/python3 tests/install/dryrun.py
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 tests/rel095/run.py`: last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+- `/usr/bin/python3 tests/corpus/run.py`: unchanged count, 0 failed
+- `/usr/bin/python3 tests/install/dryrun.py`: unchanged count, 0 failed
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code. `release-0.9.5` contains 0.9.4: if 0.9.4 is not on master yet, this merge brings both, and you run 0.9.4's Terminal checks too.
 
@@ -1325,12 +1422,20 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix
-/usr/bin/python3 tests/rel094/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
-/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /usr/bin/python3 tests/tools/run.py   # the real trivy: its fresh DB passes the age limit
-/usr/bin/python3 gate/pins.py check <a product with a Dockerfile>   # read-only: fetches the real index; prints FAIL lines for stale pins, or nothing
-/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
-/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+/usr/bin/python3 tests/rel094/run.py
+/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /usr/bin/python3 tests/tools/run.py
+/usr/bin/python3 gate/pins.py check <a product with a Dockerfile>
+/usr/bin/python3 tests/corpus/run.py
+/usr/bin/python3 tests/install/dryrun.py
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 tests/rel094/run.py`: last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+- `/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /u...`: the real trivy: its fresh DB passes the age limit
+- `/usr/bin/python3 gate/pins.py check <a product with a Dockerfile>`: read-only: fetches the real index; prints FAIL lines for stale pins, or nothing
+- `/usr/bin/python3 tests/corpus/run.py`: unchanged count, 0 failed
+- `/usr/bin/python3 tests/install/dryrun.py`: unchanged count, 0 failed
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1366,10 +1471,16 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix
-/usr/bin/python3 tests/rel093/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
-/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
-/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+/usr/bin/python3 tests/rel093/run.py
+/usr/bin/python3 tests/corpus/run.py
+/usr/bin/python3 tests/install/dryrun.py
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 tests/rel093/run.py`: last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+- `/usr/bin/python3 tests/corpus/run.py`: unchanged count, 0 failed
+- `/usr/bin/python3 tests/install/dryrun.py`: unchanged count, 0 failed
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1411,10 +1522,16 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix
-/usr/bin/python3 tests/rel092/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
-/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
-/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+/usr/bin/python3 tests/rel092/run.py
+/usr/bin/python3 tests/corpus/run.py
+/usr/bin/python3 tests/install/dryrun.py
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 tests/rel092/run.py`: last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+- `/usr/bin/python3 tests/corpus/run.py`: unchanged count, 0 failed
+- `/usr/bin/python3 tests/install/dryrun.py`: unchanged count, 0 failed
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1470,10 +1587,16 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix
-/usr/bin/python3 tests/rel091/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
-/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
-/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+/usr/bin/python3 tests/rel091/run.py
+/usr/bin/python3 tests/corpus/run.py
+/usr/bin/python3 tests/install/dryrun.py
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 tests/rel091/run.py`: last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+- `/usr/bin/python3 tests/corpus/run.py`: unchanged count, 0 failed
+- `/usr/bin/python3 tests/install/dryrun.py`: unchanged count, 0 failed
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1505,10 +1628,16 @@ git push origin master
 To turn it on in a product, have the agent propose `.sdlc-proposals/config/autonomy.yaml`, for example:
 
 ```yaml
-auto_close: on            # or a list of phase labels
-auto_collapse: on         # 11b under WEB
-collapse_by_size: [10c]   # optional
+auto_close: on
+auto_collapse: on
+collapse_by_size: [10c]
 ```
+
+What each line shows:
+
+- `auto_close: on`: or a list of phase labels
+- `auto_collapse: on`: 11b under WEB
+- `collapse_by_size: [10c]`: optional
 
 and type `ADOPT <code>`. ADOPT refuses a mandatory gate in either list, an unknown key, or `orchestration: on` (not built).
 
@@ -1522,10 +1651,16 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix
-/usr/bin/python3 tests/rel090/run.py                 # last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
-/usr/bin/python3 tests/corpus/run.py                 # unchanged count, 0 failed
-/usr/bin/python3 tests/install/dryrun.py             # unchanged count, 0 failed
+/usr/bin/python3 tests/rel090/run.py
+/usr/bin/python3 tests/corpus/run.py
+/usr/bin/python3 tests/install/dryrun.py
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 tests/rel090/run.py`: last line: <n> checks, <n> passed, 0 failed, 0 skipped (<s> s)
+- `/usr/bin/python3 tests/corpus/run.py`: unchanged count, 0 failed
+- `/usr/bin/python3 tests/install/dryrun.py`: unchanged count, 0 failed
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1564,9 +1699,14 @@ Run each command in **Terminal** unless the step says otherwise; stop at the fir
 
 ```
 cd ~/moadix
-/usr/bin/python3 tests/install/render.py             # last line: 37 checks, 37 passed, 0 failed
-/usr/bin/python3 tests/rel084/run.py                 # 44 checks, 44 passed, 0 failed, 0 skipped (<s> s)
+/usr/bin/python3 tests/install/render.py
+/usr/bin/python3 tests/rel084/run.py
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 tests/install/render.py`: last line: 37 checks, 37 passed, 0 failed
+- `/usr/bin/python3 tests/rel084/run.py`: 44 checks, 44 passed, 0 failed, 0 skipped (<s> s)
 
 **3. Check, merge and push master.** The guard refuses a push to the main branch from Claude Code.
 
@@ -1628,14 +1768,24 @@ Nothing changes in the managed policy, the hook, the checker program, the Keycha
 
 ```
 cd ~/moadix
-/usr/bin/python3 tests/rel083/run.py                 # last line: 35 checks, 35 passed, 0 failed, 0 skipped (<s> s)
-/usr/bin/python3 tests/rel081/run.py                 # 45 checks, 45 passed, 0 failed, 0 skipped (the enumerator under real sandbox-exec)
-/usr/bin/python3 tests/corpus/run.py                 # the attack corpus (test keychains): every check passes
-/usr/bin/python3 tests/install/render.py             # policy rendering
-/usr/bin/python3 tests/install/dryrun.py             # install/uninstall dry run (test keychain)
-/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /usr/bin/python3 tests/tools/run.py   # with the loopback-server cases
-/usr/bin/python3 tests/confined-engine/run.py        # Docker Desktop running, no other container: 79 checks, 79 passed, 0 failed
+/usr/bin/python3 tests/rel083/run.py
+/usr/bin/python3 tests/rel081/run.py
+/usr/bin/python3 tests/corpus/run.py
+/usr/bin/python3 tests/install/render.py
+/usr/bin/python3 tests/install/dryrun.py
+/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /usr/bin/python3 tests/tools/run.py
+/usr/bin/python3 tests/confined-engine/run.py
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 tests/rel083/run.py`: last line: 35 checks, 35 passed, 0 failed, 0 skipped (<s> s)
+- `/usr/bin/python3 tests/rel081/run.py`: 45 checks, 45 passed, 0 failed, 0 skipped (the enumerator under real sandbox-exec)
+- `/usr/bin/python3 tests/corpus/run.py`: the attack corpus (test keychains): every check passes
+- `/usr/bin/python3 tests/install/render.py`: policy rendering
+- `/usr/bin/python3 tests/install/dryrun.py`: install/uninstall dry run (test keychain)
+- `/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /u...`: with the loopback-server cases
+- `/usr/bin/python3 tests/confined-engine/run.py`: Docker Desktop running, no other container: 79 checks, 79 passed, 0 failed
 
 The real-engine suite now also pulls a pinned `alpine:3.22@sha256:...` image, with the gate's images and before it records the machine's other objects. Its new rel083 group (2 checks) needs internet on the host:
 - It reads the current version of `tini` from the Alpine index. It builds a tiny Alpine image with `apk add --no-cache tini=<that version>` through the gate's `build_image` under `build.network: registry`, and checks that the image has exactly that version.
@@ -1688,14 +1838,24 @@ Nothing changes in the managed policy, the hook, the checker program, the Keycha
 
 ```
 cd ~/moadix
-/usr/bin/python3 tests/rel082/run.py                 # last line: 58 checks, 58 passed, 0 failed, 0 skipped (<s> s)
-/usr/bin/python3 tests/rel081/run.py                 # 45 checks, 45 passed, 0 failed, 0 skipped (the enumerator under real sandbox-exec)
-/usr/bin/python3 tests/corpus/run.py                 # the attack corpus (test keychains): every check passes
-/usr/bin/python3 tests/install/render.py             # policy rendering
-/usr/bin/python3 tests/install/dryrun.py             # install/uninstall dry run (test keychain)
-/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /usr/bin/python3 tests/tools/run.py   # with the loopback-server cases
-/usr/bin/python3 tests/confined-engine/run.py        # Docker Desktop running, no other container: 77 checks, 77 passed, 0 failed
+/usr/bin/python3 tests/rel082/run.py
+/usr/bin/python3 tests/rel081/run.py
+/usr/bin/python3 tests/corpus/run.py
+/usr/bin/python3 tests/install/render.py
+/usr/bin/python3 tests/install/dryrun.py
+/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /usr/bin/python3 tests/tools/run.py
+/usr/bin/python3 tests/confined-engine/run.py
 ```
+
+What each line shows:
+
+- `/usr/bin/python3 tests/rel082/run.py`: last line: 58 checks, 58 passed, 0 failed, 0 skipped (<s> s)
+- `/usr/bin/python3 tests/rel081/run.py`: 45 checks, 45 passed, 0 failed, 0 skipped (the enumerator under real sandbox-exec)
+- `/usr/bin/python3 tests/corpus/run.py`: the attack corpus (test keychains): every check passes
+- `/usr/bin/python3 tests/install/render.py`: policy rendering
+- `/usr/bin/python3 tests/install/dryrun.py`: install/uninstall dry run (test keychain)
+- `/usr/bin/python3 managed/fetch_tools.py ~/.cache/moadix-tools && /u...`: with the loopback-server cases
+- `/usr/bin/python3 tests/confined-engine/run.py`: Docker Desktop running, no other container: 77 checks, 77 passed, 0 failed
 
 The real-engine suite needs `managed/fetch_tools.py` to have filled `~/.cache/moadix-tools` first (its new rel082 group runs the pinned trivy from there). Its new rel082 group (4 checks) builds a tiny image FROM the pinned python image with the gate's own code, saves it with `docker save`, scans it with `trivy image --input` and checks that `trivy-built.json` records the image ID the engine reports. It then builds the same Dockerfile again in a second run and checks that the ID changed and that the first run's acceptance still holds. The images are labelled with the suite's run and left in place, like the other images the suite builds.
 

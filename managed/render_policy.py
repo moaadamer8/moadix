@@ -112,6 +112,20 @@ def load_overlay(path):
     return {"projects": sorted(set(projects)), "hosts": list(dict.fromkeys(hosts))}
 
 
+def stack_tools(home):
+    """MOADIX_STACK_NODE and MOADIX_STACK_DOTENVX: the gate's pinned node and dotenvx, as fetch_tools installs them
+    (<home>/tools/<name>-<version>/<bin>). Rendered again by every install, so a pin bump moves them."""
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "gate", "v1"))
+    import hlib
+    tools = {t["name"]: t for t in hlib.load_yaml(os.path.join(os.path.dirname(os.path.dirname(
+        os.path.realpath(__file__))), "gate", "config", "tools.yaml"))["tools"]}
+    out = {}
+    for key, name in (("MOADIX_STACK_NODE", "node"), ("MOADIX_STACK_DOTENVX", "dotenvx")):
+        t = tools[name]
+        out[key] = "%s/tools/%s-%s/%s" % (home, name, t["version"], t["bin"])
+    return out
+
+
 def main():
     args = sys.argv[1:]
     overlay = overlay_out = None
@@ -130,6 +144,13 @@ def main():
         del args[k:k + 2]
         if not re.match(r"^[0-9a-f]{32}$", sigpub):
             sys.exit("bad signer pin")
+    cdhash = None
+    if "--checker-cdhash" in args:  # 0.11 review, point 1: the signer runs only the checker with this cdhash
+        k = args.index("--checker-cdhash")
+        cdhash = args[k + 1].lower()
+        del args[k:k + 2]
+        if not re.match(r"^[0-9a-f]{40}$", cdhash):
+            sys.exit("bad checker cdhash")
     if "--ledger-backup-dir" in args:  # 0.11 (item 4): no sandboxed command writes there
         k = args.index("--ledger-backup-dir")
         backup_dir = args[k + 1]
@@ -152,6 +173,10 @@ def main():
                     "~/Library/Mobile Documents/com~apple~CloudDocs/MOADIX/ledger-backups")).rstrip("/")})
     if sigpub:
         d.setdefault("env", {})["MOADIX_SIGPUB"] = sigpub
+    if cdhash:
+        d.setdefault("env", {})["MOADIX_CHECKER_CDHASH"] = cdhash
+    if sigpub or cdhash:  # 0.11 review, point 7: the node and dotenvx the signer's stack-run starts (root-owned)
+        d.setdefault("env", {}).update(stack_tools(home.rstrip("/")))
     if repo != "none":
         # The repo is its own public marketplace (.claude-plugin/marketplace.json, name "moadix").
         # Increment 5 adds Anthropic's official marketplace for ONE plugin, claude-security (the

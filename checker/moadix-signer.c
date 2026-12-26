@@ -24,6 +24,14 @@
  *   countersign          stdin: lines "<body hex> <hmac hex>"; stdout per line: "ok <base64 DER signature>" or "bad".
  *                        The signed message is "moadix-ledger-sig-v1 <sha256 hex of the body>".
  *   verify --pub <pem>   stdin: lines "<sha256 hex> <base64 signature>"; stdout per line: ok or bad. No secret used.
+ *   secret-put|secret-check|secret-match <svc> <acct>; secret-get moadix-github-readonly <acct> (a stack secret is
+ *                        never printed: 0.11 review, point 7)
+ *   stack-run, stack-check   start the stack's adopted command with its key, or check the key decrypts its env files
+ *                        (below). Every command that reads a secret or the signing key refuses inside a sandbox.
+ *
+ * The 0.11 review (2026-12-26): point 1, countersign runs the checker at its fixed, root-owned path whose cdhash the
+ * pin file names, never one beside this binary; point 2, one checker process per line, strict line format; point 4,
+ * private key bytes are wiped after use; point 7, stack secrets stay inside this program.
  *
  * Build flags as the checker's: MOADIX_KEYCHAIN, MOADIX_PINFILE, MOADIX_TEST (no root-ownership check on the pin
  * file). Nothing at run time changes which keychain, pin file or checker is used.
@@ -48,6 +56,10 @@
 #include <sys/wait.h>
 #include <libgen.h>
 #include <readpassphrase.h>
+#include <errno.h>
+#include <signal.h>
+#include <pwd.h>
+#include <dirent.h>
 
 #pragma clang diagnostic ignored "-Wdeprecated-declarations"
 
@@ -57,6 +69,30 @@
 #ifndef MOADIX_PINFILE
 #define MOADIX_PINFILE "/Library/Application Support/ClaudeCode/managed-settings.json"
 #endif
+/* 0.11 review, point 1: the checker countersign asks is at this fixed path, never beside this binary (a copy, a
+ * symlink or a hard link of the signer has the same cdhash, so it would otherwise run a checker of the caller's
+ * choosing). The file and every directory above it belong to MOADIX_OWNER_UID (root; a test build names the test
+ * user, and its parents may also be root's) and are not group or world writable, and its code signature's cdhash is
+ * MOADIX_CHECKER_CDHASH in the pin file. */
+#ifndef MOADIX_CHECKER
+#define MOADIX_CHECKER "/Library/Application Support/ClaudeCode/moadix/bin/moadix-checker"
+#endif
+#ifndef MOADIX_OWNER_UID
+#define MOADIX_OWNER_UID 0
+#endif
+/* Point 7: stack-run runs Docker's own CLI, checked against Docker's signing team, and the gate's pinned node and
+ * dotenvx (MOADIX_STACK_NODE, MOADIX_STACK_DOTENVX in the pin file; root-owned like the checker). */
+#ifndef MOADIX_DOCKER
+#define MOADIX_DOCKER "/Applications/Docker.app/Contents/Resources/bin/docker"
+#endif
+#define DOCKER_REQ "anchor apple generic and certificate leaf[subject.OU] = \"9BNSXJN65R\""
+#ifndef MOADIX_OPSTATE   /* "" = <home>/.config/moadix, the gate's operator state (its Docker settings) */
+#define MOADIX_OPSTATE ""
+#endif
+/* Point 2: the checker reads a line with fgets into 70000 bytes (line, newline, NUL), so a line here is at most
+ * 69997 characters: a body of at most 69932 hex digits, a space and 64. A longer one would reach the checker in pieces
+ * and give two verdicts. */
+#define MAX_BODY_HEX 69932
 
 extern char **environ;
 static SecKeychainRef g_kc;
@@ -159,9 +195,9 @@ static OSStatus kc_get(const char *svc, const char *acct, unsigned char *out, si
     void *data = NULL; UInt32 len = 0;
     OSStatus s = SecKeychainFindGenericPassword(g_kc, (UInt32)strlen(svc), svc, (UInt32)strlen(acct), acct, &len, &data, NULL);
     if (s == errSecSuccess) {
-        if (len > max) { memset(data, 0, len); SecKeychainItemFreeContent(NULL, data); return errSecDecode; }
+        if (len > max) { memset_s(data, len, 0, len); SecKeychainItemFreeContent(NULL, data); return errSecDecode; }
         memcpy(out, data, len); *outlen = len;
-        memset(data, 0, len); SecKeychainItemFreeContent(NULL, data);
+        memset_s(data, len, 0, len); SecKeychainItemFreeContent(NULL, data);
     }
     return s;
 }
@@ -182,13 +218,40 @@ static int secret_names_ok(const char *svc, const char *acct) {
     return 1;
 }
 
-static int cmd_secret_get(const char *svc, const char *acct, int print) {
-    static unsigned char v[8192]; size_t n = 0;
-    OSStatus s = kc_get(svc, acct, v, sizeof v - 1, &n);
+static int is_stack(const char *svc) { return !strncmp(svc, "moadix-stack", 12); }
+
+/* A stack secret's value: into buf (wiped by the caller), or die. */
+static size_t secret_value(const char *svc, const char *acct, unsigned char *buf, size_t max) {
+    size_t n = 0;
+    OSStatus s = kc_get(svc, acct, buf, max, &n);
     if (s == errSecItemNotFound) die(44, "not-found");
-    if (s) die(45, "not-readable");  /* an item made by `security`: run managed/stack_secret_migrate.py */
+    if (s) die(45, "not-readable");  /* an item made by `security`: run managed/secret_migrate.py */
+    return n;
+}
+
+/* print: secret-get (the read-only GitHub token only: point 7, a stack secret never leaves this program); else
+ * secret-check, which says whether it is there and readable, and nothing about its value. */
+static int cmd_secret_get(const char *svc, const char *acct, int print) {
+    static unsigned char v[8192];
+    if (print && is_stack(svc)) die(48, "stack-secret-not-served (the stack is started by stack-run, which never prints it)");
+    size_t n = secret_value(svc, acct, v, sizeof v - 1);
     if (print) { fwrite(v, 1, n, stdout); fputc('\n', stdout); } else printf("OK\n");
-    memset(v, 0, sizeof v);
+    memset_s(v, sizeof v, 0, sizeof v);
+    return 0;
+}
+
+/* secret-match: stdin holds a candidate value; OK when it is the stored one (compared in constant time), else ERR
+ * different. The migration's read-back, without printing the value. */
+static int cmd_secret_match(const char *svc, const char *acct) {
+    static unsigned char v[8192]; static char c[8192];
+    size_t n = secret_value(svc, acct, v, sizeof v - 1);
+    size_t m = fread(c, 1, sizeof c - 1, stdin);
+    while (m && (c[m - 1] == '\n' || c[m - 1] == '\r')) m--;
+    unsigned diff = (unsigned)(m ^ n);
+    for (size_t i = 0; i < n && i < m; i++) diff |= (unsigned)(v[i] ^ (unsigned char)c[i]);
+    memset_s(v, sizeof v, 0, sizeof v); memset_s(c, sizeof c, 0, sizeof c);
+    if (diff) die(49, "different");
+    printf("OK\n");
     return 0;
 }
 
@@ -196,20 +259,22 @@ static int cmd_secret_put(const char *svc, const char *acct) {
     static char v[8192];
     unsigned char probe[16]; size_t pn = 0;
     OSStatus e = kc_get(svc, acct, probe, sizeof probe, &pn);
+    memset_s(probe, sizeof probe, 0, sizeof probe);
     if (e != errSecItemNotFound) die(46, "exists");  /* readable or not, an item is there: never overwritten */
     if (!readpassphrase("value (not shown): ", v, sizeof v, isatty(0) ? RPP_REQUIRE_TTY : RPP_STDIN)) die(2, "no-value");
     size_t n = strlen(v);
     while (n && (v[n - 1] == '\n' || v[n - 1] == '\r')) v[--n] = 0;
     if (!n) die(2, "empty-value");
     OSStatus s = kc_create(svc, acct, v, (UInt32)n);
-    memset(v, 0, sizeof v);
+    memset_s(v, sizeof v, 0, sizeof v);
     if (s) die(47, "create-failed");
     printf("OK\n");
     return 0;
 }
 
-/* "MOADIX_SIGPUB": "<32 hex>" from the root-owned pin file (the checker's rules). */
-static int read_pin(char out[33]) {
+/* "<key>": "<value>" from the root-owned pin file (the checker's rules). No escapes: a value with a backslash, or
+ * longer than max - 1, is refused. */
+static int policy_str(const char *key, char *out, size_t max) {
     const char *path = MOADIX_PINFILE;
 #ifndef MOADIX_TEST
     struct stat st; char dir[1024];
@@ -219,14 +284,81 @@ static int read_pin(char out[33]) {
 #endif
     FILE *f = fopen(path, "r"); if (!f) return 0;
     static char buf[262144]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
-    char *p = strstr(buf, "\"MOADIX_SIGPUB\""); if (!p) return 0;
-    p = strchr(p + 15, ':'); if (!p) return 0;
-    p = strchr(p, '"'); if (!p) return 0; p++;
-    for (int i = 0; i < 32; i++) if (!isxdigit((unsigned char)p[i])) return 0;
-    if (p[32] != '"') return 0;
-    for (int i = 0; i < 32; i++) out[i] = (char)tolower((unsigned char)p[i]);
+    char pat[96]; snprintf(pat, sizeof pat, "\"%s\"", key);
+    char *p = strstr(buf, pat); if (!p) return 0;
+    p += strlen(pat);
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p++ != ':') return 0;
+    while (*p == ' ' || *p == '\t' || *p == '\r' || *p == '\n') p++;
+    if (*p++ != '"') return 0;
+    size_t i = 0;
+    for (; p[i] && p[i] != '"'; i++) {
+        if (p[i] == '\\' || i + 1 >= max) return 0;
+        out[i] = p[i];
+    }
+    if (p[i] != '"') return 0;
+    out[i] = 0;
+    return 1;
+}
+
+/* "MOADIX_SIGPUB": "<32 hex>". */
+static int read_pin(char out[33]) {
+    char v[64];
+    if (!policy_str("MOADIX_SIGPUB", v, sizeof v) || strlen(v) != 32) return 0;
+    for (int i = 0; i < 32; i++) {
+        if (!isxdigit((unsigned char)v[i])) return 0;
+        out[i] = (char)tolower((unsigned char)v[i]);
+    }
     out[32] = 0;
     return 1;
+}
+
+/* Point 1: owned by MOADIX_OWNER_UID (a parent directory may also be root's) and not group or world writable. */
+static int owned_ok(const struct stat *st, int leaf) {
+    if (!(st->st_uid == (uid_t)MOADIX_OWNER_UID || (!leaf && st->st_uid == 0))) return 0;
+    return !(st->st_mode & 022);
+}
+
+/* The real path of a regular file that, with every directory above it, passes owned_ok; else 0. */
+static int trusted_file(const char *path, char real[PATH_MAX]) {
+    struct stat st;
+    if (!realpath(path, real) || lstat(real, &st) || !S_ISREG(st.st_mode) || !owned_ok(&st, 1)) return 0;
+    char d[PATH_MAX];
+    strlcpy(d, real, sizeof d);
+    for (;;) {
+        char *slash = strrchr(d, '/');
+        if (!slash) return 0;
+        if (slash == d) d[1] = 0; else *slash = 0;
+        if (lstat(d, &st) || !S_ISDIR(st.st_mode) || !owned_ok(&st, 0)) return 0;
+        if (!strcmp(d, "/")) return 1;
+    }
+}
+
+/* A file's code: valid signature (strict), and, when req is given, that requirement too. cdhash: its 40 hex. */
+static int code_check(const char *path, const char *req, char cdhash[41]) {
+    CFURLRef url = CFURLCreateFromFileSystemRepresentation(NULL, (const UInt8 *)path, (CFIndex)strlen(path), false);
+    SecStaticCodeRef code = NULL; SecRequirementRef r = NULL; int ok = 0;
+    if (url && !SecStaticCodeCreateWithPath(url, kSecCSDefaultFlags, &code)) {
+        CFStringRef rs = req ? CFStringCreateWithCString(NULL, req, kCFStringEncodingUTF8) : NULL;
+        if (!rs || !SecRequirementCreateWithString(rs, kSecCSDefaultFlags, &r)) {
+            if (!SecStaticCodeCheckValidity(code, kSecCSStrictValidate, r)) {
+                ok = 1;
+                if (cdhash) {
+                    CFDictionaryRef info = NULL; ok = 0;
+                    if (!SecCodeCopySigningInformation(code, kSecCSSigningInformation, &info) && info) {
+                        CFDataRef u = CFDictionaryGetValue(info, kSecCodeInfoUnique);
+                        if (u && CFDataGetLength(u) == 20) { hex(CFDataGetBytePtr(u), 20, cdhash); ok = 1; }
+                        CFRelease(info);
+                    }
+                }
+            }
+        }
+        if (rs) CFRelease(rs);
+    }
+    if (r) CFRelease(r);
+    if (code) CFRelease(code);
+    if (url) CFRelease(url);
+    return ok;
 }
 
 /* SubjectPublicKeyInfo for an uncompressed P-256 point: this fixed header, then the 65-byte point. */
@@ -261,6 +393,8 @@ static SecKeyRef key_from(const unsigned char *rep, size_t n, CFStringRef klass)
     CFDictionaryRef attrs = CFDictionaryCreate(NULL, k, v, 2, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
     CFDataRef data = CFDataCreate(NULL, rep, (CFIndex)n);
     SecKeyRef key = SecKeyCreateWithData(data, attrs, NULL);
+    /* point 4: the copy CFDataCreate made holds the private bytes; wipe it before it is freed */
+    memset_s((void *)CFDataGetBytePtr(data), n, 0, n);
     CFRelease(data); CFRelease(attrs);
     return key;
 }
@@ -272,7 +406,7 @@ static SecKeyRef load_key(unsigned char der[91]) {
     if (s == errSecItemNotFound) die(13, "signer-key-missing");
     if (s != errSecSuccess || n != 97) die(13, "signer-key-unreadable");
     SecKeyRef key = key_from(rep, n, kSecAttrKeyClassPrivate);
-    memset(rep, 0, sizeof rep);
+    memset_s(rep, sizeof rep, 0, sizeof rep);
     if (!key) die(13, "signer-key-unreadable");
     spki_of(key, der);
     char want[33], have[33];
@@ -284,7 +418,9 @@ static SecKeyRef load_key(unsigned char der[91]) {
 
 static int cmd_init(void) {
     unsigned char rep[128]; size_t n = 0;
-    if (kc_get(SVC_SIG, ACCT, rep, sizeof rep, &n) != errSecItemNotFound) die(20, "already-initialised");
+    OSStatus e = kc_get(SVC_SIG, ACCT, rep, sizeof rep, &n);
+    memset_s(rep, sizeof rep, 0, sizeof rep);
+    if (e != errSecItemNotFound) die(20, "already-initialised");
     int bits = 256;
     CFNumberRef nb = CFNumberCreate(NULL, kCFNumberIntType, &bits);
     const void *k[] = {kSecAttrKeyType, kSecAttrKeySizeInBits};
@@ -295,8 +431,11 @@ static int cmd_init(void) {
     if (!key) die(21, "keygen");
     CFDataRef d = SecKeyCopyExternalRepresentation(key, NULL);
     if (!d || CFDataGetLength(d) != 97) die(21, "keygen");
-    if (kc_create(SVC_SIG, ACCT, CFDataGetBytePtr(d), 97)) die(22, "keychain-write");
+    OSStatus w = kc_create(SVC_SIG, ACCT, CFDataGetBytePtr(d), 97);
+    /* point 4: the external representation (04 || X || Y || K) holds the private scalar; wipe it, failure or not */
+    memset_s((void *)CFDataGetBytePtr(d), 97, 0, 97);
     CFRelease(d);
+    if (w) die(22, "keychain-write");
     unsigned char der[91]; char pin[33];
     spki_of(key, der); pin_of(der, pin); CFRelease(key);
     printf("OK pin=%s\n", pin);
@@ -312,54 +451,87 @@ static int cmd_pubkey(void) {
     return 0;
 }
 
-/* The checker beside this binary: <dir of this executable>/moadix-checker. */
+/* Point 1: the checker at its fixed path, trusted by owner, mode and pinned cdhash; else die (fail closed). */
 static void checker_path(char out[PATH_MAX]) {
-    char self[PATH_MAX], real[PATH_MAX]; uint32_t sz = sizeof self;
-    if (_NSGetExecutablePath(self, &sz) || !realpath(self, real)) die(42, "self-path");
-    snprintf(out, PATH_MAX, "%s/moadix-checker", dirname(real));
+    char want[64], have[41];
+    if (!trusted_file(MOADIX_CHECKER, out)) die(42, "checker-not-trusted (owner, mode or path)");
+    if (!policy_str("MOADIX_CHECKER_CDHASH", want, sizeof want) || strlen(want) != 40) die(42, "checker-pin-missing");
+    for (char *c = want; *c; c++) *c = (char)tolower((unsigned char)*c);
+    if (!code_check(out, NULL, have) || strcmp(want, have)) die(42, "checker-pin-mismatch");
+}
+
+/* Point 2: "<body hex> <hmac hex>", lower-case hex, an even body of at most MAX_BODY_HEX digits, nothing else. */
+static int line_ok(const char *ln, size_t n) {
+    const char *sp = memchr(ln, ' ', n);
+    if (!sp) return 0;
+    size_t bh = (size_t)(sp - ln);
+    if (bh == 0 || bh % 2 || bh > MAX_BODY_HEX || n != bh + 65) return 0;
+    for (size_t i = 0; i < n; i++) {
+        if (i == bh) continue;
+        char c = ln[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return 0;
+    }
+    return 1;
+}
+
+static int write_all(int fd, const char *b, size_t n) {
+    size_t o = 0;
+    while (o < n) {
+        ssize_t w = write(fd, b + o, n - o);
+        if (w < 0) { if (errno == EINTR) continue; return 0; }
+        o += (size_t)w;
+    }
+    return 1;
+}
+
+/* One checker process for one line: ok only for exactly one verdict "ok\n" and exit 0. One line can therefore never
+ * move another line's verdict. */
+static int checker_says_ok(const char *chk, const char *ln, size_t n) {
+    int in[2], out[2];
+    if (pipe(in)) return 0;
+    if (pipe(out)) { close(in[0]); close(in[1]); return 0; }
+    posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
+    posix_spawn_file_actions_adddup2(&fa, in[0], 0);
+    posix_spawn_file_actions_adddup2(&fa, out[1], 1);
+    posix_spawn_file_actions_addclose(&fa, in[1]);
+    posix_spawn_file_actions_addclose(&fa, out[0]);
+    char *argv[] = {(char *)chk, "verify", NULL};
+    char *envp[] = {NULL};
+    pid_t pid;
+    int sp = posix_spawn(&pid, chk, &fa, NULL, argv, envp);
+    posix_spawn_file_actions_destroy(&fa);
+    close(in[0]); close(out[1]);
+    if (sp) { close(in[1]); close(out[0]); return 0; }
+    int wrote = write_all(in[1], ln, n) && write_all(in[1], "\n", 1);  /* short writes: write_all loops */
+    close(in[1]);
+    char buf[8]; size_t got = 0; int extra = 0;
+    for (;;) {
+        char tmp[256];
+        ssize_t r = read(out[0], tmp, sizeof tmp);
+        if (r < 0) { if (errno == EINTR) continue; extra = 1; break; }
+        if (r == 0) break;
+        for (ssize_t i = 0; i < r; i++) { if (got < sizeof buf) buf[got] = tmp[i]; got++; }
+    }
+    close(out[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) { if (errno != EINTR) return 0; }
+    return wrote && !extra && got == 3 && !memcmp(buf, "ok\n", 3) && WIFEXITED(st) && WEXITSTATUS(st) == 0;
 }
 
 static int cmd_countersign(void) {
-    size_t cap = 0, cnt = 0; char **lines = NULL; char *ln = NULL; size_t lc = 0; ssize_t r;
-    while ((r = getline(&ln, &lc, stdin)) > 0) {
-        while (r && (ln[r - 1] == '\n' || ln[r - 1] == '\r')) ln[--r] = 0;
-        if (!r) continue;
-        if (cnt == cap) { cap = cap ? cap * 2 : 64; lines = realloc(lines, cap * sizeof *lines); }
-        lines[cnt++] = strdup(ln);
-    }
-    free(ln);
-    if (!cnt) return 0;
-    unsigned char der[91];
-    SecKeyRef key = load_key(der);
-    /* the checker's verdicts: its stdin is an unlinked temp file, its stdout a pipe (no deadlock on long input) */
-    char tmpl[] = "/tmp/moadix-signer.XXXXXX";
-    int fd = mkstemp(tmpl);
-    if (fd < 0) die(43, "tempfile");
-    unlink(tmpl);
-    for (size_t i = 0; i < cnt; i++) {
-        if (write(fd, lines[i], strlen(lines[i])) < 0 || write(fd, "\n", 1) < 0) die(43, "tempfile");
-    }
-    lseek(fd, 0, SEEK_SET);
-    int pp[2]; if (pipe(pp)) die(44, "pipe");
+    signal(SIGPIPE, SIG_IGN);  /* a checker that dies early: the write fails, the line is bad */
     char chk[PATH_MAX]; checker_path(chk);
-    posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
-    posix_spawn_file_actions_adddup2(&fa, fd, 0);
-    posix_spawn_file_actions_adddup2(&fa, pp[1], 1);
-    posix_spawn_file_actions_addclose(&fa, pp[0]);
-    char *argv[] = {chk, "verify", NULL};
-    char *envp[] = {NULL};
-    pid_t pid;
-    if (posix_spawn(&pid, chk, &fa, NULL, argv, envp)) die(45, "checker-not-run");
-    posix_spawn_file_actions_destroy(&fa);
-    close(pp[1]); close(fd);
-    FILE *cf = fdopen(pp[0], "r");
-    char verdict[64]; static char body[35000];
-    for (size_t i = 0; i < cnt; i++) {
-        int ok = fgets(verdict, sizeof verdict, cf) && !strncmp(verdict, "ok", 2) && (verdict[2] == '\n' || !verdict[2]);
-        char *sp = strchr(lines[i], ' '); size_t bn = 0;
-        if (!ok || !sp || !unhex(lines[i], (size_t)(sp - lines[i]), (unsigned char *)body, sizeof body, &bn)) {
-            puts("bad"); continue;
-        }
+    unsigned char der[91]; SecKeyRef key = NULL;
+    static unsigned char body[MAX_BODY_HEX / 2];
+    char *ln = NULL; size_t lc = 0; ssize_t r;
+    /* exactly one output line per input line, in order: the gate pairs them by position */
+    while ((r = getline(&ln, &lc, stdin)) > 0) {
+        size_t n = (size_t)r;
+        if (ln[n - 1] == '\n') n--;  /* one newline ends a line; nothing else is stripped */
+        size_t bn = 0;
+        if (!line_ok(ln, n) || !checker_says_ok(chk, ln, n) ||
+            !unhex(ln, n - 65, body, sizeof body, &bn)) { puts("bad"); continue; }
+        if (!key) key = load_key(der);
         unsigned char h[32]; char msg[128];
         CC_SHA256(body, (CC_LONG)bn, h);
         strcpy(msg, MAGIC); hex(h, 32, msg + strlen(MAGIC));
@@ -371,11 +543,8 @@ static int cmd_countersign(void) {
         CFRelease(sig);
         printf("ok %s\n", b);
     }
-    fclose(cf);
-    int st = 0; waitpid(pid, &st, 0);
-    CFRelease(key);
-    for (size_t i = 0; i < cnt; i++) free(lines[i]);
-    free(lines);
+    free(ln);
+    if (key) CFRelease(key);
     return 0;
 }
 
@@ -406,22 +575,323 @@ static int cmd_verify(const char *pemfile) {
     return 0;
 }
 
+/* ---------------------------------------------------------------- point 7: the stack, started here
+ * The stack's key (a dotenvx private key) never leaves this program: stack-run starts the adopted command itself,
+ * with the key in that one child's environment, and withholds output that holds it. What it runs is fixed:
+ *   <MOADIX_STACK_NODE> <MOADIX_STACK_DOTENVX> run (-f F)+ [--no-native] [-q|--quiet] -- <docker> compose
+ *       (-p P | -f F | --profile X)* up|stop|start|restart|ps|down ... | exec -T ... | run --rm ...
+ * node and dotenvx root-owned (the gate's pinned tools), docker and its Compose plugin Docker-signed or root-owned,
+ * the environment built here (PATH, HOME, the gate's own DOCKER_CONFIG, the key; nothing inherited), never inside a
+ * sandbox. `down -v` only for a drill's scratch project (<project>-drill). What remains for a caller outside the
+ * sandbox (the operator's shell, the gate): it can run these shapes, and a Compose file it writes can pass the key
+ * to a container; docs/release-0.11-report.md, "Point 7". */
+static const char *META_CH = "$`;|&<>\n\\*?";
+
+static int arg_clean(const char *a) { return a[0] && !strpbrk(a, META_CH) && strlen(a) < 1024; }
+
+static int rel_file(const char *f) {
+    if (!arg_clean(f) || f[0] == '/' || f[0] == '-') return 0;
+    for (const char *p = f; *p;) {
+        const char *e = strchr(p, '/');
+        size_t l = e ? (size_t)(e - p) : strlen(p);
+        if (l == 0 || (l == 2 && p[0] == '.' && p[1] == '.')) return 0;
+        p += l;
+        if (*p == '/') p++;
+    }
+    return 1;
+}
+
+static int project_ok(const char *p) {
+    size_t n = strlen(p);
+    if (n < 1 || n > 63 || !(islower((unsigned char)p[0]) || isdigit((unsigned char)p[0]))) return 0;
+    for (size_t i = 0; i < n; i++)
+        if (!(islower((unsigned char)p[i]) || isdigit((unsigned char)p[i]) || p[i] == '-' || p[i] == '_')) return 0;
+    if (!strcmp(p, "moadix") || !strncmp(p, "moadix-", 7) || !strncmp(p, "moadix_", 7)) return 0;
+    if (n >= 5 && (!strcmp(p + n - 5, "-test") || !strcmp(p + n - 5, "_test"))) return 0;
+    return 1;
+}
+
+static int env_name_ok(const char *e) {
+    if (strncmp(e, "DOTENV_PRIVATE_KEY", 18)) return 0;
+    if (!e[18]) return 1;
+    if (e[18] != '_' || !e[19] || strlen(e) > 64) return 0;
+    for (const char *p = e + 19; *p; p++) if (!(isupper((unsigned char)*p) || isdigit((unsigned char)*p) || *p == '_')) return 0;
+    return 1;
+}
+
+static int ends_with(const char *s, const char *t) { size_t a = strlen(s), b = strlen(t); return a >= b && !strcmp(s + a - b, t); }
+
+static int opt_value(int n, char **a, int *i, const char *shortn, const char *longn, const char **val) {
+    const char *x = a[*i]; size_t ls = shortn ? strlen(shortn) : 0, ll = strlen(longn);
+    if ((shortn && !strcmp(x, shortn)) || !strcmp(x, longn)) {
+        if (*i + 1 >= n) die(61, "shape: an option needs a value");
+        *val = a[++*i]; return 1;
+    }
+    if (shortn && !strncmp(x, shortn, ls) && x[ls] == '=') { *val = x + ls + 1; return 1; }
+    if (!strncmp(x, longn, ll) && x[ll] == '=') { *val = x + ll + 1; return 1; }
+    return 0;
+}
+
+/* The command shape; die on anything else. *dash: the index of the "--" after dotenvx's options. */
+static void stack_shape(int n, char **a, int *dash) {
+    if (n < 2 || strcmp(a[0], "dotenvx") || strcmp(a[1], "run")) die(61, "shape: dotenvx run ... -- docker compose ...");
+    int i = 2, files = 0; const char *v;
+    for (; i < n && strcmp(a[i], "--"); i++) {
+        if (opt_value(n, a, &i, "-f", "--env-file", &v)) { if (!rel_file(v)) die(61, "shape: an env file outside the product"); files++; }
+        else if (!strcmp(a[i], "--no-native") || !strcmp(a[i], "-q") || !strcmp(a[i], "--quiet")) {}
+        else die(61, "shape: a dotenvx option other than -f, --no-native, --quiet");
+    }
+    if (i >= n || !files) die(61, "shape: dotenvx run needs -f and --");
+    *dash = i++;
+    if (n - i < 2 || strcmp(a[i], "docker") || strcmp(a[i + 1], "compose")) die(61, "shape: after -- only docker compose");
+    const char *proj = NULL;
+    for (i += 2; i < n && a[i][0] == '-'; i++) {
+        if (opt_value(n, a, &i, "-p", "--project-name", &v)) { if (!project_ok(v)) die(61, "shape: a project name the stack cannot use"); proj = v; }
+        else if (opt_value(n, a, &i, "-f", "--file", &v)) { if (!rel_file(v)) die(61, "shape: a Compose file outside the product"); }
+        else if (opt_value(n, a, &i, NULL, "--profile", &v)) { if (!arg_clean(v)) die(61, "shape: a bad profile"); }
+        else die(61, "shape: a Compose option other than -p, -f, --profile");
+    }
+    if (i >= n) die(61, "shape: no Compose subcommand");
+    if (!proj) die(61, "shape: no project (-p)");
+    const char *sub = a[i++];
+    for (int k = i; k < n; k++) if (!arg_clean(a[k])) die(61, "shape: shell syntax in an argument");
+    if (!strcmp(sub, "up") || !strcmp(sub, "stop") || !strcmp(sub, "start") || !strcmp(sub, "restart") || !strcmp(sub, "ps")) return;
+    if (!strcmp(sub, "down")) {
+        for (int k = i; k < n; k++) {
+            const char *x = a[k];
+            int vol = !strcmp(x, "--volumes") || !strncmp(x, "--volumes=", 10) ||
+                      (x[0] == '-' && x[1] != '-' && strchr(x + 1, 'v'));
+            if (vol && !ends_with(proj, "-drill")) die(61, "shape: down -v outside a drill's scratch project");
+        }
+        return;
+    }
+    if (!strcmp(sub, "exec") || !strcmp(sub, "run")) {
+        int ex = !strcmp(sub, "exec"), need = 0, k = i;
+        for (; k < n && a[k][0] == '-'; k++) {
+            const char *x = a[k];
+            if (!strcmp(x, "-T") || !strcmp(x, "--no-TTY")) { if (ex) need = 1; }
+            else if (!ex && !strcmp(x, "--rm")) need = 1;
+            else if (!ex && !strcmp(x, "--no-deps")) {}
+            else die(61, "shape: an exec or run option not allowed");
+        }
+        if (!need) die(61, ex ? "shape: compose exec needs -T" : "shape: compose run needs --rm");
+        if (n - k < 2) die(61, "shape: exec or run names a service and a command");
+        return;
+    }
+    die(61, "shape: a Compose subcommand the stack does not use");
+}
+
+/* Docker-signed, or root-owned like the gate's tools (owned_ok). */
+static int docker_trusted(const char *path, char real[PATH_MAX]) {
+    if (!realpath(path, real)) return 0;
+    char tmp[PATH_MAX];
+    return code_check(real, DOCKER_REQ, NULL) || trusted_file(real, tmp);
+}
+
+static void stack_tools(char node[PATH_MAX], char js[PATH_MAX], char docker[PATH_MAX]) {
+    char v[PATH_MAX];
+    if (!policy_str("MOADIX_STACK_NODE", v, sizeof v) || !trusted_file(v, node)) die(62, "node-not-trusted");
+    if (!policy_str("MOADIX_STACK_DOTENVX", v, sizeof v) || !trusted_file(v, js)) die(62, "dotenvx-not-trusted");
+    if (docker && !docker_trusted(MOADIX_DOCKER, docker)) die(62, "docker-not-trusted");
+}
+
+/* The gate's own Docker settings: private, an empty config, one trusted Compose plugin and nothing else. */
+static void docker_cfg(char out[PATH_MAX]) {
+    char base[PATH_MAX];
+    if (MOADIX_OPSTATE[0]) strlcpy(base, MOADIX_OPSTATE, sizeof base);
+    else {
+        struct passwd *pw = getpwuid(getuid());
+        if (!pw) die(63, "no-home");
+        snprintf(base, sizeof base, "%s/.config/moadix", pw->pw_dir);
+    }
+    snprintf(out, PATH_MAX, "%s/docker", base);
+    struct stat st; char p[PATH_MAX];
+    if (lstat(out, &st) || !S_ISDIR(st.st_mode) || st.st_uid != getuid() || (st.st_mode & 077)) die(63, "docker-config-not-private");
+    snprintf(p, sizeof p, "%s/config.json", out);
+    FILE *f = (!lstat(p, &st) && S_ISREG(st.st_mode) && st.st_uid == getuid()) ? fopen(p, "r") : NULL;
+    if (!f) die(63, "docker-config-missing");
+    char buf[64]; size_t n = fread(buf, 1, sizeof buf - 1, f); fclose(f); buf[n] = 0;
+    char *s = buf; while (*s && isspace((unsigned char)*s)) s++;
+    char *e = s + strlen(s); while (e > s && isspace((unsigned char)e[-1])) *--e = 0;
+    if (strcmp(s, "{}")) die(63, "docker-config-not-empty");
+    snprintf(p, sizeof p, "%s/cli-plugins", out);
+    DIR *d = opendir(p);
+    if (!d) die(63, "no-compose-plugin");
+    struct dirent *de; int seen = 0;
+    while ((de = readdir(d))) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        char l[PATH_MAX], real[PATH_MAX];
+        snprintf(l, sizeof l, "%s/%s", p, de->d_name);
+        if (strcmp(de->d_name, "docker-compose") || !docker_trusted(l, real)) { closedir(d); die(63, "compose-plugin-not-trusted"); }
+        seen = 1;
+    }
+    closedir(d);
+    if (!seen) die(63, "no-compose-plugin");
+}
+
+#define OUT_CAP (8u << 20)
+
+/* Run argv with envp. stdio: stdin and stdout are this process's; else stdin is /dev/null and stdout joins stderr.
+ * What it writes to the captured stream(s), up to OUT_CAP, is returned in *buf (the caller wipes and frees it). */
+static int run_child(char **argv, char **envp, int stdio, char **buf, size_t *len) {
+    int pp[2]; if (pipe(pp)) die(64, "pipe");
+    posix_spawn_file_actions_t fa; posix_spawn_file_actions_init(&fa);
+    if (!stdio) {
+        posix_spawn_file_actions_addopen(&fa, 0, "/dev/null", O_RDONLY, 0);
+        posix_spawn_file_actions_adddup2(&fa, pp[1], 1);
+    }
+    posix_spawn_file_actions_adddup2(&fa, pp[1], 2);
+    posix_spawn_file_actions_addclose(&fa, pp[0]);
+    pid_t pid;
+    int sp = posix_spawn(&pid, argv[0], &fa, NULL, argv, envp);
+    posix_spawn_file_actions_destroy(&fa);
+    close(pp[1]);
+    if (sp) { close(pp[0]); die(64, "not-run"); }
+    size_t cap = 65536, n = 0; char *b = malloc(cap);
+    if (!b) die(64, "memory");
+    for (;;) {
+        char tmp[16384];
+        ssize_t r = read(pp[0], tmp, sizeof tmp);
+        if (r < 0) { if (errno == EINTR) continue; break; }
+        if (r == 0) break;
+        size_t take = n + (size_t)r > OUT_CAP ? OUT_CAP - n : (size_t)r;
+        if (n + take > cap) {
+            size_t nc = cap; while (nc < n + take) nc *= 2;
+            char *nb = malloc(nc); if (!nb) die(64, "memory");
+            memcpy(nb, b, n); memset_s(b, cap, 0, cap); free(b); b = nb; cap = nc;
+        }
+        memcpy(b + n, tmp, take); n += take;
+        memset_s(tmp, sizeof tmp, 0, sizeof tmp);
+    }
+    close(pp[0]);
+    int st = 0;
+    while (waitpid(pid, &st, 0) < 0) { if (errno != EINTR) { st = 0; break; } }
+    *buf = b; *len = n;
+    return WIFEXITED(st) ? WEXITSTATUS(st) : 128 + (WIFSIGNALED(st) ? WTERMSIG(st) : 0);
+}
+
+/* Does the text hold the key: raw, hex (either case), base64 (padded or not) or base64url? */
+static int holds_key(const char *t, size_t tn, const unsigned char *k, size_t kn) {
+    if (!kn) return 0;
+    size_t cap = 4 * (kn / 3 + 2) + 2 * kn + 8;
+    char *f = malloc(cap); if (!f) return 1;
+    int hit = memmem(t, tn, k, kn) != NULL;
+    hex(k, kn, f);
+    if (!hit && memmem(t, tn, f, 2 * kn)) hit = 1;
+    for (size_t i = 0; i < 2 * kn; i++) f[i] = (char)toupper((unsigned char)f[i]);
+    if (!hit && memmem(t, tn, f, 2 * kn)) hit = 1;
+    b64enc(k, kn, f);
+    size_t bl = strlen(f);
+    if (!hit && memmem(t, tn, f, bl)) hit = 1;
+    while (bl && f[bl - 1] == '=') bl--;
+    if (!hit && bl && memmem(t, tn, f, bl)) hit = 1;
+    for (size_t i = 0; i < bl; i++) { if (f[i] == '+') f[i] = '-'; else if (f[i] == '/') f[i] = '_'; }
+    if (!hit && bl && memmem(t, tn, f, bl)) hit = 1;
+    memset_s(f, cap, 0, cap); free(f);
+    return hit;
+}
+
+static char *env_kv(const char *k, const char *v, size_t vn) {
+    size_t kl = strlen(k), n = kl + 1 + vn + 1;
+    char *e = malloc(n); if (!e) die(64, "memory");
+    memcpy(e, k, kl); e[kl] = '='; memcpy(e + kl + 1, v, vn); e[n - 1] = 0;
+    return e;
+}
+
+/* stack-run <svc> <acct> <ENV> merge|stdio -- dotenvx run ... -- docker compose ...
+ * stdout (merge) or stderr (stdio): the child's output, or "output withheld: it contained a secret". Then on stderr
+ * the last line "moadix-signer: ran exit=<n> withheld=<0|1>"; the exit code is the child's. A refusal is "ERR ..." on
+ * stdout and no such line. */
+static int cmd_stack_run(int argc, char **argv) {
+    if (argc < 9 || !is_stack(argv[2]) || !env_name_ok(argv[4]) || (strcmp(argv[5], "merge") && strcmp(argv[5], "stdio")) ||
+        strcmp(argv[6], "--"))
+        die(2, "usage: stack-run <moadix-stack...> <account> <DOTENV_PRIVATE_KEY...> merge|stdio -- dotenvx run ... -- docker compose ...");
+    int stdio = !strcmp(argv[5], "stdio"), n = argc - 7, dash = 0;
+    char **a = argv + 7;
+    stack_shape(n, a, &dash);
+    char node[PATH_MAX], js[PATH_MAX], docker[PATH_MAX], cfg[PATH_MAX];
+    stack_tools(node, js, docker);
+    docker_cfg(cfg);
+    static unsigned char key[8192];
+    size_t kn = secret_value(argv[2], argv[3], key, sizeof key - 1);
+    struct passwd *pw = getpwuid(getuid());
+    if (!pw) die(63, "no-home");
+    char *envp[] = {env_kv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 29), env_kv("HOME", pw->pw_dir, strlen(pw->pw_dir)),
+                    env_kv("DOCKER_CONFIG", cfg, strlen(cfg)), env_kv(argv[4], (const char *)key, kn), NULL};
+    char **ca = calloc((size_t)n + 2, sizeof *ca);
+    if (!ca) die(64, "memory");
+    ca[0] = node; ca[1] = js;
+    for (int i = 1; i < n; i++) ca[i + 1] = (i == dash + 1) ? docker : a[i];
+    char *out = NULL; size_t on = 0;
+    int rc = run_child(ca, envp, stdio, &out, &on);
+    size_t el = strlen(envp[3]);
+    memset_s(envp[3], el, 0, el);
+    int withheld = holds_key(out, on, key, kn);
+    memset_s(key, sizeof key, 0, sizeof key);
+    FILE *dst = stdio ? stderr : stdout;
+    if (withheld) fputs("output withheld: it contained a secret\n", dst); else fwrite(out, 1, on, dst);
+    fflush(dst);
+    memset_s(out, on, 0, on); free(out);
+    for (int i = 0; envp[i]; i++) free(envp[i]);
+    free(ca);
+    fprintf(stderr, "moadix-signer: ran exit=%d withheld=%d\n", rc, withheld);
+    return rc;
+}
+
+/* stack-check <svc> <acct> <ENV> <env file>...: does the key decrypt every file? dotenvx get runs per file; only its
+ * exit code and the number of values still marked "encrypted:" are looked at, and its output is wiped unread.
+ * Prints OK, or one "BAD <file> exit=<n> encrypted=<n>" line per failing file (exit 1). */
+static int cmd_stack_check(int argc, char **argv) {
+    if (argc < 6 || !is_stack(argv[2]) || !env_name_ok(argv[4]))
+        die(2, "usage: stack-check <moadix-stack...> <account> <DOTENV_PRIVATE_KEY...> <env file>...");
+    for (int i = 5; i < argc; i++) if (!rel_file(argv[i])) die(61, "shape: an env file outside the product");
+    char node[PATH_MAX], js[PATH_MAX];
+    stack_tools(node, js, NULL);
+    static unsigned char key[8192];
+    size_t kn = secret_value(argv[2], argv[3], key, sizeof key - 1);
+    struct passwd *pw = getpwuid(getuid());
+    if (!pw) die(63, "no-home");
+    char *envp[] = {env_kv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 29), env_kv("HOME", pw->pw_dir, strlen(pw->pw_dir)),
+                    env_kv(argv[4], (const char *)key, kn), NULL};
+    memset_s(key, sizeof key, 0, sizeof key);
+    int bad = 0;
+    for (int i = 5; i < argc; i++) {
+        char *ca[] = {node, js, "get", "-f", argv[i], NULL};
+        char *out = NULL; size_t on = 0;
+        int rc = run_child(ca, envp, 0, &out, &on);
+        int enc = 0;
+        for (const char *p = out; p && (p = memmem(p, on - (size_t)(p - out), "encrypted:", 10)); p += 10) enc++;
+        memset_s(out, on, 0, on); free(out);
+        if (rc || enc) { printf("BAD %s exit=%d encrypted=%d\n", argv[i], rc, enc); bad = 1; }
+    }
+    size_t el = strlen(envp[2]);
+    memset_s(envp[2], el, 0, el);
+    for (int i = 0; envp[i]; i++) free(envp[i]);
+    if (!bad) printf("OK\n");
+    return bad;
+}
+
 int main(int argc, char **argv) {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    if (argc < 2) die(2, "usage: init|pubkey|countersign|verify --pub <pem>|secret-put|secret-get|secret-check <svc> <acct>");
+    if (argc < 2) die(2, "usage: init|pubkey|countersign|verify --pub <pem>|secret-put|secret-get|secret-check|secret-match <svc> <acct>|stack-run|stack-check");
     const char *c = argv[1];
     if (!strcmp(c, "verify")) {
         if (argc != 4 || strcmp(argv[2], "--pub")) die(2, "usage: verify --pub <pem>");
         return cmd_verify(argv[3]);
     }
-    int secret = !strcmp(c, "secret-put") || !strcmp(c, "secret-get") || !strcmp(c, "secret-check");
-    if ((!strcmp(c, "init") || !strcmp(c, "countersign") || secret) && sandboxed()) die(60, "sandboxed");
+    int secret = !strcmp(c, "secret-put") || !strcmp(c, "secret-get") || !strcmp(c, "secret-check") || !strcmp(c, "secret-match");
+    int stack = !strcmp(c, "stack-run") || !strcmp(c, "stack-check");
+    if ((!strcmp(c, "init") || !strcmp(c, "countersign") || secret || stack) && sandboxed()) die(60, "sandboxed");
     if (secret && (argc != 4 || !secret_names_ok(argv[2], argv[3]))) die(2, "usage: secret-* <moadix-stack...|moadix-github-readonly> <account>");
+    if (stack && (argc < 4 || !secret_names_ok(argv[2], argv[3]))) die(2, "usage: stack-* <moadix-stack...> <account> ...");
     SecKeychainSetUserInteractionAllowed(false);
     open_kc();
     if (!strcmp(c, "secret-get")) return cmd_secret_get(argv[2], argv[3], 1);
     if (!strcmp(c, "secret-check")) return cmd_secret_get(argv[2], argv[3], 0);
+    if (!strcmp(c, "secret-match")) return cmd_secret_match(argv[2], argv[3]);
     if (!strcmp(c, "secret-put")) return cmd_secret_put(argv[2], argv[3]);
+    if (!strcmp(c, "stack-run")) return cmd_stack_run(argc, argv);
+    if (!strcmp(c, "stack-check")) return cmd_stack_check(argc, argv);
     if (!strcmp(c, "init")) return cmd_init();
     if (!strcmp(c, "pubkey")) return cmd_pubkey();
     if (!strcmp(c, "countersign")) return cmd_countersign();

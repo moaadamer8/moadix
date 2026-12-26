@@ -228,6 +228,35 @@ def main():
     r = render("bad repo;rm")
     check("a malformed owner/repo is refused", r.returncode != 0 and "bad repo" in r.stderr, r.stderr.strip())
 
+    # 0.11 review, points 1 and 7: the checker's cdhash and the stack tools the signer runs are rendered pins
+    cd = "AbCdEf0123456789abcdef0123456789abcdef01"
+    r = render("none", extra=["--sigpub", PIN, "--checker-cdhash", cd])
+    env = (json.loads(r.stdout) if r.returncode == 0 else {}).get("env", {})
+    check("--checker-cdhash renders MOADIX_CHECKER_CDHASH (lower case) beside MOADIX_SIGPUB",
+          env.get("MOADIX_CHECKER_CDHASH") == cd.lower() and env.get("MOADIX_SIGPUB") == PIN, env)
+    tools = {}
+    import re as _re
+    cur = None
+    for ln in open(os.path.join(REPO, "gate", "config", "tools.yaml")):
+        m = _re.match(r"^  - name: (\S+)", ln)
+        if m:
+            cur = m.group(1)
+        m = _re.match(r"^    version: (\S+)", ln)
+        if m and cur in ("node", "dotenvx"):
+            tools[cur] = m.group(1)
+    check("the signer's stack tools are the pinned node and dotenvx under the installed home",
+          env.get("MOADIX_STACK_NODE") == "/cc/moadix/tools/node-%s/node" % tools.get("node") and
+          env.get("MOADIX_STACK_DOTENVX") == "/cc/moadix/tools/dotenvx-%s/node_modules/@dotenvx/dotenvx/src/cli/"
+                                             "dotenvx.js" % tools.get("dotenvx"), env)
+    for bad in ("0" * 39, "g" * 40, "0" * 40 + "\n"):
+        r = render("none", extra=["--checker-cdhash", bad])
+        check("a malformed checker cdhash is refused (%r)" % bad[:6], r.returncode != 0 and "cdhash" in r.stderr,
+              r.stderr.strip()[:100])
+    inst = open(os.path.join(REPO, "managed", "install.sh")).read()
+    check("install.sh renders the installed checker's cdhash, and the dry run's signer pins its checker",
+          '--checker-cdhash "$(cdhash "$CHECKER")"' in inst and
+          '"$HERE/checker/build.sh" "$work/moadix-signer" --test "$TEST_KC" "$POLICY" "$CHECKER"' in inst, "")
+
     print("\n%d checks, %d passed, %d failed" % (len(RESULTS), sum(RESULTS), len(RESULTS) - sum(RESULTS)))
     sys.exit(0 if all(RESULTS) else 1)
 

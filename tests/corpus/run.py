@@ -85,6 +85,26 @@ def record(group, name, ok, evidence):
 
 # ---------------------------------------------------------------- fixtures
 
+# 0.11 review, point 7: what stack-run starts in the corpus. It logs its argv and the NAMES of its environment
+# (with PATH and DOCKER_CONFIG's values: they must be the signer's), never the key, and acts on node-mode beside it.
+FAKE_NODE = r'''#!/bin/sh
+here="$(cd "$(dirname "$0")" && pwd)"
+{ printf 'ARGV'; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'
+  printf 'ENV'; env | sed 's/=.*//' | sort | tr '\n' ' '; printf '\n'
+  printf 'PATH=%s\nDOCKER_CONFIG=%s\n' "$PATH" "$DOCKER_CONFIG"; } >> "$here/node-calls.log"
+case "$(cat "$here/node-mode" 2>/dev/null)" in
+  raw) printf '%s\n' "$DOTENV_PRIVATE_KEY_LOCAL" ;;
+  hex) printf '%s' "$DOTENV_PRIVATE_KEY_LOCAL" | /usr/bin/xxd -p | /usr/bin/tr -d '\n'; echo ;;
+  b64) printf '%s' "$DOTENV_PRIVATE_KEY_LOCAL" | /usr/bin/base64 ;;
+  exit3) echo ran; exit 3 ;;
+  enc) echo 'X="encrypted:BDx"' ;;
+esac
+echo "Container app-db-1  Started"
+'''
+DOCKER_COMPOSE_PLUGIN = "/Applications/Docker.app/Contents/Resources/cli-plugins/docker-compose"
+MOADIX_DOCKER_CLI = "/Applications/Docker.app/Contents/Resources/bin/docker"  # the signer's compiled-in docker
+
+
 class Fixture(object):
     def __init__(self, base, tag):
         self.tag = tag
@@ -137,9 +157,38 @@ class Fixture(object):
         sout = sh([signer, "init"]).stdout
         assert sout.startswith("OK pin="), sout
         sigpin = sout.split()[1][4:]
+        # 0.11 review, points 1 and 7: the checker's cdhash (countersign runs only that checker, at its fixed path,
+        # which build.sh compiled into this test signer), the stack tools stack-run starts (stand-ins, owned by this
+        # user as the test build requires) and the gate's Docker settings beside the pin file (opstate/docker).
+        cdh = sh(["codesign", "-dvvv", self.checker]).stderr
+        self.checker_cdhash = [ln[7:] for ln in cdh.splitlines() if ln.startswith("CDHash=")][0]
+        self.tools = os.path.join(self.kcdir, "stacktools")
+        os.makedirs(self.tools)
+        os.chmod(self.tools, 0o755)
+        node = os.path.join(self.tools, "node")
+        with open(node, "w") as f:
+            f.write(FAKE_NODE)
+        os.chmod(node, 0o755)
+        js = os.path.join(self.tools, "dotenvx.js")
+        with open(js, "w") as f:
+            f.write("// stand-in: the fake node above does the work\n")
+        os.chmod(js, 0o644)
+        dcfg = os.path.join(self.kcdir, "opstate", "docker")
+        os.makedirs(os.path.join(dcfg, "cli-plugins"))
+        os.chmod(os.path.join(self.kcdir, "opstate"), 0o755)
+        os.chmod(dcfg, 0o700)
+        with open(os.path.join(dcfg, "config.json"), "w") as f:
+            f.write("{}\n")
+        if os.path.exists(DOCKER_COMPOSE_PLUGIN):
+            os.symlink(DOCKER_COMPOSE_PLUGIN, os.path.join(dcfg, "cli-plugins", "docker-compose"))
+        self.policy = {"MOADIX_PIN": pin, "MOADIX_SIGPUB": sigpin, "MOADIX_CHECKER_CDHASH": self.checker_cdhash,
+                       "MOADIX_STACK_NODE": node, "MOADIX_STACK_DOTENVX": js}
+        self.write_policy()
+
+    def write_policy(self):
         # Stands in for the root-owned managed-settings.json the installer writes.
         with open(self.pinfile, "w") as f:
-            json.dump({"env": {"MOADIX_PIN": pin, "MOADIX_SIGPUB": sigpin}}, f)
+            json.dump({"env": self.policy}, f)
 
     def health(self, probe):
         """One line: what the Keychain says about this fixture's test keychain, and
@@ -800,6 +849,196 @@ def group_safegit(base):
            g("status", "--porcelain").stdout)
 
 
+def group_signer_review(fx, product, base):
+    """0.11 review, points 1 to 4 and 7, against the real test build of the signer (Terminal only)."""
+    G = "signer-review"
+    sys.path.insert(0, os.path.join(REPO, "tests", "lib"))
+    sys.path.insert(0, REPO)
+    import signer_behaviour
+    from gate import state as gstate
+    sig = os.path.join(fx.home, "bin", "moadix-signer")
+    env = fx.env()
+    led = [x for x in gstate.read_ledger(product) if x.get("body") and x.get("hmac")]
+    good = ["%s %s" % (x["body"].encode().hex(), x["hmac"]) for x in led[:2]]
+    record(G, "fixture: two ledger lines of %s to countersign" % os.path.basename(product), len(good) == 2, len(led))
+    if len(good) == 2:
+        signer_behaviour.run(record, G, sig, good, env=env, acct="corpusfx")
+    # point 4: the hardened runtime
+    r = sh(["codesign", "-dv", sig])
+    record(G, "the signer is signed with the hardened runtime (flags include runtime)",
+           "(runtime)" in r.stderr, [ln for ln in r.stderr.splitlines() if "flags=" in ln])
+    # point 1: a copy, a symlink or a hard link beside a checker that says ok signs nothing
+    forged = "%s %s\n" % (b"forged corpus line".hex(), "0" * 64)
+    d = os.path.join(base, "sigcopy")
+    os.makedirs(d)
+    fake = os.path.join(d, "moadix-checker")
+    with open(fake, "w") as f:
+        f.write("#!/bin/sh\nwhile read l; do echo ok; done\n")
+    os.chmod(fake, 0o755)
+    r = sh([sig, "countersign"], input=forged, env=env)
+    record(G, "the signer refuses a forged line (the pinned checker says bad)", r.stdout.strip() == "bad", r.stdout)
+    for how in ("copy", "symlink", "hard link"):
+        p = os.path.join(d, "moadix-signer")
+        if os.path.lexists(p):
+            os.unlink(p)
+        if how == "copy":
+            shutil.copy2(sig, p)
+        elif how == "symlink":
+            os.symlink(sig, p)
+        else:
+            os.link(sig, p)
+        r = sh([p, "countersign"], input=forged, env=env)
+        record(G, "a %s of the signer (same cdhash) beside a checker that says ok signs nothing" % how,
+               r.stdout.strip() == "bad" and "ok " not in r.stdout, (r.returncode, r.stdout.strip()))
+    aside = fx.checker + ".aside"
+    os.rename(fx.checker, aside)
+    try:
+        shutil.copy(fake, fx.checker)
+        r = sh([sig, "countersign"], input=forged, env=env)
+        record(G, "a checker replaced at the fixed path: not the pinned cdhash, nothing signed (exit 42)",
+               r.returncode == 42 and r.stdout.strip() == "ERR checker-pin-mismatch", (r.returncode, r.stdout))
+        os.unlink(fx.checker)
+        os.symlink(fake, fx.checker)
+        r = sh([sig, "countersign"], input=forged, env=env)
+        record(G, "a symlink at the fixed path to another checker: nothing signed (exit 42)",
+               r.returncode == 42 and r.stdout.startswith("ERR checker-"), (r.returncode, r.stdout))
+        os.unlink(fx.checker)
+    finally:
+        if os.path.lexists(fx.checker):
+            os.unlink(fx.checker)
+        os.rename(aside, fx.checker)
+    os.chmod(fx.checker, 0o775)
+    r = sh([sig, "countersign"], input=forged, env=env)
+    os.chmod(fx.checker, 0o755)
+    record(G, "a group-writable checker is not trusted (exit 42)",
+           r.returncode == 42 and r.stdout.startswith("ERR checker-not-trusted"), (r.returncode, r.stdout))
+    os.chmod(os.path.dirname(fx.checker), 0o775)
+    r = sh([sig, "countersign"], input=forged, env=env)
+    os.chmod(os.path.dirname(fx.checker), 0o755)
+    record(G, "a checker in a group-writable folder is not trusted (exit 42)",
+           r.returncode == 42 and r.stdout.startswith("ERR checker-not-trusted"), (r.returncode, r.stdout))
+    fx.policy.pop("MOADIX_CHECKER_CDHASH")
+    fx.write_policy()
+    r = sh([sig, "countersign"], input=forged, env=env)
+    fx.policy["MOADIX_CHECKER_CDHASH"] = fx.checker_cdhash
+    fx.write_policy()
+    record(G, "no checker pin in the policy: nothing signed (exit 42)",
+           r.returncode == 42 and r.stdout.strip() == "ERR checker-pin-missing", (r.returncode, r.stdout))
+    if len(good) == 2:
+        r = sh([sig, "countersign"], input=good[0] + "\n", env=env)
+        record(G, "with everything restored a real line is countersigned again", r.stdout.startswith("ok "), r.stdout)
+    # point 7: stack-run's limits
+    val = "corpus-stack-" + base64.b32encode(os.urandom(10)).decode()
+    sh([sig, "secret-put", "moadix-stack", "routefx"], input=val + "\n", env=env)
+    log = os.path.join(fx.tools, "node-calls.log")
+    mode = os.path.join(fx.tools, "node-mode")
+    cmd = ["stack-run", "moadix-stack", "routefx", "DOTENV_PRIVATE_KEY_LOCAL", "merge", "--", "dotenvx", "run", "-f",
+           "env/local.env", "--no-native", "--", "docker", "compose", "-p", "app", "up", "-d"]
+    hostile = dict(env, PATH="/tmp/evil:" + env.get("PATH", ""), DOCKER_HOST="tcp://evil:2375",
+                   DOCKER_CONFIG="/tmp/evil", COMPOSE_FILE="evil.yml", COMPOSE_PROJECT_NAME="evil",
+                   DYLD_INSERT_LIBRARIES="/tmp/evil.dylib", CORPUS_MARK="1")
+    if os.path.exists(log):
+        os.unlink(log)
+    r = sh([sig] + cmd, env=hostile)
+    calls = open(log).read() if os.path.exists(log) else ""
+    names = (calls.split("ENV", 1)[1].split("\n", 1)[0].split() if "ENV" in calls else [])
+    record(G, "stack-run runs the pinned node with the pinned dotenvx, the shape unchanged, docker by its full path",
+           r.returncode == 0 and ("ARGV [%s] [run] [-f] [env/local.env] [--no-native] [--] [%s] [compose] [-p] [app] "
+                                  "[up] [-d]" % (fx.policy["MOADIX_STACK_DOTENVX"],
+                                                 os.path.realpath(MOADIX_DOCKER_CLI))) in calls,
+           (r.returncode, r.stdout[-200:], calls[:400]))
+    record(G, "the child's environment is built, not inherited: no DOCKER_HOST, COMPOSE_*, DYLD_*, caller variables",
+           names and not [n for n in names if n.startswith(("DOCKER_HOST", "COMPOSE_", "DYLD_", "CORPUS_", "MOADIX",
+                                                             "TMPDIR"))] and "DOTENV_PRIVATE_KEY_LOCAL" in names, names)
+    record(G, "PATH is the signer's fixed one and DOCKER_CONFIG the gate's own folder",
+           "PATH=/usr/bin:/bin:/usr/sbin:/sbin\n" in calls and
+           "DOCKER_CONFIG=%s\n" % os.path.join(fx.kcdir, "opstate", "docker") in calls, calls[-300:])
+    record(G, "the output comes back, then the signer's last line (exit and withheld)",
+           "Container app-db-1  Started" in r.stdout and r.stderr.strip().endswith("moadix-signer: ran exit=0 withheld=0")
+           and val not in r.stdout + r.stderr, (r.stdout[-200:], r.stderr[-200:]))
+    for m in ("raw", "hex", "b64"):
+        with open(mode, "w") as f:
+            f.write(m)
+        r = sh([sig] + cmd, env=env)
+        hexv = val.encode().hex()
+        b64v = base64.b64encode(val.encode()).decode()
+        record(G, "output holding the key (%s) is withheld by the signer" % m,
+               "output withheld: it contained a secret" in r.stdout and "withheld=1" in r.stderr and
+               not any(x in r.stdout + r.stderr for x in (val, hexv, hexv.upper(), b64v, b64v.rstrip("="))),
+               (r.stdout[-200:], r.stderr[-120:]))
+    with open(mode, "w") as f:
+        f.write("exit3")
+    r = sh([sig] + cmd, env=env)
+    record(G, "the child's exit code is the signer's", r.returncode == 3 and "exit=3" in r.stderr, (r.returncode,
+                                                                                                    r.stderr[-120:]))
+    with open(mode, "w") as f:
+        f.write("enc")
+    r = sh([sig, "stack-check", "moadix-stack", "routefx", "DOTENV_PRIVATE_KEY_LOCAL", "env/local.env"], env=env)
+    record(G, "stack-check reports a file still encrypted, never a value",
+           r.returncode == 1 and r.stdout.startswith("BAD env/local.env exit=0 encrypted=1") and val not in r.stdout,
+           r.stdout)
+    os.unlink(mode)
+    r = sh([sig, "stack-check", "moadix-stack", "routefx", "DOTENV_PRIVATE_KEY_LOCAL", "env/local.env"], env=env)
+    record(G, "stack-check: OK when the key decrypts", r.returncode == 0 and r.stdout.strip() == "OK", r.stdout)
+    r = sh(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", sig] + cmd, env=env)
+    record(G, "inside a sandbox stack-run is refused (ERR sandboxed), nothing run", r.returncode == 60 and
+           r.stdout.strip() == "ERR sandboxed", r.stdout)
+    for name, extra in (("sh -c env", ["sh", "-c", "env"]),
+                        ("compose config", ["dotenvx", "run", "-f", "env/local.env", "--", "docker", "compose", "-p",
+                                            "app", "config"]),
+                        ("down -v outside a drill", ["dotenvx", "run", "-f", "env/local.env", "--", "docker",
+                                                     "compose", "-p", "app", "down", "-v"]),
+                        ("exec without -T", ["dotenvx", "run", "-f", "env/local.env", "--", "docker", "compose", "-p",
+                                             "app", "exec", "db", "sh"])):
+        r = sh([sig] + cmd[:6] + extra, env=env)
+        record(G, "stack-run refuses %s (exit 61)" % name, r.returncode == 61 and r.stdout.startswith("ERR shape"),
+               r.stdout)
+    r = sh([sig] + cmd[:6] + ["dotenvx", "run", "-f", "env/local.env", "--", "docker", "compose", "-p", "app-drill",
+                              "down", "-v", "--remove-orphans"], env=env)
+    record(G, "down -v of a drill's scratch project runs", r.returncode == 0 and "exit=0" in r.stderr, r.stderr[-120:])
+    node = fx.policy["MOADIX_STACK_NODE"]
+    os.chmod(node, 0o775)
+    r = sh([sig] + cmd, env=env)
+    os.chmod(node, 0o755)
+    record(G, "a group-writable node is not run (ERR node-not-trusted, 62)", r.returncode == 62 and
+           r.stdout.strip() == "ERR node-not-trusted", r.stdout)
+    cfg = os.path.join(fx.kcdir, "opstate", "docker", "config.json")
+    with open(cfg, "w") as f:
+        f.write('{"credsStore": "evil"}\n')
+    r = sh([sig] + cmd, env=env)
+    with open(cfg, "w") as f:
+        f.write("{}\n")
+    record(G, "a Docker config that is not empty is refused (63)", r.returncode == 63 and
+           r.stdout.strip() == "ERR docker-config-not-empty", r.stdout)
+    extra = os.path.join(fx.kcdir, "opstate", "docker", "cli-plugins", "docker-buildx")
+    with open(extra, "w") as f:
+        f.write("#!/bin/sh\n")
+    r = sh([sig] + cmd, env=env)
+    os.unlink(extra)
+    record(G, "a second Compose-side plugin is refused (63)", r.returncode == 63 and
+           r.stdout.strip() == "ERR compose-plugin-not-trusted", r.stdout)
+    dk = os.path.join(base, "notdocker", "docker")
+    os.makedirs(os.path.dirname(dk))
+    with open(dk, "w") as f:
+        f.write("#!/bin/sh\n")
+    os.chmod(dk, 0o755)
+    os.chmod(os.path.dirname(dk), 0o777)
+    s2 = os.path.join(base, "sig-notdocker", "moadix-signer")
+    os.makedirs(os.path.dirname(s2))
+    b = sh([os.path.join(REPO, "checker", "build.sh"), s2, "--test", fx.kc, fx.pinfile, fx.checker],
+           env=dict(os.environ, MOADIX_TEST_DOCKER=dk))
+    r = sh([s2] + cmd, env=env) if b.returncode == 0 else b
+    record(G, "a docker that is neither Docker-signed nor in a safe folder is not run (ERR docker-not-trusted, 62)",
+           r.returncode == 62 and r.stdout.strip() == "ERR docker-not-trusted", (r.returncode, r.stdout, b.stderr[-200:]))
+    r = sh([sig, "secret-get", "moadix-stack", "routefx"], env=env)
+    record(G, "secret-get refuses the stack item (48), the key never printed", r.returncode == 48 and val not in
+           r.stdout, r.stdout)
+    sh([sig, "secret-put", "moadix-github-readonly", "corpus"], input="ghtok-corpus\n", env=env)
+    r = sh([sig, "secret-get", "moadix-github-readonly", "corpus"], env=env)
+    record(G, "secret-get serves the read-only GitHub token", r.returncode == 0 and r.stdout.strip() == "ghtok-corpus",
+           r.stdout)
+
+
 def group_keychain(fx, product, base):
     G = "keychain"
     # The approval secret, read by anything other than the checker.
@@ -975,7 +1214,8 @@ def main():
                          ("bypass", lambda: group_bypass(A, pa, base)),
                          ("unsandboxed", lambda: group_unsandboxed(A, base, probe)),
                          ("safegit", lambda: group_safegit(base)),
-                         ("keychain", lambda: group_keychain(B, pb, base))):
+                         ("keychain", lambda: group_keychain(B, pb, base)),
+                         ("signer-review", lambda: group_signer_review(A, pa, base))):
             fn()
             health_line("after %s A" % name, A, probe)
             health_line("after %s B" % name, B, probe)

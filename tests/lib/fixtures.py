@@ -47,6 +47,25 @@ class Env(object):
         self.preflight = False  # 0.9.5: the gate's preflight (gate/preflight.py) is off unless a suite turns it on
 
     # ------------------------------------------------------------ setup
+    def checker_pin(self):
+        """The stand-in for the checker's cdhash in the fixture's policy (the stub signer compares its sha1)."""
+        with open(os.path.join(self.home, "bin", "moadix-checker"), "rb") as f:
+            return hashlib.sha1(f.read()).hexdigest()
+
+    def policy_env(self, **kv):
+        """Set (or, with None, remove) env keys in the fixture's managed-settings stand-in."""
+        p = os.path.join(self.base, "managed-settings.json")
+        with open(p) as f:
+            d = json.load(f)
+        env = d.setdefault("env", {})
+        for k, v in kv.items():
+            if v is None:
+                env.pop(k, None)
+            else:
+                env[k] = v
+        with open(p, "w") as f:
+            json.dump(d, f)
+
     def build(self, src=None):
         """src: another tree to take gate/ from (0.10.1: the upgrade suite builds a released gate from its tag, so
         its ledgers can be replayed by this one); default this repository."""
@@ -58,15 +77,21 @@ class Env(object):
         shutil.copy(os.path.join(LIB, "stub_checker.py"), chk)
         os.chmod(chk, 0o755)
         # 0.11 (item 4): the signer's double, beside the checker's, with its key made now (as install.sh does)
+        # (0.11 review, point 1: its checker is the fixed one in this fixture, written in as the real one's is
+        # compiled in; the stand-in policy pins the signer's key and the checker, as install.sh's render does)
         sgn = os.path.join(self.home, "bin", "moadix-signer")
-        shutil.copy(os.path.join(LIB, "stub_signer.py"), sgn)
+        with open(os.path.join(LIB, "stub_signer.py")) as f:
+            src = f.read().replace("CHECKER_BASE = None ", "CHECKER_BASE = %r " % self.base, 1)
+        with open(sgn, "w") as f:
+            f.write(src)
         os.chmod(sgn, 0o755)
-        sh([sgn, "init"])
+        pin = sh([sgn, "init"]).stdout.split("\n")[0].partition("OK pin=")[2].strip()
         # 0.11 (F8): the managed policy's stand-in, with only the template's sandbox block (the hook reads
         # sandbox.excludedCommands from it; no plugin key, so plugin drift is unchanged)
         tpl = json.load(open(os.path.join(REPO, "managed", "managed-settings.json")))
         with open(os.path.join(os.path.dirname(self.home), "managed-settings.json"), "w") as f:
-            json.dump({"sandbox": {"excludedCommands": tpl["sandbox"]["excludedCommands"]}}, f)
+            json.dump({"sandbox": {"excludedCommands": tpl["sandbox"]["excludedCommands"]},
+                       "env": {"MOADIX_SIGPUB": pin, "MOADIX_CHECKER_CDHASH": self.checker_pin()}}, f)
         self.secret = base64.b32encode(os.urandom(20)).decode().rstrip("=")
         with open(os.path.join(self.home, "bin", "stub", "secrets.json"), "w") as f:
             json.dump({"totp": self.secret, "key": os.urandom(32).hex()}, f)

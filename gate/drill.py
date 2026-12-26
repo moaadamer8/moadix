@@ -94,8 +94,10 @@ def _fault(step):
 def _proc(argv, root, env, timeout, stdin=None, stdout=None):
     """(exit, stderr text, seconds, stdout bytes). stdout: a file object, or None to capture it."""
     from . import stack
-    argv = list(argv)
-    argv[0] = stack._resolve(argv[0], stack._trusted_dirs()) or argv[0]
+    via = argv and argv[0] == "dotenvx" and stack.SIGNER_CTX
+    argv = stack.signer_argv(argv, "stdio")  # 0.11 review, point 7: the signer starts dotenvx with the key
+    if not via:
+        argv[0] = stack._resolve(argv[0], stack._trusted_dirs()) or argv[0]
     t0 = time.monotonic()
     try:
         p = subprocess.Popen(argv, cwd=root, env=env, stdin=stdin or subprocess.DEVNULL,
@@ -105,6 +107,11 @@ def _proc(argv, root, env, timeout, stdin=None, stdout=None):
     try:
         out, err = p.communicate(timeout=timeout)
         text = (err or b"").decode("utf-8", "replace")
+        if via:
+            text, ran, _w = stack.signer_result(text)  # withheld: the signer replaced the text already
+            if not ran:
+                return 126, "the signer refused: %s" % ((out or b"").decode("utf-8", "replace").strip()[:300] or text),\
+                    time.monotonic() - t0, b""
         return p.returncode, text, time.monotonic() - t0, (out or b"")
     except subprocess.TimeoutExpired:
         with contextlib.suppress(OSError):

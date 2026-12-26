@@ -359,6 +359,14 @@ def test_changed():
         ln = ln.split("#", 1)[0].split()
         bad += [s for s in ln[1:] if s not in names and s not in ("@all", "@fixtures")]
     record(G, "tests/suites.map names only suites of the real plan", not bad, bad)
+    # 0.11 review: 12c55a8 committed a map whose header had been inserted between every character (14482 lines, no
+    # usable line), and the check above passed it. The real map must have its rows, and every other line is a comment.
+    raw = open(os.path.join(REPO, "tests", "suites.map")).read().splitlines()
+    rows = [ln for ln in raw if ln.strip() and not ln.lstrip().startswith("#")]
+    junk = [ln for ln in rows if len(ln.split("#", 1)[0].split()) < 2]
+    record(G, "tests/suites.map is a map: at least its rel096 and tests/lib rows, no stray line, under 100 lines",
+           len(raw) < 100 and not junk and any(ln.split()[:2] == ["tests/suites.map", "rel096"] for ln in rows) and
+           any(ln.split()[:2] == ["tests/lib/*", "@all"] for ln in rows), (len(raw), junk[:3]))
 
 
 def test_record():

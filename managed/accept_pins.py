@@ -8,9 +8,13 @@ For each named tool in gate/config/tools.yaml:
                   checksum file (an asset named *checksums*.txt or *SHA256SUMS*); an asset the file does not list,
                   or a release without such a file, is refused and nothing is written
   npm             tools/npm/<name>/package.json pins the version; package-lock.json is regenerated with
-                  `npm install --package-lock-only --ignore-scripts` (integrity hashes from the registry)
+                  `npm install --package-lock-only --ignore-scripts --before=<cutoff>` (integrity hashes from the
+                  registry)
   pypi            tools/py/<name>/requirements.in pins the version; requirements.txt is regenerated with
-                  `uv pip compile --generate-hashes --only-binary :all: --python-version <python>`
+                  `uv pip compile --generate-hashes --only-binary :all: --exclude-newer <cutoff> --python-version <py>`
+The cutoff is today minus propose_pins' MIN_AGE_DAYS (14): it holds for the whole dependency tree, not only the named
+package (the operator's review of 2026-12-26, point 5), so no package published in the last 14 days enters a lock. A
+pinned version newer than the cutoff cannot be resolved, and the tool is refused.
 Copies of a lock in gate/config/locks/<name>/ (the confined runner's) are replaced with the new lock. `reviewed:` is
 set to today. Everything is computed first and written only if every tool succeeded. It never runs package code.
 Afterwards: git diff, then the tool suite (tests/tools/run.py) as INSTALL says.
@@ -27,6 +31,9 @@ import urllib.request
 REPO = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 sys.path.insert(0, os.path.join(REPO, "gate", "v1"))
 import hlib  # noqa: E402
+
+sys.path.insert(0, os.path.join(REPO, "managed"))
+from propose_pins import MIN_AGE_DAYS  # noqa: E402  (one number for the proposal and the locks)
 
 TOOLS_YAML = os.path.join(REPO, "gate", "config", "tools.yaml")
 # Files that name a tool's install directory (<name>-<version>) or its pinned version; rewritten with the pins.
@@ -88,7 +95,7 @@ def accept_asset(t, new, blk):
     return out, {}
 
 
-def accept_npm(t, new, blk, work):
+def accept_npm(t, new, blk, work, cutoff):
     src = os.path.join(REPO, os.path.dirname(str(t["lock"])))
     d = os.path.join(work, "npm-" + t["name"])
     os.makedirs(d)
@@ -96,15 +103,16 @@ def accept_npm(t, new, blk, work):
     pj["dependencies"][t["package"]] = new
     with open(os.path.join(d, "package.json"), "w") as f:
         f.write(json.dumps(pj, indent=2) + "\n")
-    r = subprocess.run([which("npm"), "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund"],
-                       cwd=d, capture_output=True, text=True)
+    r = subprocess.run([which("npm"), "install", "--package-lock-only", "--ignore-scripts", "--no-audit", "--no-fund",
+                        "--before=%sT00:00:00Z" % cutoff], cwd=d, capture_output=True, text=True)
     if r.returncode:
-        sys.exit("REFUSED: %s: npm could not lock %s@%s: %s" % (t["name"], t["package"], new, r.stderr[-400:]))
+        sys.exit("REFUSED: %s: npm could not lock %s@%s with nothing newer than %s: %s" % (
+            t["name"], t["package"], new, cutoff, r.stderr[-400:]))
     return blk.replace("version: %s\n" % t["version"], "version: %s\n" % new, 1), {
         os.path.join(src, f): os.path.join(d, f) for f in ("package.json", "package-lock.json")}
 
 
-def accept_pypi(t, new, blk, work):
+def accept_pypi(t, new, blk, work, cutoff):
     lock = os.path.join(REPO, str(t["lock"]))
     src = os.path.dirname(lock)
     d = os.path.join(work, "py-" + t["name"])
@@ -113,10 +121,11 @@ def accept_pypi(t, new, blk, work):
     with open(os.path.join(d, "requirements.in"), "w") as f:
         f.write("%s==%s\n" % (pkg, new))
     r = subprocess.run([which("uv"), "pip", "compile", "--generate-hashes", "--only-binary", ":all:", "--no-header",
-                        "--python-version", str(t.get("python") or "3.12"), "-o", os.path.join(d, "requirements.txt"),
+                        "--exclude-newer", "%sT00:00:00Z" % cutoff, "--python-version", str(t.get("python") or "3.12"), "-o", os.path.join(d, "requirements.txt"),
                         os.path.join(d, "requirements.in")], capture_output=True, text=True)
     if r.returncode:
-        sys.exit("REFUSED: %s: uv could not lock %s==%s: %s" % (t["name"], pkg, new, r.stderr[-400:]))
+        sys.exit("REFUSED: %s: uv could not lock %s==%s with nothing newer than %s: %s" % (
+            t["name"], pkg, new, cutoff, r.stderr[-400:]))
     return blk.replace("version: %s\n" % t["version"], "version: %s\n" % new, 1), {
         os.path.join(src, f): os.path.join(d, f) for f in ("requirements.in", "requirements.txt")}
 
@@ -127,6 +136,7 @@ def main(argv):
         k = argv.index("--today")
         today = argv[k + 1]
         del argv[k:k + 2]
+    cutoff = (datetime.date.fromisoformat(today) - datetime.timedelta(days=MIN_AGE_DAYS)).isoformat()
     want = dict(a.split("=", 1) for a in argv)
     if not want:
         sys.exit(__doc__)
@@ -143,9 +153,9 @@ def main(argv):
             if kind in ("binary", "archive"):
                 nb, fs = accept_asset(t, new, text[a:b])
             elif kind == "npm":
-                nb, fs = accept_npm(t, new, text[a:b], work)
+                nb, fs = accept_npm(t, new, text[a:b], work, cutoff)
             elif kind == "pypi":
-                nb, fs = accept_pypi(t, new, text[a:b], work)
+                nb, fs = accept_pypi(t, new, text[a:b], work, cutoff)
             else:
                 sys.exit("REFUSED: %s: unknown kind %s" % (name, kind))
             text = text[:a] + nb + text[b:]

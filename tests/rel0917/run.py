@@ -297,8 +297,15 @@ def test_run():
     record(G, "start names the commit it ran", doc and doc.get("commit") == head(p), doc)
     record(G, "the reply holds the redacted tail of the output", doc and "Started" in (doc.get("output") or ""), doc)
     sc = calls("signer-calls.log")
-    record(G, "the gate read the key through the signer (0.11, F11): moadix-signer secret-get moadix-stack <product>",
-           sc and ["secret-get", "moadix-stack", "stfx"] in [c["argv"] for c in sc], sc[-3:])
+    record(G, "the signer started the command with the key (0.11 review, point 7): moadix-signer stack-run "
+              "moadix-stack <product> ...; the gate never asked for the value", sc and any(
+               c["argv"][:4] == ["stack-run", "moadix-stack", "stfx", "DOTENV_PRIVATE_KEY_LOCAL"] for c in sc) and
+           not [c for c in sc if c["argv"][0] == "secret-get"], sc[-3:])
+    record(G, "the child's environment is the signer's: PATH, HOME, DOCKER_CONFIG and the key; nothing of the "
+              "gate's (no DOCKER_HOST, COMPOSE_*, MOADIX*, CLAUDE*, TMPDIR)", c and
+           {"PATH", "HOME", "DOCKER_CONFIG", "DOTENV_PRIVATE_KEY_LOCAL"} <= set(c[-1]["env"]) and not [
+               x for x in c[-1]["env"] if x.startswith(("DOCKER_HOST", "COMPOSE_", "MOADIX", "CLAUDE", "TMPDIR"))],
+           c and c[-1]["env"])
     with open(os.path.join(E.shim, "dotenvx-calls.log"), "w"):
         pass
     stack(p, "restart")

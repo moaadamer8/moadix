@@ -766,8 +766,9 @@ def test_session():
     home = os.path.join(E.base, "fakehome")
     os.makedirs(os.path.join(home, ".claude"), exist_ok=True)
     pol = os.path.join(E.base, "managed-settings.json")
+    keep = json.load(open(pol)).get("env", {})  # 0.11 review: the signer's and checker's pins stay
     with open(pol, "w") as f:
-        json.dump({"enabledPlugins": {"moadix@moadix": True, "claude-security@moadix": True,
+        json.dump({"env": keep, "enabledPlugins": {"moadix@moadix": True, "claude-security@moadix": True,
                                       "claude-security@claude-plugins-official": False,
                                       "frontend-design@claude-plugins-official": False}}, f)
 

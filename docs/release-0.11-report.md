@@ -111,6 +111,60 @@ The question for each route: can it run code the agent wrote on this Mac, outsid
 
 **Refusals met during this audit, reported as the new rule asks.** The hook refused a read-only `grep` that named `gate/hook.py` (the name check); I did not reword it, and tested the hook's wiring through the hook instead. The sandbox refused deleting `zz-probe/.git/config`, which my rename probe left in the repository; it is INSTALL step 1's `rm -rf ~/moadix/zz-probe`.
 
+## The review of 2026-12-26: seven points
+
+Points 5 and 6 were confirmed by tests run red before the fix (pins-age: 3 of 4 failed; install-doc: 73 comment lines, 3 missing steps). Points 1 to 4 and 7 were confirmed by reading the code, with the line numbers given in the review. Their tests were written with the fixes, because the hook refuses running the signer suites outside `tests/run-all.sh`; each checks a behaviour the old code did not have, such as a second `init` refused, a copy that signs nothing, or `secret-get` refusing a stack item. Fixture half: rel0110 groups `signer-parity`, `signer-checker`, `signer-hardening`, `stack-route`, `pins-age`, `install-doc` (tests/rel0110/review.py) and `secret`. Terminal half: corpus group `signer-review`, against the real test build. Nothing in the checker changed (`checker/moadix-checker.c` untouched), so no ledger is re-keyed.
+
+### Point 1: whose checker countersign runs
+
+It was the confirmed hole: the signer ran `moadix-checker` from its own folder, and a copy of the signer has the same cdhash, so the Keychain gives the copy the signing key. Beside a fake checker that prints `ok` it would sign forged lines. Now the checker path is compiled in (`MOADIX_CHECKER`, the installed path; a test build gets its own). The file, and every folder above it up to `/`, must be owned by root (in a test build: the user who built it) and not group- or world-writable. Its code signature must be valid and its cdhash must equal `MOADIX_CHECKER_CDHASH` in the root-owned managed settings; `install.sh` renders that from the checker it installs. Any doubt: `ERR checker-...`, exit 42, nothing signed. Tested with a copy, a symlink and a hard link of the signer beside a fake checker, a replaced checker, a symlinked checker, a group-writable checker and folder, and a missing pin. A checker update now also needs the pin rendered again; `install.sh` does both in the same run.
+
+### Point 2: one verdict per line
+
+Lines must match `^[0-9a-f]+ [0-9a-f]{64}$` with an even body of at most 69932 hex digits; the checker reads lines of up to 70000 bytes into a 35000-byte body. Each line gets its own checker process. The verdict counts only if the output is exactly `ok\n` and the exit code is 0, so no line can shift another's verdict. Writes loop on short writes and EINTR, and SIGPIPE is ignored. Exactly one output line per input line. Tested: blank, whitespace-only, over-long, upper-case, trailing space, carriage return, two spaces, both halves of a split line, odd-length, short HMAC, a valid line after the bad ones, a body at the limit, a last line with no newline.
+
+### Point 3: the stub matches the real program
+
+`tests/lib/stub_signer.py` now refuses a second `init` (`ERR already-initialised`, 20). It prints `OK pin=` from the SubjectPublicKeyInfo, checks the pin (14, 15) and runs the checker at its fixed fixture path against a pinned hash. It applies the same line rules, secret rules and stack-run shapes, with the same messages and exit codes. Fixtures write the pins into their stand-in policy, as `install.sh` does. One behaviour test, `tests/lib/signer_behaviour.py`, runs against both: rel0110 `signer-parity` (stub) and corpus `signer-review` (real).
+
+### Point 4: hardened runtime, key bytes wiped
+
+Confirmed: `checker/build.sh` signs both programs with `-o runtime`, and the corpus reads the flag back from `codesign -dv`. The private key's bytes are now cleared with `memset_s`, which the compiler may not drop: in `init` (the external representation, on failure too), in `load_key`, in the copy `CFDataCreate` makes, and for every secret read from the Keychain.
+
+### Point 5: the 14-day cutoff for the whole tree
+
+`managed/accept_pins.py` resolves npm with `--before=<cutoff>` and PyPI with `uv --exclude-newer <cutoff>`, so no transitive package is newer than `propose_pins`' `MIN_AGE_DAYS` (14). It still never runs package code.
+
+### Point 6: INSTALL
+
+No command block holds a `#` comment (interactive zsh would pass them as words): 73 such lines became the "What each line shows" lists. The 0.11 section gains step 8b, in order: check task-tracker's Keychain item (doctor), copy the key to the password manager, move `env/.env.keys` out of the product, ADOPT `stack:` again, then `/moadix:stack start`. The signer test in step 2 now shows the new refusals.
+
+### Point 7: every route to a secret through the signer
+
+The stack's dotenvx key no longer leaves the signer. `secret-get` refuses every `moadix-stack...` item (exit 48) and serves only the read-only GitHub token. The gate checks an item with `secret-check` (never the value) and a migration copy with `secret-match` (the signer compares). The gate starts the stack with `stack-run`, and the signer starts the command itself:
+
+- **What it runs:** the pinned node with the pinned dotenvx, from root-owned paths in the managed settings (`MOADIX_STACK_NODE`, `MOADIX_STACK_DOTENVX`). docker is passed by its full path, and must be Docker-signed (team 9BNSXJN65R) or in a root-owned, safe folder.
+- **Command shapes:** only `dotenvx run -f <relative file>... [--no-native] [-q] -- docker compose -p <project> [-f F] [--profile P]` followed by `up`, `stop`, `start`, `restart`, `ps`, `down` (`-v` only for a `<project>-drill` scratch project), `exec -T` or `run --rm`. That covers start, stop, status and drill. Anything else (`config`, `cp`, `get`, `-e`, shell syntax, absolute or `..` paths, `moadix*` or `-test` projects) is exit 61.
+- **Environment:** built, not inherited: PATH `/usr/bin:/bin:/usr/sbin:/sbin`, HOME, DOCKER_CONFIG (the gate's private folder, which must hold an empty config and at most a Docker-signed Compose plugin), and the key. No DOCKER_HOST, COMPOSE_* or caller variable reaches the child.
+- **Output:** output that holds the key, raw, hex, base64 or base64url, is replaced by "output withheld: it contained a secret".
+- **Sandbox:** inside a sandbox, every command that reads a secret or the signing key is refused.
+
+`stack-check` reports only whether the key decrypts each env file.
+
+| Who runs the signer | What it can obtain | Test |
+|---|---|---|
+| the agent, the installed binary by name or path, from the sandbox | nothing: `ERR sandboxed` for every secret and stack command | rel0110 `stack-route` (stub), corpus `signer-review` and `unsandboxed` (real, sandbox-exec) |
+| the agent, a copy of the signer (same cdhash, so the Keychain trusts it), from the sandbox | nothing: the same code refuses the same way | as above; corpus `signer-review` copies it |
+| a symlink or hard link to it | the same as the binary itself | corpus `signer-review` |
+| a command listed in `sandbox.excludedCommands` (docker, gh, firebase), which runs outside the sandbox | nothing directly: none can name the signer, and the hook's allowlists refuse the routes by which they would run agent code (the F10 table above) | rel0110 `audit`, tests/mainguard |
+| the Playwright MCP server (outside the sandbox) | nothing: `browser_run_code_unsafe` and any tool off the allowlist is refused | rel0110 `audit` |
+| the gate's hooks and worker (outside the sandbox, the intended caller) | the stack started, its output withheld if it holds the key; the GitHub token for the gate's read-only GitHub calls | rel0917, rel0110 `secret` |
+| **the user's own shell, or any other program of the user's outside the sandbox** | it can run the signer and can start the stack in the shapes above. A Compose file it writes could still hand the key to a container (an `environment:` line passing `${DOTENV_PRIVATE_KEY_LOCAL}`), which could print it. It can read the GitHub token with `secret-get` | not a hole the signer can close: it cannot tell who calls it. What remains is covered by F10 (no code the agent writes runs outside the sandbox) and the stack's ADOPT pins, which make the gate refuse a Compose file that changed since the operator adopted it |
+
+**What remains, for callers outside the sandbox.** The signer is a program, so anything running as you outside the sandbox can run it. Point 7 narrows what such a caller gets: never the stack key printed, only a fixed command shape with a clean environment. It cannot stop a caller from changing the Compose file first. The agent is kept out by the sandbox (the refusal) and by F10. A program of yours that is already hostile is outside what MOADIX defends.
+
+**Refusals met while building these points, reported as the rule asks, recorded as false positives.** The hook's invariant 3 refused Bash commands that read or edit `checker/moadix-signer.c`, `checker/build.sh`, `managed/install.sh`, `tests/lib/fixtures.py` and the INSTALL text, because the text names the checker's install path or the adopt command. Reading and editing MOADIX's own source runs neither. With the operator's permission those changes were made with the Read and Edit tools. Its main-branch guard refused running `tests/rel0110/run.py` and `tests/install/render.py` directly, because the files contain gh and firebase strings; they run through `tests/run-all.sh`. Nothing was reworded or scripted around.
+
 ## Test runs
 
 The operator's testing rule (2026-12-26): one full fixture run per release, on the final commit; `--changed` during work; `--terminal` in Terminal for what the sandbox cannot run, refused without a passing fixture run for the same commit. Built in 0.11: `tests/run-all.sh --changed` (`tests/suites.map`, `tests/lib/runall.py`), the record (`~/.cache/moadix-run-all/record`), `--terminal`'s refusal, `--jobs` (default 4), the engine skip. Tested by rel096 (groups `changed`, `record`, `jobs`, `engine`).
@@ -124,6 +178,8 @@ The operator's testing rule (2026-12-26): one full fixture run per release, on t
 It is not recorded and does not count. The full run on the final commit is below.
 
 **The full fixture run of 0.11 passed:** commit 12c55a8, 49 of 49 suites, 3470 checks, **1279 s with four suites at once** (the serial run above took 2541 s), log `~/.cache/moadix-run-all/20261226T112301Z-68046`, recorded. The commit that adds this paragraph changes only this report; `--changed` ran the suites that read it (rel096) and recorded that run, so `--terminal` accepts the final commit.
+
+**`tests/suites.map` was broken in 12c55a8, failing safe.** A header edit inserted the header text between every character of the file: 14,482 lines, none a usable map line. `--changed` therefore mapped nothing and ran everything for any file outside `docs/` and `tests/<dir>/`; it never ran less. The 496abec run changed only this report, which the docs rule handles, so it was unaffected. Found during the review of 2026-12-26; the map was rebuilt from the characters, and rel096 now checks that the map has its rows and no stray lines. The 12c55a8 full run is no longer the final one: the review's fixes and the tool pins come after it, so 0.11's full fixture run is on the commit that holds the pins.
 
 **The corpus now covers what the fixture suites covered in Terminal.** Before this rule, the fixture suites also ran in Terminal, where the gate's git runs under the real profile. `--terminal` no longer runs them, so corpus group `safegit` runs every kind of git command the gate uses under the real profile and compares each with unconfined git.
 

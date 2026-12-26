@@ -205,7 +205,7 @@ if [[ $MODE == real ]]; then
   "$HERE/checker/build.sh" "$work/moadix-signer"
 else
   "$HERE/checker/build.sh" "$work/moadix-checker" --test "$TEST_KC" "$POLICY"
-  "$HERE/checker/build.sh" "$work/moadix-signer" --test "$TEST_KC" "$POLICY"
+  "$HERE/checker/build.sh" "$work/moadix-signer" --test "$TEST_KC" "$POLICY" "$CHECKER"
 fi
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 if [[ $UPDATE == 1 && "$(cdhash "$work/moadix-checker")" != "$(cdhash "$CHECKER")" ]]; then
@@ -366,7 +366,7 @@ else
   echo "No local overlay at $OVERLAY: no protected Firebase projects (firebase project commands are refused), no extra hosts"
 fi
 /usr/bin/python3 "$HERE/managed/render_policy.py" "$HERE/managed/managed-settings.json" "$CC_DIR" "$MOADIX_HOME" "$pin" "${PLUGIN:-none}" \
-  --sigpub "$sigpin" --ledger-backup-dir "$BACKUP_DIR" \
+  --sigpub "$sigpin" --checker-cdhash "$(cdhash "$CHECKER")" --ledger-backup-dir "$BACKUP_DIR" \
   --overlay "$OVERLAY" --overlay-out "$work/overlay.json" > "$work/managed-settings.json" || fail "could not render the policy"
 put 0644 "$work/overlay.json" "$MOADIX_HOME/gate/config/overlay.json"
 put 0644 "$work/managed-settings.json" "$POLICY"

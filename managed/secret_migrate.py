@@ -14,7 +14,7 @@ What it does (the value is never printed or written to a file):
   2. read the old item with /usr/bin/security (-w);
   3. delete the old item;
   4. store the value with `moadix-signer secret-put` (stdin);
-  5. read it back with `moadix-signer secret-get` and compare.
+  5. have the signer compare it with the old value (`moadix-signer secret-match`; it never prints it).
 If step 4 fails, the old item is put back with /usr/bin/security and nothing else changes. Keep the copy in your
 password manager either way (INSTALL, "Store the key").
 
@@ -68,8 +68,8 @@ def main(argv):
         sys.exit("REFUSED: the signer did not store it (%s); the old item was %s" % (
             put.stdout.strip() or put.returncode, "put back" if back.returncode == 0 else
             "NOT put back (security exited %d): store it again from your password manager" % back.returncode))
-    got = sig("secret-get", svc, pid)
-    same = got.returncode == 0 and got.stdout.rstrip("\n") == value
+    got = sig("secret-match", svc, pid, value=value + "\n")  # the signer compares; it never prints a stack secret
+    same = got.returncode == 0 and got.stdout.strip() == "OK"
     value = None
     if not same:
         sys.exit("REFUSED: the signer stored %s/%s but reading it back differs; store it again with: \"%s\" secret-put "

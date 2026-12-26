@@ -475,15 +475,29 @@ def setup_command(svc, pid):
 MIGRATE = "cd ~/moadix && /usr/bin/python3 managed/secret_migrate.py"
 
 
-def read_secret(svc, pid):
-    """The secret's value, or None. Read by the gate only, through the signer, never printed."""
-    try:
-        p = subprocess.run([signer_bin(), "secret-get", svc, pid], capture_output=True, text=True, timeout=20,
-                           stdin=subprocess.DEVNULL)
-    except (OSError, subprocess.SubprocessError):
-        return None
-    v = p.stdout.rstrip("\n") if p.returncode == 0 else ""
-    return v or None
+# 0.11 review, point 7: the stack's key never enters a gate process. The signer starts every dotenvx command itself
+# (stack-run) with the key in that child's environment only, and checks decryption (stack-check) without printing.
+# A command of docker alone needs no key and runs here as before. SIGNER_CTX is (service, account, env name) for the
+# run in progress (the worker sets it; drill's commands read it).
+SIGNER_CTX = None
+WITHHELD_BY_SIGNER = "output withheld: it contained a secret"
+RAN = re.compile(r"\n?moadix-signer: ran exit=(-?\d+) withheld=([01])\n?$")
+
+
+def signer_argv(argv, mode):
+    """The argv that runs `argv`: through the signer when it starts dotenvx (mode merge or stdio), else unchanged."""
+    if argv and argv[0] == "dotenvx" and SIGNER_CTX:
+        svc, pid, env = SIGNER_CTX
+        return [signer_bin(), "stack-run", svc, pid, env, mode, "--"] + list(argv)
+    return list(argv)
+
+
+def signer_result(text):
+    """(text without the signer's last line, ran, withheld). ran False: the signer refused (its ERR line is the text)."""
+    m = RAN.search(text or "")
+    if not m:
+        return text, False, False
+    return text[:m.start()], True, m.group(2) == "1"
 
 
 def secret_state(svc, pid):
@@ -664,6 +678,7 @@ def docker_config():
     plug = os.path.join(d, "cli-plugins")
     try:
         os.makedirs(plug, mode=0o700, exist_ok=True)
+        os.chmod(d, 0o700)  # 0.11 review, point 7: the signer's stack-run refuses a folder others can read
         cfg = os.path.join(d, "config.json")
         cur = None
         if os.path.isfile(cfg):
@@ -718,16 +733,15 @@ def _env_files(spec):
 def _decrypts(root, spec, env, dirs):
     """(ok, detail): the Keychain key decrypts every env file the stack reads. The values are discarded unread:
     only the exit code and whether any value is still encrypted are looked at."""
-    exe = _resolve("dotenvx", dirs)
-    if not exe:
-        return False, "dotenvx is not in the trusted directories"
-    for f in _env_files(spec):
-        rc, out = _run([exe, "get", "-f", f], root, env, 30)
-        still = out.count("encrypted:")
-        del out
-        if rc != 0 or still:
-            return False, "%s (exit %s, %d value(s) still encrypted)" % (f, rc, still)
-    return True, ""
+    if not SIGNER_CTX:
+        return False, "no stack secret is held by the signer"
+    svc, pid, envname = SIGNER_CTX
+    files = _env_files(spec)
+    rc, out = _run([signer_bin(), "stack-check", svc, pid, envname] + files, root, env, 30 * max(1, len(files)))
+    if rc == 0 and out.strip() == "OK":
+        return True, ""
+    bad = [ln for ln in out.splitlines() if ln.startswith(("BAD ", "ERR "))]
+    return False, "; ".join(bad) or "the signer's check exited %s" % rc
 
 
 def _forms(value):
@@ -786,6 +800,8 @@ def _journal(root, verb, payload):
 
 
 def work(root, verb):
+    global SIGNER_CTX
+    SIGNER_CTX = None
     sys.path.insert(0, os.path.join(HERE, "v1"))
     sys.path.insert(0, os.path.dirname(HERE))
     import importlib
@@ -805,14 +821,21 @@ def work(root, verb):
         pid = product_id(root) or ""
         env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:" + ":".join(_trusted_dirs()), "HOME": os.environ.get("HOME", "")}
         missing = []
+        legacy = False
         for s in spec["secrets"]:
-            v = read_secret(s["keychain"], pid)
-            if v is None:
+            st_ = secret_state(s["keychain"], pid)
+            if st_ != "ok":
                 missing.append(s)
+                legacy = legacy or st_ == "legacy"
             else:
-                env[s["env"]] = v
-                values.append(v)
-        if missing:
+                SIGNER_CTX = (s["keychain"], pid, s["env"])
+        if missing and legacy:
+            s = missing[0]
+            doc.update(exit=None, error="the Keychain item %s/%s was made by `security add-generic-password`, so any "
+                                        "program that runs /usr/bin/security reads it; nothing ran. The operator moves "
+                                        "it to the signer once in Terminal: `%s %s`" % (s["keychain"], pid, MIGRATE, pid))
+            payload["error"] = "keychain item legacy"
+        elif missing:
             s = missing[0]
             doc.update(exit=None, error="the Keychain item %s/%s is missing, so nothing ran: the operator stores the "
                                         "dotenvx key once in Terminal with `%s` (it prompts for the value)" % (
@@ -846,7 +869,7 @@ def work(root, verb):
             upd, pupd, texts = (_drill.run if verb == "drill" else _drill.offsite)(root, spec, env, pid)
             del env
             text = "\n".join(texts)
-            withheld = holds_secret(text, values)
+            withheld = holds_secret(text, values) or WITHHELD_BY_SIGNER in text
             doc.update(upd)
             payload.update(pupd)
             if withheld:
@@ -864,17 +887,26 @@ def work(root, verb):
                         payload["drill_cleanup"] = _t
             dirs = _trusted_dirs()
             steps, outs, rc = [], [], None
+            signer_withheld, refused = False, None
             for step in (("stop", "start") if verb == "restart" else (verb,)):
-                argv = list(spec[step])
-                argv[0] = _resolve(argv[0], dirs) or argv[0]
+                argv = signer_argv(spec[step], "merge")
+                if argv[0] != signer_bin():
+                    argv[0] = _resolve(argv[0], dirs) or argv[0]
                 rc, out = _run(argv, root, env, TIMEOUTS[step])
+                if argv[0] == signer_bin():
+                    out, ran, w = signer_result(out)
+                    signer_withheld = signer_withheld or w
+                    if not ran:
+                        refused = out.strip()
                 steps.append({"verb": step, "exit": rc})
                 outs.append(out)
                 if rc != 0:
                     break
             del env
             text = "\n".join(outs)
-            withheld = holds_secret(text, values)
+            withheld = signer_withheld or holds_secret(text, values)
+            if refused:
+                doc["signer_refused"] = refused[:300]
             doc.update(exit=rc, steps=steps)
             payload.update(exit=rc, steps=steps)
             if withheld:

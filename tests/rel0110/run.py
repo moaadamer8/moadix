@@ -1183,7 +1183,9 @@ def mac_b():
     for n in ("anchors.json", "state.json", "signer.pem"):
         if os.path.exists(os.path.join(st, n)):
             os.unlink(os.path.join(st, n))
-    subprocess.run([os.path.join(E.home, "bin", "moadix-signer"), "init"], capture_output=True)
+    r = subprocess.run([os.path.join(E.home, "bin", "moadix-signer"), "init"], capture_output=True, text=True)
+    # the installer renders the new key's pin into the policy (as install.sh does on a new Mac)
+    E.policy_env(MOADIX_SIGPUB=r.stdout.split("\n")[0].partition("OK pin=")[2].strip())
 
 
 def statuses_of(text):
@@ -1545,7 +1547,10 @@ def test_secret():
     record(G, "a legacy item (made by security add-generic-password) is named, with the migration command",
            not ok and "made by `security add-generic-password`" in detail and "secret_migrate.py %s" % pid in detail and
            SECRET not in detail, detail)
-    record(G, "the gate does not read a legacy item (the signer cannot)", gstack.read_secret("moadix-stack", pid) is None)
+    record(G, "the gate sees a legacy item as legacy (the signer cannot read it)",
+           gstack.secret_state("moadix-stack", pid) == "legacy", gstack.secret_state("moadix-stack", pid))
+    record(G, "0.11 review, point 7: the gate has no way to read the stack secret (no read_secret)",
+           not hasattr(gstack, "read_secret"), "")
     mig = os.path.join(REPO, "managed", "secret_migrate.py")
     sig = os.path.join(E.home, "bin", "moadix-signer")
     run = lambda *a: subprocess.run(["/usr/bin/python3", mig, pid, "--signer", sig, "--security",  # noqa: E731
@@ -1557,11 +1562,11 @@ def test_secret():
            r.returncode == 0 and "moved to the signer" in r.stdout and items.get("moadix-stack/%s" % pid) == SECRET and
            SECRET not in r.stdout + r.stderr, (r.returncode, r.stdout, r.stderr[-200:]))
     ok, _n, detail = gdoctor.check_stack(sp)
-    record(G, "after it, the doctor says the signer holds it, and the gate reads it through the signer",
-           ok and "held by the signer" in detail and gstack.read_secret("moadix-stack", pid) == SECRET, detail)
+    record(G, "after it, the doctor says the signer holds it",
+           ok and "held by the signer" in detail and gstack.secret_state("moadix-stack", pid) == "ok", detail)
     sc = [json.loads(x)["argv"] for x in open(os.path.join(E.shim, "signer-calls.log")).read().splitlines()]
-    record(G, "the read is `moadix-signer secret-get moadix-stack <product>`", ["secret-get", "moadix-stack", pid] in sc,
-           sc[-3:])
+    record(G, "the migration checks the copy with secret-match, never secret-get (0.11 review, point 7)",
+           ["secret-match", "moadix-stack", pid] in sc and not [c for c in sc if c[0] == "secret-get"], sc[-4:])
     r = run()
     record(G, "run again: nothing to do", r.returncode == 0 and "nothing to do" in r.stdout, r.stdout)
     keychain({"moadix-stack/%s" % pid: {"legacy": SECRET}})
@@ -1595,9 +1600,26 @@ def test_secret():
                          env=E.env())
     record(G, "it never serves another service (its own signing key)", got.stdout.startswith("ERR usage"), got.stdout)
     src = open(os.path.join(REPO, "checker", "moadix-signer.c")).read()
-    record(G, "the C signer refuses secret-* inside a sandbox and limits the services",
-           'secret) && sandboxed()) die(60, "sandboxed")' in src and 'strncmp(svc, "moadix-stack", 12)' in src and
-           'strcmp(svc, "moadix-github-readonly")' in src, "")
+    record(G, "the C signer refuses secret-* and stack-* inside a sandbox and limits the services",
+           '|| secret || stack) && sandboxed()) die(60, "sandboxed")' in src and 'strncmp(svc, "moadix-stack", 12)' in
+           src and 'strcmp(svc, "moadix-github-readonly")' in src, "")
+    got = subprocess.run([sig, "secret-get", "moadix-stack", pid], capture_output=True, text=True, env=E.env())
+    record(G, "0.11 review, point 7: secret-get refuses every stack item, outside a sandbox too",
+           got.returncode == 48 and got.stdout.startswith("ERR stack-secret-not-served") and SECRET not in got.stdout,
+           got.stdout)
+    got = subprocess.run([sig, "secret-get", "moadix-stack-try", pid], capture_output=True, text=True, env=E.env())
+    record(G, "... a moadix-stack-<suffix> item too", got.returncode in (44, 48) and SECRET not in got.stdout,
+           got.stdout)
+    keychain({"moadix-stack/%s" % pid: SECRET, "moadix-github-readonly/moadix": "ghtok-fixture"})
+    got = subprocess.run([sig, "secret-get", "moadix-github-readonly", "moadix"], capture_output=True, text=True,
+                         env=E.env())
+    record(G, "secret-get serves only the read-only GitHub token", got.returncode == 0 and
+           got.stdout.strip() == "ghtok-fixture", got.stdout)
+    for cand, want in ((SECRET, 0), (SECRET + "x", 49)):
+        got = subprocess.run([sig, "secret-match", "moadix-stack", pid], input=cand + "\n", capture_output=True,
+                             text=True, env=E.env())
+        record(G, "secret-match says only OK or different (%s)" % ("same" if want == 0 else "other"),
+               got.returncode == want and SECRET not in got.stdout, got.stdout)
     tr = open(os.path.join(REPO, "gate", "v1", "toolrun.py")).read()
     record(G, "the GitHub token is read through the signer too, never /usr/bin/security",
            '"secret-get", GITHUB_KEYCHAIN_SERVICE' in tr and "find-generic-password" not in tr, "")
@@ -1669,6 +1691,10 @@ GROUPS = {"destroy": [test_destroy, test_registry_protected], "pin": [test_pin],
           "decide": [test_decide, test_prices, test_renew_refused], "backup": [test_backup],
           "ledger": [test_ledger], "bypass": [test_bypass], "audit": [test_audit], "safegit": [test_safegit],
           "secret": [test_secret], "rule": [test_session_rule], "pause": [test_pause_status], "ui-run": [test_ui_run]}
+sys.path.insert(0, HERE)
+import review  # noqa: E402  (the 0.11 review's seven points, fixture half)
+for _g, _f in review.GROUPS.items():
+    GROUPS[_g] = [lambda _f=_f, _g=_g: _f(lambda g, n, ok, ev="": record(g, n, ok, ev), E)]
 
 
 def main():
@@ -1685,7 +1711,8 @@ def main():
     v = open(viol).read() if os.path.exists(viol) else ""
     record("guard", "no test touched a real product, keychain or engine", not v.strip(), v[-800:])
     n_fail = sum(1 for r in RESULTS if not r[2])
-    print("\nrel0110: %d checks, %d failed, %.0f s" % (len(RESULTS), n_fail, time.time() - T0))
+    print("\n%d checks, %d passed, %d failed, 0 skipped (%.0f s)" % (len(RESULTS), len(RESULTS) - n_fail, n_fail,
+                                                                    time.time() - T0))
     if not n_fail:
         E.remove()
     return 1 if n_fail else 0
