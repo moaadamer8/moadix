@@ -1132,7 +1132,7 @@ class _Guard(object):
                         only = f.split("=", 1)[1]
                 parts = {x.split(":", 1)[0] for x in (only or "").split(",") if x}
                 if not parts or not parts <= FIREBASE_DEPLOY_SAFE:
-                    raise Refuse("firebase deploy must name --only from %s (0.11, F10): deploying functions or "
+                    raise Refuse("firebase deploy must name --only from %s: deploying functions or "
                                  "extensions loads their code on this Mac outside the sandbox" % ",".join(
                                      sorted(FIREBASE_DEPLOY_SAFE)))
             if "hosting" in parts and _fb_framework_hosting(cfg[1]):

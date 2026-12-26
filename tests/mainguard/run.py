@@ -122,7 +122,10 @@ def allowlist(base, R):
     f = R["on_feature"]
     G = "allowlist"
     run_table(G, R, [
-        ("gh pr create", "gh pr create --base main --title t --body b", "on_feature", "A"),
+        ("gh pr create", "gh pr create --base main --head feature --title t --body b", "on_feature", "A"),
+        # 0.11 (F10): without --head gh runs `git status` here, without --title/--body `git log`; outside the sandbox
+        ("gh pr create without --head", "gh pr create --base main --title t --body b", "on_feature", "R"),
+        ("gh pr create --fill", "gh pr create --head feature --fill", "on_feature", "R"),
         ("gh pr diff", "gh pr diff 3", "on_feature", "A"),
         ("gh pr checks", "gh pr checks 3 --watch", "on_feature", "A"),
         ("gh pr status", "gh pr status", "on_feature", "A"),
@@ -140,7 +143,8 @@ def allowlist(base, R):
         ("gh api -X GET with fields", "gh api -X GET search/issues -f q=bug", "on_feature", "A"),
         ("gh --version", "gh --version", "on_feature", "A"),
         ("gh help", "gh pr --help", "on_feature", "A"),
-        ("gh pr create --body-file in the repo", "gh pr create --title t --body-file README.md", "on_feature", "A"),
+        ("gh pr create --body-file in the repo", "gh pr create --head feature --title t --body-file README.md",
+         "on_feature", "A"),
         # refused subcommands
         ("gh auth token", "gh auth token", "on_feature", "R"),
         ("gh auth status --show-token", "gh auth status --show-token", "on_feature", "R"),
@@ -428,7 +432,8 @@ def main():
             ("heredoc commit message", "git commit --allow-empty -F- <<'EOF'\nDo not git push origin main\nEOF", "on_feature", "A"),
             ("git alias that only reads", "git lg -3", "aliases", "A"),
             ("git alias to push a feature", "git p origin feature", "aliases", "A"),
-            ("gh pr create --base main", "gh pr create --base main --title x --body y", "on_feature", "A"),
+            ("gh pr create --base main", "gh pr create --base main --head feature --title x --body y", "on_feature",
+             "A"),
             ("gh pr view", "gh pr view 3", "on_feature", "A"),
             ("gh pr list", "gh pr list --base main", "on_feature", "A"),
             ("gh api GET merge status", "gh api repos/o/r/pulls/1/merge", "on_feature", "A"),

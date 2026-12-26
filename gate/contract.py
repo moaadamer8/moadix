@@ -1684,7 +1684,7 @@ def coverage_doc():
          "create` names `--head`, `--title` and `--body`; `firebase deploy` names `--only` from hosting, firestore, "
          "storage and database.",
          "",
-         "**End-to-end tests run through `/moadix:run-tests`.** Playwright runs inside the sandbox (0.11), where it "
+         "**End-to-end tests run through `/moadix:run-tests`.** Playwright runs inside the sandbox, where it "
          "cannot reach the app. `/moadix:run-tests` runs the `ui` targets of product-tests.yaml in a live run: the "
          "gate starts the app in its confined runner and runs them there. The Playwright MCP's browser tools stay "
          "available where the phase allows them; `browser_run_code_unsafe` is refused (it runs code outside the "

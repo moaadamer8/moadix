@@ -11,9 +11,11 @@ and commit signing off. Whatever program a planted configuration names, exec is 
 install() wraps subprocess.Popen once per process (gate/__init__.py calls it), so every call site, present and
 future, is covered: argv[0] "git" or "/usr/bin/git" becomes
     /usr/bin/sandbox-exec -p <profile> <developer dir>/usr/bin/git -c core.hooksPath=/dev/null ... <args>
-A test fixture (gate/_testguard.py present) confines when sandbox-exec can apply: inside Claude Code's sandbox it
-cannot nest, so there git runs unwrapped, as toolrun's tools do; in Terminal (the corpus, run-all) it runs confined,
-and tests/corpus attacks it with a planted fsmonitor.
+A process that is itself inside a Seatbelt sandbox (Claude Code's, where sandbox-exec cannot nest) does not wrap:
+its git is already confined with it, as the agent's own commands are. sandbox_check() says so, the same test
+moadix-signer makes; it is not a guess from a failed sandbox-exec. Outside a sandbox (the hooks, Terminal, the
+corpus) every git is wrapped, and if sandbox-exec then fails, git fails: closed, not unconfined. tests/corpus
+attacks it with a planted fsmonitor and runs every kind of git command the gate uses under the real profile.
 """
 import os
 import subprocess
@@ -54,15 +56,18 @@ def wrap(argv, dev=None):
         str(a) for a in argv[1:]]
 
 
-def _can_confine():
+def sandboxed():
+    """True when this process runs inside a Seatbelt sandbox (libsystem_sandbox's sandbox_check on itself)."""
+    import ctypes
     try:
-        return _ORIG_RUN([SANDBOX_EXEC, "-p", "(version 1)(allow default)", "/usr/bin/true"], capture_output=True,
-                         timeout=10).returncode == 0
-    except (OSError, subprocess.SubprocessError):
-        return False
+        lib = ctypes.CDLL("/usr/lib/libSystem.B.dylib")
+        lib.sandbox_check.restype = ctypes.c_int
+        lib.sandbox_check.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_int]
+        return lib.sandbox_check(os.getpid(), None, 0) != 0
+    except (OSError, AttributeError):
+        return False  # cannot tell: wrap, so git fails closed if sandbox-exec cannot apply
 
 
-_ORIG_RUN = subprocess.run
 _ORIG = subprocess.Popen.__init__
 
 
@@ -75,15 +80,15 @@ def _init(self, *args, **kwargs):
 
 
 def install(force=False):
-    """Wrap subprocess.Popen in this process. A fixture gate does not, unless force, or unless MOADIX_TEST_SAFEGIT
-    names a stand-in for sandbox-exec (the wiring test; read in a fixture gate only)."""
+    """Wrap subprocess.Popen in this process, unless it is already inside a sandbox. In a fixture gate,
+    MOADIX_TEST_SAFEGIT names a stand-in for sandbox-exec (the wiring test), which wraps even there."""
     global SANDBOX_EXEC
     fake = os.environ.get("MOADIX_TEST_SAFEGIT") if FIXTURE else None
     if fake:
         SANDBOX_EXEC = fake
     if getattr(subprocess.Popen, "_moadix_safegit", False):
         return
-    if FIXTURE and not force and not fake and not _can_confine():
-        return  # inside Claude Code's sandbox Seatbelt cannot nest; in Terminal a fixture gate confines too
+    if not force and not fake and sandboxed():
+        return  # already confined with this process; sandbox-exec cannot nest here
     subprocess.Popen.__init__ = _init
     subprocess.Popen._moadix_safegit = True

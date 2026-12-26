@@ -1495,6 +1495,15 @@ def test_safegit():
     """F10: the git the gate runs can execute nothing but git."""
     G = "safegit"
     from gate import safegit
+    inside = subprocess.run(["/usr/bin/sandbox-exec", "-p", "(version 1)(allow default)", "/usr/bin/true"],
+                            capture_output=True).returncode != 0
+    record(G, "sandboxed() agrees with whether sandbox-exec can nest here (%s)" % ("inside Claude Code's sandbox"
+           if inside else "Terminal"), safegit.sandboxed() == inside, (safegit.sandboxed(), inside))
+    probe = subprocess.run(["/usr/bin/python3", "-c", "import sys, subprocess; sys.path.insert(0, %r); import gate; "
+                            "print(getattr(subprocess.Popen, '_moadix_safegit', False))" % REPO],
+                           capture_output=True, text=True)
+    record(G, "importing the gate wraps git exactly when the process is not already sandboxed",
+           probe.stdout.strip() == str(not inside), probe.stdout + probe.stderr[-300:])
     w = safegit.wrap(["git", "-C", "/r", "status"], dev="/X")
     record(G, "a git argv runs under sandbox-exec with exec denied except the git binary and git's helpers",
            w[:2] == ["/usr/bin/sandbox-exec", "-p"] and "(deny process-exec)" in w[2] and
