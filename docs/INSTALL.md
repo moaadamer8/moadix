@@ -155,12 +155,12 @@ Steps, in Terminal:
 Nothing asks for a GitHub token until a product reaches phase 11 (Release). Then, once, in **Terminal** (not in Claude Code):
 
 ```
-security add-generic-password -s moadix-github-readonly -a moadix -w
+"/Library/Application Support/ClaudeCode/moadix/bin/moadix-signer" secret-put moadix-github-readonly moadix
 ```
 
-It asks for the token twice. Use a **read-only** fine-grained token (Contents, Pull requests, Actions and Code scanning alerts, all read-only). The gate reads it from the Keychain itself, both for its own phase-11 check and to start the plugin's `github` MCP server (`gate/ghmcp.py` passes it to that one process only). **Never** `export` it in the shell you start Claude Code from: that shell's environment reaches the agent's commands. After storing it, run `/mcp` in the session and reconnect `plugin:moadix:github`.
+It asks for the token once, without showing it. From 0.11 the signer holds the item: only its code signature reads it, and it refuses to inside a sandbox (an item made with `security add-generic-password` could be read by any program that runs `/usr/bin/security`; `managed/secret_migrate.py moadix moadix-github-readonly` moves one). Use a **read-only** fine-grained token (Contents, Pull requests, Actions and Code scanning alerts, all read-only). The gate reads it from the Keychain itself, both for its own phase-11 check and to start the plugin's `github` MCP server (`gate/ghmcp.py` passes it to that one process only). **Never** `export` it in the shell you start Claude Code from: that shell's environment reaches the agent's commands. After storing it, run `/mcp` in the session and reconnect `plugin:moadix:github`.
 
-Without the token, phase 11's check-release reports UNKNOWN ("no read-only GitHub token in the login Keychain"), which APPROVE 11 refuses. No other phase needs it.
+Without the token, phase 11's check-release reports UNKNOWN ("no read-only GitHub token the signer holds"), which APPROVE 11 refuses. No other phase needs it.
 
 Product settings the new checks read go in `.sdlc/config/product-tools.yaml` (the agent proposes it in `.sdlc-proposals/config/`, you `ADOPT` it):
 
@@ -277,11 +277,13 @@ Steps:
 
 0.11 is "safety for real data" (`docs/DESIGN-0.11-safety.md`, report `docs/release-0.11-report.md`). The hook refuses commands that would destroy a live stack. The stack is pinned. A product holding real users' data needs a backup plan, an off-machine copy and a timed restore drill before APPROVE 11. The ledger is countersigned with a key that can be checked without this Mac, and it is backed up off it. The DECIDE message prices every option. Tool pins are bumped (step 3).
 
+Also in 0.11 (findings F8 to F11 in the report): the hook refuses a command that runs outside the sandbox (docker, gh, firebase) with anything around it, and allowlists what each may do; Playwright runs inside the sandbox, so the agent's end-to-end tests go through `/moadix:run-tests` (its `ui` targets run against the app in the gate's confined runner); the Playwright MCP's `browser_run_code_unsafe` is refused; the gate's own git can execute nothing but git; the stack secret and the read-only GitHub token move into items only the signer reads (step 7). A known limit stays: any program that runs the checker can pause approvals for up to 24 hours with wrong codes (it records and reveals nothing). STATUS shows that pause while it lasts; the checker gets the fix the next time it is rebuilt.
+
 New on this Mac: a second program, `moadix-signer`, and a Keychain item, `moadix-ledger-sig`. The reinstall in step 6 creates them and prints a **fingerprint you must save**. Ledger bundles go to iCloud Drive, `MOADIX/ledger-backups`, unless `ledger_backup_dir` in `~/.config/moadix/settings.yaml` names another folder. No routine code is added. `RESTORE-LEDGER <fingerprint> <code>` is typed once, and only after losing a Mac.
 
 Claude Code could not do steps 2 to 5 itself: building the signer, running install.sh and fetching the new tools all need the Keychain or full network. Run each command in **Terminal**. Stop at the first one whose result differs.
 
-**1. Confirm the version.** `cd ~/moadix && git checkout release-0.11 && git log --oneline -3`. `.claude-plugin/plugin.json` shows `"version": "0.11.0"`.
+**1. Confirm the version, and remove a probe folder.** `cd ~/moadix && git checkout release-0.11 && git log --oneline -3`. `.claude-plugin/plugin.json` shows `"version": "0.11.0"`. Then `rm -rf ~/moadix/zz-probe`: a folder Claude Code's audit left behind, which its sandbox would not let it delete (it holds one line, `[core]`).
 
 **2. Build and try the signer against a throwaway keychain.** This takes no secret of yours:
 
@@ -294,6 +296,10 @@ printf '{"env":{"MOADIX_SIGPUB":"%s"}}' "$(sed -n 's/^OK pin=//p' "$T/init")" > 
 "$T/moadix-signer" pubkey                        # the same PUBLIC KEY block
 "$T/moadix-signer" init                          # ERR already-initialised
 printf 'x' > "$T/m"; h=$(shasum -a 256 "$T/m" | cut -c1-64); echo "$h AAAA" | "$T/moadix-signer" verify --pub <(sed -n '/BEGIN/,/END/p' "$T/init")   # bad
+echo test-value | "$T/moadix-signer" secret-put moadix-stack-try me     # OK
+"$T/moadix-signer" secret-get moadix-stack-try me                      # test-value
+/usr/bin/sandbox-exec -p '(version 1)(allow default)' "$T/moadix-signer" secret-get moadix-stack-try me   # ERR sandboxed
+"$T/moadix-signer" secret-get moadix-ledger-sig operator               # ERR usage: ... (never its own key)
 security delete-keychain "$T/t.keychain-db"
 ```
 
@@ -317,7 +323,16 @@ cd ~/moadix && /bin/bash tests/run-all.sh
 # last line: run-all: <n> suites, <n> passed, 0 failed, 0 not run; ...
 ```
 
-`rel0110` has 223 checks, `upgrade` 68, `gate2` 300. The install dry run now builds both programs and runs install.sh against a test keychain. The tool suite fetches the new pins. If it fails on a tool's output, the report's "Tool pins" section names what changed in that tool.
+`rel0110` has 321 checks, `upgrade` 68, `gate2` 300. The install dry run now builds both programs and runs install.sh against a test keychain. The tool suite fetches the new pins. If it fails on a tool's output, the report's "Tool pins" section names what changed in that tool. In Terminal the gate's git runs confined in every suite (in Claude Code's sandbox it cannot be), so a suite that fails only here, on a git command, means the confinement needs a fix: paste the failure into a session.
+
+**4b. Run the corpus** (the attacks on the real checker and signer; test keychains only, in `~/moadix-scratch/corpus`):
+
+```
+cd ~/moadix && /usr/bin/python3 tests/corpus/run.py 2>&1 | tee ~/moadix-scratch/corpus-0.11.txt | tail -5
+# last line: <n> checks, 0 failed
+```
+
+New in it: group `bypass` (the checker and the signer reached by a variable, a string join, a script, a symlink, a copy and a glob from inside a sandbox: the signer answers `ERR sandboxed`; the checker's wrong codes still count, the known limit) and group `unsandboxed` (a planted `.git` whose fsmonitor the gate's confined git does not run; `/usr/bin/security` and a copy of it reading an item `security` made; the signer's items, which a foreign program cannot read and the signer refuses to serve inside a sandbox). Any failure: stop and paste the output into a session.
 
 **5. Merge and push master.**
 
@@ -334,7 +349,18 @@ git push origin master
 
 The last line is `MOADIX is updated.`
 
-**7. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.11.0**.
+**6b. Move the Keychain secrets to the signer** (finding F11). The items made with `security add-generic-password` (task-tracker's stack key, and the GitHub token if you stored one) are readable by any program that runs `/usr/bin/security`, without a prompt. In Terminal:
+
+```
+cd ~/moadix && /usr/bin/python3 managed/secret_migrate.py task-tracker
+# moadix-stack/task-tracker: moved to the signer; the value read back unchanged. ...
+/usr/bin/python3 managed/secret_migrate.py moadix moadix-github-readonly      # only if you stored the token
+managed/doctor.sh ~/task-tracker      # the stack line ends: held by the signer (its value is not read here)
+```
+
+The script never prints the value. If the signer cannot store it, the old item is put back and nothing changes. Keep the copy in your password manager. A new product's key is stored with `"/Library/Application Support/ClaudeCode/moadix/bin/moadix-signer" secret-put moadix-stack <product>` (it asks for the value, not shown).
+
+**7. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.11.0**. The session's first message from MOADIX now starts with the refusal rule: when the hook or the sandbox refuses something, the agent reports it and asks.
 
 **8. Check task-tracker.** In a session in `~/task-tracker`, send `STATUS`:
 - `INTEGRITY OK`, current phase 8, ledger seq 113;
@@ -628,7 +654,7 @@ git push origin master
 **6. Tag.** `cd ~/moadix && git tag -a v0.9.17 -m "MOADIX 0.9.17" && git push origin v0.9.17`.
 
 **7. Set up task-tracker's stack (once).**
-1. **Store the key in the Keychain.** Copy the value of the key line in `env/.env.keys`. Its name is the one dotenvx uses for `env/local.env` (`DOTENV_PRIVATE_KEY_...`). Then run `security add-generic-password -s moadix-stack -a task-tracker -w`. It prompts for the value, so the value is never on a command line or in your shell history.
+1. **Store the key in the Keychain.** Copy the value of the key line in `env/.env.keys`. Its name is the one dotenvx uses for `env/local.env` (`DOTENV_PRIVATE_KEY_...`). Then run `security add-generic-password -s moadix-stack -a task-tracker -w`. It prompts for the value, so the value is never on a command line or in your shell history. (From 0.11: `"/Library/Application Support/ClaudeCode/moadix/bin/moadix-signer" secret-put moadix-stack task-tracker` instead, and an item made the old way is moved by "Updating from 0.10.1 to 0.11.0", step 6b.)
 2. **Have the agent propose two files** (in Claude Code):
    - `.sdlc-proposals/product.yaml` with a `stack:` section:
      - `project: task-tracker`;

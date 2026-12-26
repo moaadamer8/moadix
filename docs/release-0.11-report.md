@@ -61,7 +61,7 @@ The hook refuses commands that name the gate's programs. A name built at run tim
 | Keychain access list: only the checker's code signature reads the TOTP secret and the HMAC key | other programs reading the secrets | tested (corpus `keychain`: a foreign process, and an impostor with the checker's identifier). **Does not stop a copy** of the genuine binary, which has the same signature (corpus `bypass`, not yet run) |
 | Pin in the root-owned policy | swapped or re-initialised secrets | tested (corpus `keychain`: swap → pin-mismatch, nothing signed) |
 | MAC on the state and anchor items | a reset pause counter, a planted anchor | tested (corpus `keychain`: item-tampered, anchor mismatch) |
-| Refusal to record, burn or init inside the sandbox | wrong codes from the agent's sandboxed commands | **absent**: adding it changes the checker build, which re-keys every ledger (F4). Operator decision |
+| Refusal to record, burn or init inside the sandbox | wrong codes from the agent's sandboxed commands | **absent**, a known limit for 0.11 (operator, 2026-12-25): adding it changes the checker build, which re-keys every ledger (F4). It goes into the next release that rebuilds the checker for another reason. STATUS shows the pause while it lasts (rel0110 `pause`) |
 | Sandbox `denyWrite ~/Library/Keychains` | a sandboxed checker updating its state item | not tested (Keychain writes may go through securityd) |
 | Unsandboxed commands must run alone (mainguard, from the policy's `excludedCommands`) | riding along with `docker`, `playwright`, `gh` or `firebase` outside the sandbox | tested (rel0110 `bypass`: 16 refused forms, 5 controls). Claude Code's own whole-command matching for docker was observed once (MF-28, 0.7.3), not re-tested |
 
@@ -79,7 +79,37 @@ What is left without a second layer: any caller, the agent included, can make ap
 
 Even fully bypassed, the signer only countersigns lines the ledger already proves. Deleting its key stops countersigning (pin mismatch, fail closed, shown in STATUS); recording continues.
 
-**F9, found while answering this.** `npx playwright test` runs outside the sandbox (`excludedCommands`) and executes test files the agent writes. Code run that way bypasses every sandbox-based layer, including the signer's new refusal. Closing it means removing Playwright from `excludedCommands`. The agent's end-to-end runs would then go through `/moadix:run-tests` or the gate's Playwright MCP. That changes what the agent can do, so it is the operator's decision.
+**F9, found while answering this, closed** (operator, 2026-12-25). Playwright is out of `excludedCommands`, so `npx playwright test` runs inside the sandbox. `/moadix:run-tests` runs product-tests.yaml's `ui` targets in a second, live run: the gate starts the app from `live.compose` in its confined runner and runs them in its Chromium image (`dev-ui`). The 10a live verifier keeps its tools (rel0110 `audit`); runs you start in Terminal are outside Claude Code and unchanged. Tested: rel0110 `ui-run` (targets, image, script); the live run itself has not run on the real engine yet (step 4 of INSTALL runs the engine suites, not this path).
+
+## F10 and F11: every route outside the sandbox, audited (2026-12-25)
+
+The question for each route: can it run code the agent wrote on this Mac, outside Claude Code's sandbox? "Before" is 0.11 up to commit 24e8df7. Every "yes" is closed, each with a test (rel0110 groups `audit`, `safegit`, `secret`; corpus group `unsandboxed`, Terminal).
+
+| Route | Before | Now | Test |
+|---|---|---|---|
+| gh aliases (`!` shell aliases) | no: `gh alias` is off the allowlist, an alias cannot shadow `pr`, `run`, `issue`, `repo` or `auth`, and the agent cannot write `~/.config/gh` | unchanged | rel0110 `audit`; tests/mainguard |
+| gh extensions | no: `gh extension` and any extension name are off the allowlist | unchanged | rel0110 `audit` |
+| gh's own git | **yes**: `gh pr create` runs `git status` (without `--head`) and `git log` (without `--title`/`--body`) in the agent's working directory, where a planted git configuration can name programs (fsmonitor, a signature program) | `pr create` must name `--head`, `--title`, `--body`; not `--fill`, `--web`, `--dry-run` (gh's source: with these it reads only refs and config) | rel0110 `audit` |
+| firebase predeploy/postdeploy hooks | **partly**: checked only in the repository root's firebase.json; `--config other.json` or a subdirectory's firebase.json (the CLI's nearest) escaped | the file the CLI will read is the one checked | rel0110 `audit` |
+| firebase functions code | **yes**: `firebase deploy --only functions` loads the functions' code here to find their triggers (the functions emulator was already refused) | `deploy` must name `--only` from hosting, firestore, storage, database | rel0110 `audit` |
+| firebase framework hosting | **yes**: a hosting `source` (web frameworks) is built here, and its emulator runs the framework's dev server | refused for deploy and the emulator | rel0110 `audit` |
+| docker compose | **yes**: a `provider` service makes Compose run its `type` as a program on the Mac; remote `include`/`extends` were not read; `build.ssh` forwards your SSH agent | refused (local includes are read and checked too) | rel0110 `audit` |
+| docker buildx bake | **yes, indirectly**: bake files can write outputs to host paths the destroy rule does not read | refused (`docker build` and `docker compose build` stay) | rel0110 `audit` |
+| docker plugins | **yes**: `docker extension install` ships binaries Docker Desktop runs on the Mac; `sandbox`, `mcp`, `ai` and the rest run on the host | the CLI is allowlisted (core engine subcommands only) | rel0110 `audit` |
+| docker contexts, `--config`, `-H` | **yes**: `--config` can add plugin folders and plugin hooks that run programs; contexts point docker elsewhere | refused | rel0110 `audit` |
+| buildx's provenance git | no by default (dirty check off) | `BUILDX_GIT_INFO`, `_LABELS`, `_CHECK_DIRTY` set to 0 in the policy | rel0110 `audit` |
+| Playwright CLI | **yes** (F9) | inside the sandbox; `ui` targets run in `/moadix:run-tests` | rel0110 `audit`, `ui-run` |
+| Playwright MCP | **yes**: `browser_run_code_unsafe` runs JavaScript in the server's process ("RCE-equivalent", its README). File tools stay inside the workspace (the server's default) | the main agent and the verifier get allowlists of browser tools; anything else, run_code and future tools included, is refused | rel0110 `audit`; tests/tools lists the real server's tools |
+| other MCP servers | no in a product session: the phase manifest refuses any server it does not list (claude-in-chrome, computer use, connectors). The plugin's `github` server is the gate's own read-only code | unchanged. Outside a product session nothing is restricted (no product data there) | rel0110 `audit` |
+| hooks: project and user | no: `allowManagedHooksOnly` | unchanged | rel0110 `audit` |
+| hooks: the gate's own git | **yes**: the hooks run git in the product outside the sandbox. Claude Code protects `.git/config` and `.git/hooks` by path, but a git directory built elsewhere can be renamed into place (measured: allowed), and a `.git` file can point elsewhere | every git a gate process starts runs under a Seatbelt profile that lets it execute git only, with hooks, fsmonitor and signing off (`gate/safegit.py`) | rel0110 `safegit` (wiring); corpus `unsandboxed` (a planted fsmonitor, Terminal) |
+| gitleaks' git | **yes**: its `git log -p` applies textconv drivers a planted configuration names | `--no-textconv --no-ext-diff --no-show-signature` | rel0110 `audit` |
+| package scripts | no: the agent's npm runs inside the sandbox; the gate runs product code (tests, lint, knip, stryker, pytm) only in the confined Docker runner | unchanged | rel099 |
+| the gate's host tools (vacuum, oasdiff, squawk, redocly, semgrep, osv-scanner, trivy) | no: they read data with the gate's own configuration, write-denied and offline | unchanged | tests/tools |
+
+**F11, the stack secret.** An item made by `security add-generic-password` trusts `/usr/bin/security`, so any process that runs it (or a copy under another name) reads the value without a prompt. The agent's own commands run `security` only by name, which the hook refuses, and that name check is the bypassable kind (F8). Measured on a test keychain by corpus `unsandboxed`; that test has not run yet (Terminal). The read-only GitHub token was stored the same way. Both now live in items the signer makes. They trust only its code signature, the signer refuses `secret-*` inside a sandbox, and it never serves its own signing key. `managed/secret_migrate.py` moves existing items (INSTALL step 6b). A copy of the signer run outside the sandbox can still read them; that is why every route in the table above must stay closed.
+
+**Refusals met during this audit, reported as the new rule asks.** The hook refused a read-only `grep` that named `gate/hook.py` (the name check); I did not reword it, and tested the hook's wiring through the hook instead. The sandbox refused deleting `zz-probe/.git/config`, which my rename probe left in the repository; it is INSTALL step 1's `rm -rf ~/moadix/zz-probe`.
 
 ## Tool pins
 
