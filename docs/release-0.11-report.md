@@ -44,8 +44,13 @@ The copy found two defects, both now fixed (red 6df3ac0, fix 3551cd0):
 - **Encryption of the off-machine copy is attested, not proven.** The gate checks that the copy is listed, recent, not empty, and named with the plan's encryption suffix. It cannot decrypt it.
 - **Agent-filed items keep the agent's recommendation** unless it would leave a protected finding, a BLOCKER or a policy unmet. Only the gate's own items are ranked by price.
 - **Countersignatures start with this version.** Lines recorded by 0.10.1 are countersigned by the first gate run after the update (the backfill). A ledger lost before that run can be restored on the same Mac, but not verified on a new one.
-- **A changed signer build rotates the key.** The Keychain lets only the build that created the item read it. An update whose signer binary changed therefore deletes the item and makes a new key, with a new fingerprint to save. Old public keys stay in each product's `.sdlc/keys/`, so older countersignatures still verify.
+- **A changed signer build rotates the key.** The Keychain lets only the build that created the item read it. Since the advisor review (point 3), an update keeps the installed signer while its source and build flags are unchanged, so a new Xcode alone changes nothing. When the signer really changes, the install says so first and lists the stack and GitHub items to store again. It then deletes the signing key item and makes a new key, with a new fingerprint to save. Old public keys stay in each product's `.sdlc/keys/`, so older countersignatures still verify.
+- **Compose reads its files after the gate's pin check.** The stack pin is checked when `/moadix:stack` runs; Compose reads the same files a moment later. A change made in that window is not caught. Only the dotenvx env files are closed this way (the signer gives dotenvx a checked copy). Compose runs no commands from its files, and the agent would have to win a race inside one `/moadix:stack` call, but the window exists. On the list for 0.12.
 - **The backup folder is protected from the agent by path.** The hook refuses Write and Edit there, and any command naming the folder, Docker mounts included. The managed sandbox's `denyWrite` lists the folder. A folder configured later in `settings.yaml` is covered by the hook at once, but by the sandbox rule only after the next `install.sh`.
+
+## For 0.12
+
+- **Close the Compose window** (see Limits). Give Compose the checked bytes, as the signer already does for dotenvx: copy every pinned Compose file into a private folder of the run after the pin check, and pass the copies with `-f` and `--project-directory`. Compose can still read files those name (`include:`, `env_file:`, `build:` contexts), so each of those needs the same copy or a refusal. To be designed, with its own red tests.
 
 ## F8: what protects the checker and the signer when the name check is bypassed
 
@@ -164,6 +169,115 @@ The stack's dotenvx key no longer leaves the signer. `secret-get` refuses every 
 **What remains, for callers outside the sandbox.** The signer is a program, so anything running as you outside the sandbox can run it. Point 7 narrows what such a caller gets: never the stack key printed, only a fixed command shape with a clean environment. It cannot stop a caller from changing the Compose file first. The agent is kept out by the sandbox (the refusal) and by F10. A program of yours that is already hostile is outside what MOADIX defends.
 
 **Refusals met while building these points, reported as the rule asks, recorded as false positives.** The hook's invariant 3 refused Bash commands that read or edit `checker/moadix-signer.c`, `checker/build.sh`, `managed/install.sh`, `tests/lib/fixtures.py` and the INSTALL text, because the text names the checker's install path or the adopt command. Reading and editing MOADIX's own source runs neither. With the operator's permission those changes were made with the Read and Edit tools. Its main-branch guard refused running `tests/rel0110/run.py` and `tests/install/render.py` directly, because the files contain gh and firebase strings; they run through `tests/run-all.sh`. Nothing was reworded or scripted around.
+
+## The advisor review of d71b576: six points
+
+The countersign path was accepted. The six points below were fixed in 8fd2039 on release-0.11. `checker/moadix-checker.c` is unchanged, so no ledger is re-keyed.
+
+### Point 1: dotenvx runs `$(...)` from an env file, with the key
+
+**Confirmed by reading the pinned dotenvx 2.38.2.** The advisor found that `run`, `get` and `decrypt --stdout` substitute `$(...)` in a plain value. They do the same in a double-quoted encrypted value after decrypting it, and anyone can encrypt with the public key in the file. Reading the package found more ways from a file or the environment to a program or the network:
+- `op://` and Bitwarden references run `op` and `bw`;
+- the native keychain custodian;
+- the "armor" background worker, which sends events to dotenvx's service whenever a session exists under `$HOME`;
+- names that dotenvx passes on to docker and that steer it: `DOCKER_HOST`, `COMPOSE_FILE`, `BUILDX_CONFIG` and the like.
+
+The hook (invariant 3) refused my direct reproduction in the session, so the reproduction is in the corpus (group signer-review, run in Terminal). It runs the real pinned dotenvx, copied from the installed tools, with a throwaway key. It first runs without the signer, where both reproductions must fire, then through the signer.
+
+**The fix, in the signer, before the key is read.** `stack-run` and `stack-check` open every env file themselves:
+- relative to the product, with no symlink followed on the path;
+- at most 1 MiB, and refused if it changes while it is read;
+- checked against a strict grammar (below), then written to a private folder for this run (`<opstate>/stackenv/run.*`, mode 0700, outside every path the sandbox can write).
+
+dotenvx is given only the copies, so the bytes it reads are the bytes that were checked. The copies are removed after the run. dotenvx's child environment also sets `DOTENVX_NO_ARMOR`, `DOTENVX_NO_NATIVE`, `DOTENVX_NO_1PASSWORD` and `DOTENVX_NO_BITWARDEN`.
+
+**The grammar** works one line at a time and allows printable ASCII only. A line is empty, a `#` comment starting in the first column, or `NAME=VALUE` with a name used once in the file. VALUE is one of:
+- empty;
+- an encrypted value `encrypted:<base64>`, written single-quoted in the copy however it is quoted in the file;
+- a plain value with no `$`, backtick, backslash or quote; unquoted, it also has no space or `#`.
+
+Anything else is refused (exit 65, naming the file and line): `export`, spaces around `=`, values over several lines, tabs, CR, non-ASCII. Names that steer docker, Compose, dotenvx, node or the loader are refused too.
+
+**Where this departs from the advisor's rule, and why.** The advisor asked that an encrypted value be single-quoted in the file. dotenvx's own `set` and `encrypt` write it double-quoted again on every rotation, so products would break each time. The signer therefore accepts any quoting of an encrypted value that is pure base64, and always single-quotes it in the copy, which is what dotenvx reads. The advisor found that a single-quoted encrypted value was not executed by `run`. The corpus checks this for `get` (stack-check) and for `run` (stack-run with a docker stand-in), with a `$(touch ...)` payload whose marker must not appear.
+
+**Every place that runs dotenvx:**
+- the gate's stack commands (stack-run);
+- the drill (stack-run, stdio mode);
+- the key check before a start (`stack._decrypts`, stack-check).
+
+All three go through the signer. `gate/ledgerbackup.py` and `gate/livestacks.py` run no dotenvx.
+
+**Existing products.** task-tracker's `env/local.env` passes as it is: two double-quoted encrypted values, the public key and comments. This was checked read-only against the stub's copy of the grammar. INSTALL step 8b states the rules for other products.
+
+**Installed 0.10.1 is affected, more than 0.11 was.** On every start, stop and status it reads the key with `security find-generic-password -w`, then runs dotenvx itself with the key in its environment. Its write protection covers `**/.env` and `**/.env.*` but not `env/local.env`, and the agent can invoke `/moadix:stack`. So an agent could write a `$(...)` value and then start the stack. Until 0.11 is installed, leave `/moadix:stack` unused.
+
+What remains is the Compose window (Limits; for 0.12).
+
+### Point 2: Compose files the gate cannot model
+
+Confirmed, and wider than reported. The gate's YAML reader:
+- raises on anchors and `<<:` merge keys, which mainguard and the data guard both treated as allowed;
+- reads a flow mapping (`services: {evil: {provider: {type: sh}}}`) as a plain string, without error, so a provider service passed unseen.
+
+**The fix.** `destroy.load_compose` refuses a file that:
+- does not parse;
+- uses anchors, aliases, merge keys or tags (`!reset`, `!override`);
+- uses non-empty flow mappings, or flow sequences that contain collections.
+
+It reads flow sequences of plain scalars, such as the common `["CMD", "pg_isready"]`, as lists, and reads an empty `{}` or `[]` as empty. mainguard, the data guard (`destroy._compose_file_reason`) and the stack pin (`stackpin._load`) all use it.
+
+**COMPOSE_FILE: yes, it could select a file the gate never read.** Without `-f`, the guards looked only at `compose.yaml` and its override in the current folder. Compose also takes `COMPOSE_FILE` from the project's `.env`, from an `--env-file` or from the environment, and it searches parent folders. `destroy._compose_files` now finds files the way Compose does, and refuses a `COMPOSE_FILE` that is known only at run time. An environment prefix (`COMPOSE_FILE=x docker compose ...`) was already refused, because docker runs outside the sandbox and must be the whole command. The signer's grammar refuses `COMPOSE_*` in dotenvx env files. ADOPT's stack pin already pinned `.env` and followed its `COMPOSE_FILE`.
+
+### Point 3: signer updates
+
+**Reuse.** `build.sh` writes a build identity beside the binary: the sha256 of the source, every compile define and flag, and the signing flags. `install.sh` records it and keeps the installed signer and checker while it is unchanged, so a new Xcode does not change the program the Keychain trusts. An install record from before 0.11 has no identity; in that case the cdhash decides, as before.
+
+**A real change** is announced before step 3 installs anything. The announcement:
+- lists every `moadix-stack*` and `moadix-github-readonly` item, by name only (`security dump-keychain` without `-d`);
+- gives the exact `delete-generic-password` and `secret-put` commands for each;
+- asks whether to continue.
+
+**Labels.** The signer marks each item it stores with a Keychain comment, which can be read without reading the value. When the signer cannot read an item it stored, it reports `ERR not-readable-other-signer` (exit 51), and the gate shows the steps to store the item again. Only an item made by `security` is called legacy.
+
+**Rotation** is decided by `moadix-signer pubkey`: the key is kept only when the installed signer can read it and it matches the pin. A run after a failed install therefore rotates the key instead of keeping one it cannot read.
+
+### Point 4: MOADIX_STACK_NODE and MOADIX_STACK_DOTENVX
+
+Not a bug. `install.sh` does not pass them because `render_policy.py` adds both itself. It takes them from `tools.yaml`, under the installed home (`stack_tools`, line 115), whenever `--sigpub` or `--checker-cdhash` is given, and `install.sh` always passes `--checker-cdhash`. tests/install/render.py already checked the rendered values. tests/install/dryrun.py now also checks the policy that the dry-run install writes.
+
+### Point 5: the migration proves the signer first
+
+`secret_migrate.py` now:
+1. stores the value under `<account>.migrating` and checks it reads back the same;
+2. deletes the old item;
+3. stores the value under the real account and checks it;
+4. removes the temporary item.
+
+If step 1 fails, nothing has changed. If step 3 fails, the old item is put back through `security -i`, which reads the command and the value on stdin, so they never show in `ps`. If even that fails, the temporary item still holds the value, and the message says so. macOS may ask for the login password when the temporary item is removed (INSTALL step 6b).
+
+### Point 6: the age rule for binary and archive releases
+
+`accept_pins.py` refuses a GitHub release that is a prerelease or a draft, or was published after the cutoff. It also refuses one whose checksum file or pinned asset was uploaded after the cutoff, because an asset can be replaced after publication. The five binary and archive bumps of 2026-12-26 were all published, with their assets, by 2026-12-10, before that run's cutoff of 2026-12-12.
+
+### Tests
+
+Run with `--changed` (base 12c55a8, so the pins commit is included): 49 suites, 44 passed. gate2, rel0101 and rel0110 failed on faults in this work, now fixed:
+- a ruff finding;
+- rel0101 compared the working tree with v0.10.0 instead of the v0.10.1 tag;
+- an empty `services: {}` was refused;
+- the fake `security -i` logged the value as if it were on a command line;
+- a grammar test ran outside its fixture.
+
+The rerun passed: gate2, rel0101, rel0110 and mainguard, 1058 checks. inc6 and inc7b fail only because the new tool versions (zizmor 1.33.1, vacuum 0.43.0, redocly 2.90.0) are not yet in the tests' tool cache; the rest of inc6's failures follow from that. The corpus (signer-review, with the real signer test build and the real dotenvx) and the install dry run run in Terminal.
+
+### Refusals in this round, recorded as false positives
+
+None was reworded, split or scripted around.
+- The hook (invariant 3) refused running the pinned dotenvx on a throwaway file. The reproduction is in the corpus.
+- The main-branch guard refused `bash -n managed/install.sh`, because the file holds `gh` strings. The dry run exercises the script.
+- The hook refused an inline Python edit of tests/install/dryrun.py, because it names Claude Code's configuration. The edit was made with the Edit tool, which the operator allowed for test files.
+- The hook (invariant 3) refused a Bash command that wrote this section. It was written with the Edit tool, at the operator's request.
+- The sandbox refused writing `~/moadix-scratch/review-011c.txt`. The operator was given the command.
 
 ## Test runs
 
