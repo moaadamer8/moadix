@@ -247,7 +247,7 @@ LHR = {"lighthouseVersion": "12.6.1", "audits": {"largest-contentful-paint": {"n
                                                  "total-blocking-time": {"numericValue": 10}}}
 
 
-def lhr_dir(name, pages):
+def lhr_dir(name, pages, fmt="lhr-%d.json"):
     d = os.path.join(E.base, "lhr-" + name)
     shutil.rmtree(d, ignore_errors=True)
     os.makedirs(d)
@@ -255,7 +255,7 @@ def lhr_dir(name, pages):
         doc = json.loads(json.dumps(LHR))
         doc.update(requestedUrl="http://sut.localhost:3000" + req, finalDisplayedUrl="http://sut.localhost:3000" + final)
         doc["audits"]["largest-contentful-paint"]["numericValue"] = lcp
-        with open(os.path.join(d, "lhr-%d.json" % (1000 + i)), "w") as f:
+        with open(os.path.join(d, fmt % (1000 + i)), "w") as f:
             json.dump(doc, f)
     return d
 
@@ -290,6 +290,10 @@ def test_lhci():
     record(G, "two declared pages within budget pass, and the notes name each page",
            not f and any("/pricing" in x for x in n) and any(x.startswith("lighthouse") and " / " in x + " " or
                                                                "page /:" in x for x in n), (f, n))
+    f, n, _d = X.verdict("lhci", lhr_dir("lhci017", [("/", "/", 900), ("/pricing", "/pricing", 1200)],
+                                         "lhr-176700000%d-482913.json"), pt, p, {})
+    record(G, "0.11 pins: lhci 0.17 names its reports lhr-<ms>-<n>.json, and the gate reads them (no 'wrote no LHR report')",
+           not f and any("/pricing" in x for x in n), (f, n))
     f, n, _d = X.verdict("lhci", lhr_dir("slow", [("/", "/", 900), ("/pricing", "/pricing", 4000)]), pt, p, {})
     record(G, "a page over budget fails, naming the page", any("/pricing" in x and "lcp_ms" in x for x in f), f)
     f, n, _d = X.verdict("lhci", lhr_dir("redir", [("/", "/login", 300)]), {}, p, {})

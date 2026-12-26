@@ -18,7 +18,7 @@
 #             allowlist). The gate's own run is offline where the tool allows it.
 version: 1
 # Pins last reviewed (Amendment 3 section 5: a monthly proposal bumps them; see managed/propose_pins.py).
-reviewed: 2026-11-14
+reviewed: 2026-12-26
 tools:
   - name: gitleaks
     version: 8.30.1
@@ -39,43 +39,43 @@ tools:
         url: https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_arm64.tar.gz
         sha256: e4a487ee7ccd7d3a7f7ec08657610aa3606637dab924210b3aee62570fb4b080
   - name: osv-scanner
-    version: 2.7.0
+    version: 2.7.1
     kind: binary
     bin: osv-scanner
     network: [api.osv.dev, api.deps.dev, osv-vulnerabilities.storage.googleapis.com]
     assets:
       darwin-arm64:
-        url: https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_darwin_arm64
-        sha256: d4926ef8da134332543be276dff157e4c170f99ad91fc48e89448a8816bdf70b
+        url: https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_darwin_arm64
+        sha256: b22c02877a811c8f78956e8643efa554932b7378f590d13f8e97d4e9448a29f3
       darwin-x64:
-        url: https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_darwin_amd64
-        sha256: e82c5df7ab0a42dff29a1cd0660711447b56b4c0483ff66ad8634df10fd81a45
+        url: https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_darwin_amd64
+        sha256: b8420d5485ba792626315f1bf9a5a2046e971d38eea75bf9090c38852dbc3b1b
       linux-x64:
-        url: https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_linux_amd64
-        sha256: 160c6253e2922e9e0a6a9771c5c4c40a4b3c6090b34a3cdd5e80c96cc2e4218b
+        url: https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_amd64
+        sha256: fb7dab19a8bd9bbe5c3189f09d4b7ee1820c9553a23bac202648a56efd2f6ee8
       linux-arm64:
-        url: https://github.com/google/osv-scanner/releases/download/v2.7.0/osv-scanner_linux_arm64
-        sha256: 4061ef4c021ed3c47f203b818f337e351336cc5cd67c0274fc36bd1dfc728dd7
+        url: https://github.com/google/osv-scanner/releases/download/v2.7.1/osv-scanner_linux_arm64
+        sha256: 983d22fbad9724514e3fcc6acc83b5fa64c5ffa6b0d9f510028f22c1b223ff81
   - name: trivy
-    version: 0.76.1
+    version: 0.77.0
     kind: archive
     bin: trivy
     network: [mirror.gcr.io, ghcr.io, pkg-containers.githubusercontent.com]
     assets:
       darwin-arm64:
-        url: https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_macOS-ARM64.tar.gz
-        sha256: 11a9b6cd2752011b54f01ea4bd0dbfa9f0c41dc6538d5a3f9d23955f471bf4e5
+        url: https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_macOS-ARM64.tar.gz
+        sha256: 83a0ed9b360e31c07b9bdfed3dadea01136f83fbe3b7f6f57112b2aa033783c5
       darwin-x64:
-        url: https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_macOS-64bit.tar.gz
-        sha256: 7aa762eacd582052d053b62dcf972a1ab058abe39a57ccae234ed8894945b6b7
+        url: https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_macOS-64bit.tar.gz
+        sha256: 80418b41b3371b2013a28d438f6051e0d430ba6619a71efb4bcb423b367fdfd7
       linux-x64:
-        url: https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-64bit.tar.gz
-        sha256: c7cbe3137fb8a48a17574bede3dd6beb16742d1e9772929940fc90082c39d9c0
+        url: https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-64bit.tar.gz
+        sha256: c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6
       linux-arm64:
-        url: https://github.com/aquasecurity/trivy/releases/download/v0.76.1/trivy_0.76.1_Linux-ARM64.tar.gz
-        sha256: e174dff2a6dba5e3ae41f8d0537a6324405bd08132497340304c6b20e0f16a1f
+        url: https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-ARM64.tar.gz
+        sha256: fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595
   - name: semgrep
-    version: 1.182.0
+    version: 1.189.0
     kind: pypi
     bin: semgrep
     python: "3.12"
@@ -100,25 +100,25 @@ tools:
         url: https://github.com/grafana/k6/releases/download/v2.3.0/k6-v2.3.0-linux-arm64.tar.gz
         sha256: 5ca3433e8201da72a284aaa241a1bb5fb47f4abb4e384d39410ddd8062f49b90
   - name: github-mcp-server
-    version: 2.0.3
+    version: 2.3.0
     kind: archive
     bin: github-mcp-server
     network: [api.github.com]
     assets:
       darwin-arm64:
-        url: https://github.com/github/github-mcp-server/releases/download/v2.0.3/github-mcp-server_Darwin_arm64.tar.gz
-        sha256: 5c95c01f75a7ec2370607e989b2968d314b02a54d78af8a9fdf38f3dfe6135f4
+        url: https://github.com/github/github-mcp-server/releases/download/v2.3.0/github-mcp-server_Darwin_arm64.tar.gz
+        sha256: dbe8322b27ab50af8e378e0ceebabb98512ac481e498bd5d239d95a8c2a8a93e
       darwin-x64:
-        url: https://github.com/github/github-mcp-server/releases/download/v2.0.3/github-mcp-server_Darwin_x86_64.tar.gz
-        sha256: 115350858c3287843274efbf45e821d98f15d3304cb2c074740461ed32b45598
+        url: https://github.com/github/github-mcp-server/releases/download/v2.3.0/github-mcp-server_Darwin_x86_64.tar.gz
+        sha256: 38acb7d9794fde8e0bfe808ac2e6e3c99cd5d8191b7704758da7f9e6a476edf4
       linux-x64:
-        url: https://github.com/github/github-mcp-server/releases/download/v2.0.3/github-mcp-server_Linux_x86_64.tar.gz
-        sha256: f797c20fe02a755865d0e2d46184ab47e31bf1619b0855b8d89c531e45a651c2
+        url: https://github.com/github/github-mcp-server/releases/download/v2.3.0/github-mcp-server_Linux_x86_64.tar.gz
+        sha256: c420926e6a59bf29b18eb80c36f0f48fafb733c3c008bb1d487c294f4d3c6fd7
       linux-arm64:
-        url: https://github.com/github/github-mcp-server/releases/download/v2.0.3/github-mcp-server_Linux_arm64.tar.gz
-        sha256: 5d2ddc71273fec8917e8f42cf19f26a6bd7acbb679b3a57de2917018b2eadf82
+        url: https://github.com/github/github-mcp-server/releases/download/v2.3.0/github-mcp-server_Linux_arm64.tar.gz
+        sha256: 6f79d97406ab6ac5a19f418f25ad5eca2a739f8d651d3b59595cbb90c0b8b648
   - name: redocly
-    version: 2.71.2
+    version: 2.90.0
     kind: npm
     package: "@redocly/cli"
     bin: node_modules/@redocly/cli/bin/cli.js
@@ -132,14 +132,14 @@ tools:
     lock: tools/npm/dotenvx/package-lock.json
     network: []
   - name: release-please
-    version: 17.11.2
+    version: 17.12.0
     kind: npm
     package: release-please
     bin: node_modules/release-please/build/src/bin/release-please.js
     lock: tools/npm/release-please/package-lock.json
     network: [api.github.com]
   - name: playwright-mcp
-    version: 0.0.83
+    version: 0.0.87
     kind: npm
     package: "@playwright/mcp"
     bin: node_modules/@playwright/mcp/cli.js
@@ -172,27 +172,27 @@ tools:
 # Permissive (MIT, ISC, Apache-2.0, Apache-2.0 OR MIT) themselves; likec4, lhci and schemathesis pull in
 # MPL-2.0 dependencies, fetched unmodified from their registries (accepted: ruling 3 on increment 7).
   - name: oasdiff
-    version: 1.35.0
+    version: 1.43.0
     kind: archive
     bin: oasdiff
     network: []
-    # checksums: https://github.com/oasdiff/oasdiff/releases/download/v1.35.0/checksums.txt
+    # checksums: https://github.com/oasdiff/oasdiff/releases/download/v1.43.0/checksums.txt
     # upstream ships one universal macOS archive (darwin_all), used for both darwin platforms.
     assets:
       darwin-arm64:
-        url: https://github.com/oasdiff/oasdiff/releases/download/v1.35.0/oasdiff_1.35.0_darwin_all.tar.gz
-        sha256: 964ad2c0331768c4515fc49779827094bc89a65b1d309dac28886d1c3faf305c
+        url: https://github.com/oasdiff/oasdiff/releases/download/v1.43.0/oasdiff_1.43.0_darwin_all.tar.gz
+        sha256: fa712c8034ed9acef1c38c14210369e1e5713ba7d9baadc2a94bf95a99973455
       darwin-x64:
-        url: https://github.com/oasdiff/oasdiff/releases/download/v1.35.0/oasdiff_1.35.0_darwin_all.tar.gz
-        sha256: 964ad2c0331768c4515fc49779827094bc89a65b1d309dac28886d1c3faf305c
+        url: https://github.com/oasdiff/oasdiff/releases/download/v1.43.0/oasdiff_1.43.0_darwin_all.tar.gz
+        sha256: fa712c8034ed9acef1c38c14210369e1e5713ba7d9baadc2a94bf95a99973455
       linux-x64:
-        url: https://github.com/oasdiff/oasdiff/releases/download/v1.35.0/oasdiff_1.35.0_linux_amd64.tar.gz
-        sha256: a8023002fcb2eaa7f5758148a9303cb63d33b939886df312268bc0fc7b939140
+        url: https://github.com/oasdiff/oasdiff/releases/download/v1.43.0/oasdiff_1.43.0_linux_amd64.tar.gz
+        sha256: bbea2c3c731e5f68fca65d459a239cc8cd55b2e9a0b67322c001c0c2d1ffb4c5
       linux-arm64:
-        url: https://github.com/oasdiff/oasdiff/releases/download/v1.35.0/oasdiff_1.35.0_linux_arm64.tar.gz
-        sha256: 1f8b5aa033cd0240ae6c53460268bcd6e578526666a4487a781ece8cef39fbdd
+        url: https://github.com/oasdiff/oasdiff/releases/download/v1.43.0/oasdiff_1.43.0_linux_arm64.tar.gz
+        sha256: 486ec62e9bbd2c8e4f4223c873f5bac8348440bfb25e8c0b3cb8046e25745817
   - name: squawk
-    version: 2.71.0
+    version: 2.75.0
     kind: pypi
     package: squawk-cli
     bin: squawk
@@ -205,26 +205,26 @@ tools:
     # upstream checksum file): darwin-arm64 6132cb97...ef5a2, darwin-x64 e0770d76...c467c,
     # linux-x64 ab978cb4...88bbd, linux-arm64 cc6b563f...b7f (full values in licences.md).
   - name: vacuum
-    version: 0.36.1
+    version: 0.43.0
     kind: archive
     bin: vacuum
     network: []
-    # checksums: https://github.com/daveshanley/vacuum/releases/download/v0.36.1/checksums.txt
+    # checksums: https://github.com/daveshanley/vacuum/releases/download/v0.43.0/checksums.txt
     assets:
       darwin-arm64:
-        url: https://github.com/daveshanley/vacuum/releases/download/v0.36.1/vacuum_0.36.1_darwin_arm64.tar.gz
-        sha256: 789a6b7dab6258ba3ce31a561aa9e3e200f72364a6a4234f254086dbeca17b91
+        url: https://github.com/daveshanley/vacuum/releases/download/v0.43.0/vacuum_0.43.0_darwin_arm64.tar.gz
+        sha256: f98de69865bcf87fa0f04635ed1e086e0a7f15e81a3d5117a2343a3cb592c262
       darwin-x64:
-        url: https://github.com/daveshanley/vacuum/releases/download/v0.36.1/vacuum_0.36.1_darwin_x86_64.tar.gz
-        sha256: 1454515846468a0b1fe1efbdb2250e3f08b46b01af96c1a234d4adcd5e0f108b
+        url: https://github.com/daveshanley/vacuum/releases/download/v0.43.0/vacuum_0.43.0_darwin_x86_64.tar.gz
+        sha256: 0bba67c8d4a213dbfd57c0355c3fe79eb0bf5eee059b781e9e515adc0c375851
       linux-x64:
-        url: https://github.com/daveshanley/vacuum/releases/download/v0.36.1/vacuum_0.36.1_linux_x86_64.tar.gz
-        sha256: 4001b21cf12bd9e6b64f8d29fe6bdc473e34edbeff084e87f81e9af2c13e033f
+        url: https://github.com/daveshanley/vacuum/releases/download/v0.43.0/vacuum_0.43.0_linux_x86_64.tar.gz
+        sha256: dda7f381ad4429b0a788b888e646989554246c0116e93b7cf577b1ed1e8864c5
       linux-arm64:
-        url: https://github.com/daveshanley/vacuum/releases/download/v0.36.1/vacuum_0.36.1_linux_arm64.tar.gz
-        sha256: a26dec8e4cc96a574f37825bbd49ea906de0c923de0fd0d7b7c7b4b87b092f84
+        url: https://github.com/daveshanley/vacuum/releases/download/v0.43.0/vacuum_0.43.0_linux_arm64.tar.gz
+        sha256: 28994fff7f72ddb9bc3db693ac02bd02bd10673d2d4bb5a1e11bf1a0a3c62feb
   - name: likec4
-    version: 1.60.0
+    version: 1.61.1
     kind: npm
     package: likec4
     bin: node_modules/likec4/bin/likec4.mjs
@@ -232,21 +232,21 @@ tools:
     network: []
     # transitive: lightningcss 1.33.0 (+ platform packages) is MPL-2.0.
   - name: dependency-cruiser
-    version: 18.7.0
+    version: 18.9.1
     kind: npm
     package: dependency-cruiser
     bin: node_modules/dependency-cruiser/bin/dependency-cruiser.mjs
     lock: tools/npm/dependency-cruiser/package-lock.json
     network: []
   - name: knip
-    version: 6.44.1
+    version: 6.55.0
     kind: npm
     package: knip
     bin: node_modules/knip/bin/knip.js
     lock: tools/npm/knip/package-lock.json
     network: []
   - name: pytm
-    version: 1.4.0
+    version: 1.4.1
     kind: pypi
     bin: python   # pytm 1.4.0 has no CLI: a threat model is a Python script importing pytm, run by this venv's python
     python: "3.12"
@@ -255,23 +255,23 @@ tools:
     # Threat models are Python scripts importing pytm, run with the locked interpreter
     # (python <model>.py --dfd/--report ...). The schema's required `bin` has no natural value.
   - name: schemathesis
-    version: 4.32.7
+    version: 4.35.3
     kind: pypi
     bin: schemathesis
     python: "3.12"
     lock: tools/py/schemathesis/requirements.txt
     network: []
-    # transitive: hypothesis 6.170.14 and certifi 2026.10.23 are MPL-2.0.
+    # transitive: hypothesis 6.173.2 and certifi 2026.11.20 are MPL-2.0.
   - name: lhci
-    version: 0.15.1
+    version: 0.17.0
     kind: npm
     package: "@lhci/cli"
     bin: node_modules/@lhci/cli/src/cli.js
     lock: tools/npm/lhci/package-lock.json
     network: []
-    # transitive: axe-core 4.14.0 (via lighthouse) is MPL-2.0. Needs a Chrome/Chromium binary.
+    # transitive: axe-core 4.14.1 (via lighthouse 13.8.0) is MPL-2.0. Needs a Chrome/Chromium binary.
   - name: zizmor
-    version: 1.31.1
+    version: 1.33.1
     kind: pypi
     bin: zizmor
     python: "3.12"

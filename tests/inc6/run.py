@@ -163,7 +163,7 @@ def gh_spec(p):
                    "head": {"ref": "release-please--branches--main"}, "merged_by": {"login": "moad", "type": "User"}},
             "runs": [{"name": "ci", "head_sha": hd, "status": "completed", "conclusion": "success"}],
             "alerts": []}
-    with open(os.path.join(E.home, "tools", "github-mcp-server-2.0.3", "spec.json"), "w") as f:
+    with open(os.path.join(E.home, "tools", "github-mcp-server-2.3.0", "spec.json"), "w") as f:
         json.dump(spec, f)
 
 
@@ -815,7 +815,7 @@ def test_github():
     r = fixtures.sh([fixtures.PY, "-I", launcher], env=E.env(MOADIX_TEST_GITHUB_TOKEN=""), input="")
     record(G, "without a token the launcher starts nothing and says why (needed only at phase 11)",
            r.returncode == 1 and "needed only once a product reaches phase 11" in r.stderr, short(r.stderr, 200))
-    calls = os.path.join(E.home, "tools", "github-mcp-server-2.0.3", "calls.log")
+    calls = os.path.join(E.home, "tools", "github-mcp-server-2.3.0", "calls.log")
     n = len(open(calls).read().splitlines()) if os.path.exists(calls) else 0
     req = json.dumps({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}) + "\n"
     r = fixtures.sh([fixtures.PY, "-I", launcher], env=E.env(MOADIX_TEST_GITHUB_TOKEN=TOK), input=req, timeout=30)

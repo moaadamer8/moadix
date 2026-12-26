@@ -112,7 +112,18 @@ def parse_tsc(text, rc):
 
 
 KNIP_KINDS = ("files", "dependencies", "devDependencies", "optionalPeerDependencies", "unlisted", "binaries",
-              "unresolved", "exports", "types", "enumMembers", "duplicates", "namespaceMembers")
+              "unresolved", "exports", "types", "enumMembers", "duplicates", "namespaceMembers",
+              # 0.11 (knip 6.55): kinds the JSON reporter added since 6.44
+              "subpaths", "nsExports", "nsTypes", "catalog", "catalogReferences", "cycles")
+KNIP_ROW_KEYS = ("file", "owners")  # every other list in a row is an issue kind, known or not
+
+
+def _knip_name(item):
+    if isinstance(item, dict):
+        return item.get("name")
+    if isinstance(item, list):  # duplicates and cycles: a group of symbols or files
+        return " -> ".join(str(x.get("name") if isinstance(x, dict) else x) for x in item)
+    return str(item)
 
 
 def parse_knip(text, allow=()):
@@ -121,9 +132,12 @@ def parse_knip(text, allow=()):
     ok = {(a.get("file"), a.get("kind"), a.get("name")) for a in allow if len(str(a.get("reason") or "").split()) >= 4}
     for issue in data.get("issues") or []:
         f = issue.get("file")
-        for kind in KNIP_KINDS:
+        # 0.11: a kind knip adds later is counted too, not skipped because the gate does not name it yet
+        kinds = list(KNIP_KINDS) + sorted(k for k, v in issue.items()
+                                          if k not in KNIP_KINDS and k not in KNIP_ROW_KEYS and isinstance(v, list))
+        for kind in kinds:
             for item in issue.get(kind) or []:
-                name = item.get("name") if isinstance(item, dict) else str(item)
+                name = _knip_name(item)
                 n += 1
                 if (f, kind, name) in ok:
                     notes.append("knip %s %s %s: allowed (product-tools.yaml knip.allow, with a reason)" % (f, kind, name))
@@ -1569,7 +1583,7 @@ def verdict(gate, d, pt, root, st):
         if gate == "zap":
             return parse_zap(_read(d, "zap.json"), load_zap_rules())
         if gate == "lhci":
-            reports = sorted(x for x in os.listdir(d) if re.match(r"^lhr-\d+\.json$", x))
+            reports = sorted(x for x in os.listdir(d) if re.match(r"^lhr-\d+(-\d+)?\.json$", x))  # 0.11: lhci 0.17 writes lhr-<ms>-<n>.json
             if not reports:
                 raise confined.Refused("lighthouse wrote no LHR report")
             pages, lprobs = lhci_plan.from_tools(pt)

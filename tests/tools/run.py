@@ -812,9 +812,9 @@ def test_playwright_mcp():
            "%d tools listed" % len(listed))
     pj = json.load(open(os.path.join(REPO, ".claude-plugin", "plugin.json")))
     pw = pj["mcpServers"]["playwright"]["args"]
-    record("playwright-mcp", "plugin.json pins the server (tools/playwright-mcp-0.0.83), storage-state, loopback origins, "
+    record("playwright-mcp", "plugin.json pins the server (tools/playwright-mcp-0.0.87), storage-state, loopback origins, "
            "and saves to the live verifier's evidence folder",
-           "playwright-mcp-0.0.83" in pw[0] and "--storage-state" in pw and "--isolated" in pw and
+           "playwright-mcp-0.0.87" in pw[0] and "--storage-state" in pw and "--isolated" in pw and
            pw[pw.index("--output-dir") + 1] == ".sdlc/cache/verify/10a/live-verifier/evidence/playwright" and
            all("127.0.0.1" in o or "localhost" in o or "[::1]" in o for o in pw[pw.index("--allowed-origins") + 1].split(";")),
            " ".join(pw[1:])[:240])
@@ -835,7 +835,7 @@ def gh_spec(p, **kw):
                      {"name": "old", "head_sha": "f" * 40, "status": "completed", "conclusion": "failure"}],
             "alerts": [{"number": 3, "rule": {"id": "js/xss", "security_severity_level": "medium"}}]}
     spec.update(kw)
-    d = os.path.join(E.home, "tools", "github-mcp-server-2.0.3")
+    d = os.path.join(E.home, "tools", "github-mcp-server-2.3.0")
     with open(os.path.join(d, "spec.json"), "w") as f:
         json.dump(spec, f)
 
@@ -852,7 +852,7 @@ def test_release():
     p = release_product("rel-clean")
     gh_spec(p)
     rc, out = check(p, "check_release", env=tok)
-    calls = [json.loads(l) for l in open(os.path.join(E.home, "tools", "github-mcp-server-2.0.3", "calls.log")).read().splitlines()]
+    calls = [json.loads(l) for l in open(os.path.join(E.home, "tools", "github-mcp-server-2.3.0", "calls.log")).read().splitlines()]
     record("release", "clean: release-please PR merged by a human, CI green for HEAD, no high alert -> pass",
            rc == 0, fails_line(out) if rc else " ".join(l.strip() for l in out.splitlines() if "release PR" in l))
     record("release", "the gate started the GitHub MCP server with --read-only (it is the MCP client)",
@@ -885,7 +885,7 @@ def test_release():
     rc, out = check(p2, "check_release", env=tok)
     record("release", "planted: release-please-action pinned by tag (movable) fails", rc == 1 and "pin it to a full commit SHA" in out,
            fails_line(out))
-    real = os.path.join(TOOLS, "github-mcp-server-2.0.3", "github-mcp-server")
+    real = os.path.join(TOOLS, "github-mcp-server-2.3.0", "github-mcp-server")
     h = os.path.join(E.base, "tmp", "ghhome")
     os.makedirs(h, exist_ok=True)
     import check_release

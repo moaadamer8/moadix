@@ -523,7 +523,7 @@ SMOKE = [("pytm", "4", r"tm\.json", None), ("likec4", "3", r"model\.json", None)
          ("knip", "7", r"knip\.json", None), ("eslint", "7", r"eslint\.json", None), ("tsc", "7", r"tsc\.txt", None),
          ("stryker", "8", r"mutation\.json", None), ("tests", "8", r"junit\.xml", None),
          ("schemathesis", "8", r"st/junit[^ ]*\.xml", None), ("zap", "9", r"zap\.json", None),
-         ("lhci", "10a", r"lhr-\d+\.json", None), ("axe", "6", r"axe\.json", None)]
+         ("lhci", "10a", r"lhr-\d+(-\d+)?\.json", None), ("axe", "6", r"axe\.json", None)]
 
 
 def smoke_product(base, variant):

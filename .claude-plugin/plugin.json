@@ -9,7 +9,7 @@
     "playwright": {
       "command": "/Library/Application Support/ClaudeCode/moadix/tools/node-24.22.2/node",
       "args": [
-        "/Library/Application Support/ClaudeCode/moadix/tools/playwright-mcp-0.0.83/node_modules/@playwright/mcp/cli.js",
+        "/Library/Application Support/ClaudeCode/moadix/tools/playwright-mcp-0.0.87/node_modules/@playwright/mcp/cli.js",
         "--isolated",
         "--headless",
         "--caps", "devtools",

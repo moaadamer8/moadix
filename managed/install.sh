@@ -264,7 +264,7 @@ if [[ $MODE == real ]]; then
     "$HERE/managed/fetch_tools.py" "$MOADIX_HOME/tools" \
     || fail "a pinned tool could not be fetched or did not match its sha256 (output above)"
   as_root /bin/rm -rf "$rootwork" && rootwork=""   # removed by root, while the password is still cached
-  pwcli="$MOADIX_HOME/tools/playwright-mcp-0.0.83/node_modules/playwright/cli.js"
+  pwcli="$MOADIX_HOME/tools/playwright-mcp-0.0.87/node_modules/playwright/cli.js"
   /opt/homebrew/bin/node "$pwcli" install chromium >/dev/null || fail "Playwright's Chromium could not be installed"
   echo "tools: $(ls "$MOADIX_HOME/tools" | tr '\n' ' ')"
 else

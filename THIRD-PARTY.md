@@ -55,14 +55,17 @@ MPL-2.0 is accepted only for tools and product dependencies that are fetched unm
 
 | Component | Version | Licence | Reaches MOADIX through | Source (registry) |
 |---|---|---|---|---|
-| lightningcss (and its 11 platform packages) | 1.33.0 | MPL-2.0 | dependency of `likec4` 1.60.0 (`tools/npm/likec4/package-lock.json`) | https://registry.npmjs.org/lightningcss |
-| axe-core | 4.14.0 | MPL-2.0 | dependency of `@lhci/cli` 0.15.1 via lighthouse (`tools/npm/lhci/package-lock.json`) | https://registry.npmjs.org/axe-core |
-| hypothesis | 6.170.14 | MPL-2.0 | dependency of Schemathesis 4.32.7 (`tools/py/schemathesis/requirements.txt`) | https://pypi.org/project/hypothesis/ |
-| certifi | 2026.10.23 | MPL-2.0 | dependency of Schemathesis 4.32.7 (`tools/py/schemathesis/requirements.txt`) | https://pypi.org/project/certifi/ |
+| lightningcss (and its 11 platform packages) | 1.33.0 | MPL-2.0 | dependency of `likec4` 1.61.1 (`tools/npm/likec4/package-lock.json`) | https://registry.npmjs.org/lightningcss |
+| axe-core | 4.14.1 | MPL-2.0 | dependency of `@lhci/cli` 0.17.0 via lighthouse 13.8.0 (`tools/npm/lhci/package-lock.json`) | https://registry.npmjs.org/axe-core |
+| hypothesis | 6.173.2 | MPL-2.0 | dependency of Schemathesis 4.35.3 (`tools/py/schemathesis/requirements.txt`) | https://pypi.org/project/hypothesis/ |
+| certifi | 2026.11.20 | MPL-2.0 | dependency of Schemathesis 4.35.3 (`tools/py/schemathesis/requirements.txt`) | https://pypi.org/project/certifi/ |
+| certifi | 2026.11.20 | MPL-2.0 | dependency of semgrep 1.189.0 (`tools/py/semgrep/requirements.txt`); in its lock before 0.11 too, missing from this table until the pins of 2026-12-26 | https://pypi.org/project/certifi/ |
 | axe-core | 4.14.0 | MPL-2.0 | product dependency (phases 6, 8, 10a), pinned in `gate/config/tools.yaml` `product_dependencies` | https://registry.npmjs.org/axe-core |
 | @axe-core/playwright | 4.14.0 | MPL-2.0 | product dependency (phases 6, 8, 10a), pinned in `gate/config/tools.yaml` `product_dependencies` | https://registry.npmjs.org/@axe-core/playwright |
 
 The licences of hypothesis and certifi were taken from their PyPI metadata; the others were read from the LICENSE file in the published package (docs/evidence/increment-7-licences.md).
+
+**Pins of 2026-12-26 (0.11), licences read from the new locks.** No new copyleft licence. Changed or new non-MIT/ISC/Apache/BSD licences, all permissive: `argparse` in the lhci tree moved from 1.0.10 (MIT) to 3.0.4 (PSF-2.0); `@isaacs/nonrecursive-glob-match` 1.1.0 (BlueOak-1.0.0) is new under release-please; `type-fest` 0.21.3 (MIT OR CC0-1.0) and `ieee754` 1.2.1 (BSD-3-Clause) are new under lhci. New Python packages, licences from PyPI metadata: tomli 2.5.0 (MIT) under Schemathesis; structlog 26.1.0 (MIT OR Apache-2.0) and three opentelemetry packages 0.66b3 (Apache-2.0) under semgrep. Major bumps keep their licences: protobuf 7.37.0 (BSD-3-Clause), wrapt 2.5.2 (BSD-2-Clause), cryptography 51.0.1 (Apache-2.0 OR BSD-3-Clause).
 
 ## Pulled unmodified by digest and executed, never vendored: container images (ruling 1 on increment 7d)
 

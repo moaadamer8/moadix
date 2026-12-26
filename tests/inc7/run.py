@@ -692,8 +692,8 @@ def test_misc():
 
     G = "tools"
     tools = {t["name"]: t for t in hlib.load_yaml(os.path.join(REPO, "gate", "config", "tools.yaml"))["tools"]}
-    want = {"oasdiff": "1.35.0", "squawk": "2.71.0", "vacuum": "0.36.1", "likec4": "1.60.0", "dependency-cruiser": "18.7.0",
-            "knip": "6.44.1", "pytm": "1.4.0", "schemathesis": "4.32.7", "lhci": "0.15.1", "zizmor": "1.31.1",
+    want = {"oasdiff": "1.43.0", "squawk": "2.75.0", "vacuum": "0.43.0", "likec4": "1.61.1", "dependency-cruiser": "18.9.1",
+            "knip": "6.55.0", "pytm": "1.4.1", "schemathesis": "4.35.3", "lhci": "0.17.0", "zizmor": "1.33.1",
             "actionlint": "1.7.12"}
     record(G, "the eleven new gate-run tools are pinned to exact versions (Amendment 3 section 4)",
            all(str(tools.get(n, {}).get("version")) == v for n, v in want.items()),
