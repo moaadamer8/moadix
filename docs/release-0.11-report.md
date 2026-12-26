@@ -123,6 +123,8 @@ The operator's testing rule (2026-12-26): one full fixture run per release, on t
 
 It is not recorded and does not count. The full run on the final commit is below.
 
+**The full fixture run of 0.11 passed:** commit 12c55a8, 49 of 49 suites, 3470 checks, **1279 s with four suites at once** (the serial run above took 2541 s), log `~/.cache/moadix-run-all/20261226T112301Z-68046`, recorded. The commit that adds this paragraph changes only this report; `--changed` ran the suites that read it (rel096) and recorded that run, so `--terminal` accepts the final commit.
+
 **The corpus now covers what the fixture suites covered in Terminal.** Before this rule, the fixture suites also ran in Terminal, where the gate's git runs under the real profile. `--terminal` no longer runs them, so corpus group `safegit` runs every kind of git command the gate uses under the real profile and compares each with unconfined git.
 
 ## Tool pins
