@@ -34,7 +34,9 @@ int main(int argc, char **argv) {
     SecKeychainSetUserInteractionAllowed(strcmp(argv[2], "interact") == 0);
     SecKeychainRef kc; if (SecKeychainOpen(argv[1], &kc)) return 3;
     UInt32 len = 0; void *data = NULL;
-    OSStatus s = SecKeychainFindGenericPassword(kc, 11, "moadix-totp", 8, "operator", &len, &data, NULL);
+    /* 0.11 (F11): argv[3], argv[4] name another item (service, account) */
+    const char *svc = argc >= 5 ? argv[3] : "moadix-totp", *acct = argc >= 5 ? argv[4] : "operator";
+    OSStatus s = SecKeychainFindGenericPassword(kc, (UInt32)strlen(svc), svc, (UInt32)strlen(acct), acct, &len, &data, NULL);
     CFStringRef m = SecCopyErrorMessageString(s, NULL); char buf[256] = "";
     if (m) CFStringGetCString(m, buf, sizeof buf, kCFStringEncodingUTF8);
     printf("status=%d (%s) secret_bytes_returned=%u\n", (int)s, buf, data ? len : 0);

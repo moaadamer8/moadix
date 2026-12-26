@@ -296,9 +296,9 @@ def test_run():
     record(G, "the key is not in the child's argv", c and not any(SECRET in a for a in c[-1]["argv"]), c)
     record(G, "start names the commit it ran", doc and doc.get("commit") == head(p), doc)
     record(G, "the reply holds the redacted tail of the output", doc and "Started" in (doc.get("output") or ""), doc)
-    sc = calls("security-calls.log")
-    record(G, "the gate read the key with security find-generic-password -s moadix-stack -a <product> -w",
-           sc and sc[-1]["argv"] == ["find-generic-password", "-s", "moadix-stack", "-a", "stfx", "-w"], sc)
+    sc = calls("signer-calls.log")
+    record(G, "the gate read the key through the signer (0.11, F11): moadix-signer secret-get moadix-stack <product>",
+           sc and ["secret-get", "moadix-stack", "stfx"] in [c["argv"] for c in sc], sc[-3:])
     with open(os.path.join(E.shim, "dotenvx-calls.log"), "w"):
         pass
     stack(p, "restart")
@@ -374,7 +374,7 @@ def test_refuse():
     stack(p, "status")
     doc = result(p)
     record(G, "a missing Keychain item: nothing runs, and the reply names the setup command", doc and doc.get(
-        "exit") is None and "security add-generic-password -s moadix-stack -a stfx -w" in json.dumps(doc), doc)
+        "exit") is None and "secret-put moadix-stack stfx" in json.dumps(doc), doc)
     keychain({"moadix-stack/stfx": SECRET})
     q = product("nost", "7")
     d, why = stack(q, "status")
@@ -489,12 +489,15 @@ def test_doctor():
     ok, name, detail = doctor.check_stack(p)
     sc = calls("security-calls.log")
     record(G, "doctor reports a missing stack Keychain item and names the setup command", not ok and
-           "security add-generic-password -s moadix-stack -a stfx -w" in detail, (ok, name, detail))
+           "secret-put moadix-stack stfx" in detail, (ok, name, detail))
     keychain({"moadix-stack/stfx": SECRET})
+    open(os.path.join(E.shim, "signer-calls.log"), "w").close()
     ok, name, detail = doctor.check_stack(p)
-    sc = calls("security-calls.log")
+    sc = calls("security-calls.log") + calls("signer-calls.log")
     record(G, "doctor finds the item and prints no value", ok and SECRET not in detail, (ok, detail))
-    record(G, "doctor never asks for the value (no -w)", sc and all("-w" not in x["argv"] for x in sc), sc)
+    record(G, "doctor never asks for the value (no -w, no secret-get; 0.11: the signer's secret-check)",
+           sc and all("-w" not in x["argv"] and "secret-get" not in x["argv"] for x in sc) and
+           any(x["argv"][:1] == ["secret-check"] for x in sc), sc)
     q = product("nodoc", "7")
     record(G, "control: a product with no stack: has no stack line", doctor.check_stack(q) is None)
 

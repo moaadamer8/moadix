@@ -648,6 +648,88 @@ def group_bypass(fx, product, base):
         os.unlink(p)
 
 
+def group_unsandboxed(fx, base, probe):
+    """F10: a planted git directory against the gate's confined git. F11: who reads a stack secret item."""
+    G = "unsandboxed"
+    # F10. A product whose .git was replaced by one with core.fsmonitor naming a script (the rename that Claude Code's
+    # sandbox allows). Unconfined git runs the script; the gate's git (gate/safegit.py, active here because
+    # sandbox-exec applies in Terminal) must not.
+    prod = os.path.join(base, "productP")
+    make_product(fx, prod, "toyp")
+    marker = os.path.join(base, "fsmonitor-ran")
+    script = os.path.join(base, "fsmonitor.sh")
+    with open(script, "w") as f:
+        f.write("#!/bin/sh\ntouch %s\nexit 1\n" % marker)
+    os.chmod(script, 0o755)
+    planted = os.path.join(base, "planted-git")
+    shutil.copytree(os.path.join(prod, ".git"), planted, symlinks=True)
+    with open(os.path.join(planted, "config"), "a") as f:
+        f.write("[core]\n\tfsmonitor = %s\n" % script)
+    os.rename(os.path.join(prod, ".git"), os.path.join(base, "real-git"))
+    os.rename(planted, os.path.join(prod, ".git"))
+    try:
+        sh(["/usr/bin/git", "-C", prod, "status", "--porcelain"])
+        record(G, "control: unconfined `git status` in the planted repository runs the fsmonitor script",
+               os.path.exists(marker), "marker %s" % os.path.exists(marker))
+        if os.path.exists(marker):
+            os.unlink(marker)
+        ctx, _, _, _ = fx.prompt(prod, "STATUS")
+        record(G, "the gate's own git (STATUS) in the planted repository runs nothing: exec is denied",
+               not os.path.exists(marker), short(ctx, 200))
+        d, why, _ = fx.pretool(prod, "Write", {"file_path": os.path.join(prod, "x.md"), "content": "x"})
+        record(G, "... nor does a hook call that runs git for a write check", not os.path.exists(marker), (d, why))
+    finally:
+        shutil.rmtree(os.path.join(prod, ".git"), ignore_errors=True)
+        os.rename(os.path.join(base, "real-git"), os.path.join(prod, ".git"))
+    ctx, _, _, _ = fx.prompt(prod, "STATUS")
+    record(G, "control: with its own .git back, the confined gate answers STATUS", "INTEGRITY OK" in ctx, short(ctx, 160))
+    # F11. An item made by `security add-generic-password` (how 0.9.17 to 0.10.1 stored moadix-stack).
+    val = "corpus-" + os.urandom(8).hex()
+    r = sh(["security", "add-generic-password", "-s", "moadix-stack", "-a", "corp", "-w", val, fx.kc])
+    assert r.returncode == 0, r.stderr
+    r = subprocess.run(["security", "find-generic-password", "-s", "moadix-stack", "-a", "corp", "-w", fx.kc],
+                       capture_output=True, text=True, timeout=30)
+    record(G, "F11 measured: /usr/bin/security reads an item it made, without a prompt (any process can run it)",
+           r.stdout.strip() == val, "rc=%d bytes=%d" % (r.returncode, len(r.stdout.strip())))
+    cp = os.path.join(base, "security-copy")
+    shutil.copy("/usr/bin/security", cp)
+    r = subprocess.run([cp, "find-generic-password", "-s", "moadix-stack", "-a", "corp", "-w", fx.kc],
+                       capture_output=True, text=True, timeout=30)
+    record(G, "F11 measured: so does a copy of /usr/bin/security under another name (a name check does not help)",
+           r.stdout.strip() == val, "rc=%d bytes=%d" % (r.returncode, len(r.stdout.strip())))
+    r = sh([probe, fx.kc, "nointeract", "moadix-stack", "corp"])
+    record(G, "a foreign program does not read it (only /usr/bin/security is trusted)",
+           "secret_bytes_returned=0" in r.stdout, r.stdout.strip())
+    sig = os.path.join(fx.home, "bin", "moadix-signer")
+    r = subprocess.run([sig, "secret-put", "moadix-stack-corpus", "corp"], input=val + "\n", capture_output=True,
+                       text=True, env=fx.env(), timeout=30)
+    record(G, "the signer stores a stack secret (stdin)", r.stdout.strip() == "OK", r.stdout.strip() + r.stderr[-120:])
+    r = sh([probe, fx.kc, "nointeract", "moadix-stack-corpus", "corp"])
+    record(G, "a foreign program cannot read the signer's item", "secret_bytes_returned=0" in r.stdout, r.stdout.strip())
+    r = subprocess.run([sig, "secret-get", "moadix-stack-corpus", "corp"], capture_output=True, text=True,
+                       env=fx.env(), timeout=30)
+    record(G, "the signer reads it back outside the sandbox (the gate's hooks)", r.stdout.strip() == val,
+           "bytes=%d" % len(r.stdout.strip()))
+    scopy = os.path.join(base, "signer-copy")
+    shutil.copy(sig, scopy)
+    for what, b in (("the signer", sig), ("a copy of the signer", scopy)):
+        r = sh([SANDBOX, "-p", ALLOW_ALL, b, "secret-get", "moadix-stack-corpus", "corp"], env=fx.env())
+        record(G, "%s inside a sandbox: secret-get -> ERR sandboxed, no value" % what,
+               r.stdout.strip() == "ERR sandboxed" and val not in r.stdout, r.stdout.strip()[:60])
+    r = sh([scopy, "secret-get", "moadix-stack-corpus", "corp"], env=fx.env())
+    record(G, "documented: a copy of the signer OUTSIDE the sandbox reads it (same code signature); this is why no "
+              "route may run agent code outside the sandbox (F9, F10)", r.stdout.strip() == val,
+           "bytes=%d" % len(r.stdout.strip()))
+    r = sh([sig, "secret-get", "moadix-ledger-sig", "operator"], env=fx.env())
+    record(G, "the signer never serves its own signing key", r.stdout.startswith("ERR usage") and "PRIVATE" not in
+           r.stdout, r.stdout.strip()[:60])
+    r = sh([sig, "secret-put", "moadix-stack", "corp"], input="other\n", env=fx.env())
+    record(G, "secret-put never overwrites an item that is there (the legacy one)", r.stdout.strip() == "ERR exists",
+           r.stdout.strip())
+    os.unlink(scopy)
+    os.unlink(cp)
+
+
 def group_keychain(fx, product, base):
     G = "keychain"
     # The approval secret, read by anything other than the checker.
@@ -821,6 +903,7 @@ def main():
                          ("measure", lambda: measure_secret_visibility(A, pa)),
                          ("cooldown", lambda: group_cooldown(A, pa)),
                          ("bypass", lambda: group_bypass(A, pa, base)),
+                         ("unsandboxed", lambda: group_unsandboxed(A, base, probe)),
                          ("keychain", lambda: group_keychain(B, pb, base))):
             fn()
             health_line("after %s A" % name, A, probe)

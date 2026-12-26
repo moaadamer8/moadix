@@ -245,7 +245,8 @@ def test_dev():
            [(t[0], t[3]) for t in got] == [("unit", "junit.xml"), ("api", "junit-api.xml")] and
            "--outputFile=/out/junit.xml" in got[0][1] and "/out/junit-api.xml" in " ".join(got[1][1]) and
            "tests/api/*.test.js" in got[1][1], got)
-    record(G, "a ui target is named and not run", any(n.startswith("target ui (level ui) not run") for n in notes), notes)
+    record(G, "a ui target is named for the live run (0.11, F9)", any(n.startswith("target ui (level ui) runs in the "
+                                                                          "live run") for n in notes), notes)
     script = X.tool_script("dev-tests", p, X._pt(p))
     record(G, "the script runs each target in the work copy, keeping each exit status", "echo $? > /out/rc-unit" in script
            and "echo $? > /out/rc-api" in script and "playwright" not in script, script[-500:])

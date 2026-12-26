@@ -19,22 +19,41 @@ def main():
     argv = sys.argv[1:]
     with open(os.path.join(HERE, "security-calls.log"), "a") as f:
         f.write(json.dumps({"argv": argv}) + "\n")
-    if not argv or argv[0] != "find-generic-password":
-        print("security: fake supports find-generic-password only", file=sys.stderr)
+    verbs = ("find-generic-password", "delete-generic-password", "add-generic-password")
+    if not argv or argv[0] not in verbs:
+        print("security: fake supports %s only" % ", ".join(verbs), file=sys.stderr)
         return 2
     svc = argv[argv.index("-s") + 1] if "-s" in argv else ""
     acct = argv[argv.index("-a") + 1] if "-a" in argv else ""
+    kc = os.path.join(HERE, "keychain.json")
     try:
-        items = json.load(open(os.path.join(HERE, "keychain.json")))
+        items = json.load(open(kc))
     except (OSError, ValueError):
         items = {}
     key = "%s/%s" % (svc, acct)
+    if argv[0] == "add-generic-password":  # 0.11 (F11): an item `security` makes is {"legacy": value}
+        if key in items:
+            return 45
+        items[key] = {"legacy": argv[argv.index("-w") + 1]}
+        json.dump(items, open(kc, "w"))
+        return 0
     if key not in items:
         print("security: SecKeychainSearchCopyNext: The specified item could not be found in the keychain.",
               file=sys.stderr)
         return 44
+    if argv[0] == "delete-generic-password":
+        del items[key]
+        json.dump(items, open(kc, "w"))
+        return 0
     if "-w" in argv:
-        print(items[key])
+        v = items[key]
+        if isinstance(v, dict) and "legacy" not in v:
+            return 51
+        # an item the signer made does not trust /usr/bin/security: the real one would prompt; the fake refuses
+        if not isinstance(v, dict):
+            print("security: SecKeychainItemCopyContent: user interaction is not allowed.", file=sys.stderr)
+            return 36
+        print(v["legacy"])
     else:
         print('keychain: "login.keychain-db"\nattributes:\n    "acct"<blob>="%s"\n    "svce"<blob>="%s"' % (acct, svc))
     return 0

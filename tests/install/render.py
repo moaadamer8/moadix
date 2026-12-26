@@ -84,7 +84,7 @@ def main():
           all(isinstance(h, str) and re.match(r"^(\*\.)?[a-z0-9.-]+\.[a-z]{2,}$", h) for h in net), str(net))
     sb = pol.get("sandbox", {})
     check("excludedCommands are exactly docker, playwright (2 forms), gh, firebase",
-          sb.get("excludedCommands") == ["docker *", "npx playwright *", "playwright *", "gh *", "firebase *"],
+          sb.get("excludedCommands") == ["docker *", "gh *", "firebase *"],
           json.dumps(sb.get("excludedCommands")))
     check("the sandbox still has no escape hatch (allowUnsandboxedCommands false, failIfUnavailable true)",
           sb.get("enabled") is True and sb.get("allowUnsandboxedCommands") is False and sb.get("failIfUnavailable") is True,

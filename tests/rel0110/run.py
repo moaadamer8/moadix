@@ -19,6 +19,7 @@ import base64
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -1349,7 +1350,7 @@ def test_bypass():
     deny = ["docker ps; c=/x; \"$c\" record --code 000000", "docker ps && sh ./x.sh", "docker ps | sh",
             "docker run --rm alpine true; ./run.sh", "docker version || ./x", "docker ps $(./x)",
             "docker ps `./x`", "docker ps\n./x", "docker ps & ./x", "cd sub && docker compose ps",
-            "npx playwright test; ./x", "playwright test && ./x", "firebase emulators:exec ./x; ./y",
+            "firebase emulators:exec ./x; ./y",
             "gh pr list; ./x", "/usr/local/bin/docker ps; ./x", "X=1 docker ps; ./x"]
     for cmd in deny:
         d, why = bash(p, cmd)
@@ -1362,9 +1363,303 @@ def test_bypass():
                "outside the sandbox" not in (why or ""), (d, why))
 
 
+# ------------------------------------------------------------------ audit (F9, F10, F11: what runs outside the sandbox)
+def _overlay(on):
+    path = os.path.join(E.home, "gate", "config", "overlay.json")
+    if on:
+        with open(path, "w") as f:
+            json.dump({"protected_firebase_projects": ["prodfx"]}, f)
+    elif os.path.exists(path):
+        os.unlink(path)
+
+
+def test_audit():
+    """Every route that runs outside the sandbox, against agent-written code. Each refused form is named with the
+    rule that refuses it; each control must not meet that rule."""
+    G = "audit"
+    tpl = json.load(open(os.path.join(REPO, "managed", "managed-settings.json")))
+    exc = tpl["sandbox"]["excludedCommands"]
+    record(G, "F9: the policy runs no Playwright command outside the sandbox", exc == ["docker *", "gh *", "firebase *"],
+           exc)
+    record(G, "hooks: only the managed hooks run (a project's own hooks are ignored); no command leaves the sandbox "
+              "on request", tpl.get("allowManagedHooksOnly") is True and
+           tpl["sandbox"].get("allowUnsandboxedCommands") is False, "")
+    env = tpl.get("env") or {}
+    record(G, "F10: buildx runs no git for provenance (BUILDX_GIT_INFO, _LABELS, _CHECK_DIRTY are 0)",
+           all(env.get(k) == "0" for k in ("BUILDX_GIT_INFO", "BUILDX_GIT_LABELS", "BUILDX_GIT_CHECK_DIRTY")), env)
+    p = product("au")
+    # gh: pr create without --head runs `git status`, without --title/--body `git log`
+    for cmd in ("gh pr create --title t --body b", "gh pr create --head f --body b", "gh pr create --head f --title t",
+                "gh pr create --head f --title t --body b --fill", "gh pr create --head f --title t --body b --web",
+                "gh pr create --head f --title t --body b --dry-run"):
+        d, why = bash(p, cmd)
+        record(G, "F10 gh: %r is refused (gh would run git in this directory)" % cmd,
+               d == "deny" and "must name --head <branch>, --title" in why, why)
+    d, why = bash(p, "gh pr create --head feat --title t --body b")
+    record(G, "control: gh pr create --head --title --body is not refused for git", "must name --head" not in why,
+           (d, why))
+    d, why = bash(p, "gh pr create -H feat -t t -F notes.md")
+    record(G, "control: the short forms -H -t -F count", "must name --head" not in why, (d, why))
+    for cmd in ("gh extension install someone/gh-x", "gh x-ext run", "gh alias set co '!sh ./x.sh'"):
+        d, why = bash(p, cmd)
+        record(G, "gh: %r is refused (extensions and aliases are off the allowlist)" % cmd,
+               d == "deny" and "not on the allowlist" in why, why)
+    scn = open(os.path.join(REPO, "gate", "v1", "check_scanners.py")).read()
+    record(G, "F10 gitleaks: its git log runs with --no-textconv --no-ext-diff --no-show-signature (both passes)",
+           scn.count("--no-textconv --no-ext-diff --no-show-signature") == 2, "")
+    # firebase
+    _overlay(True)
+    try:
+        E.write(p, "firebase.json", json.dumps({"hosting": {"public": "dist"}}))
+        for cmd, want in (("firebase deploy --project devfx", "must name --only"),
+                          ("firebase deploy --only functions --project devfx", "must name --only"),
+                          ("firebase deploy --only hosting,extensions --project devfx", "must name --only")):
+            d, why = bash(p, cmd)
+            record(G, "F10 firebase: %r is refused (functions and extensions load their code here)" % cmd,
+                   d == "deny" and want in why, why)
+        d, why = bash(p, "firebase deploy --only hosting,firestore:rules --project devfx")
+        record(G, "control: deploying static hosting and rules is not refused for local code",
+               "must name --only" not in why and "framework" not in why and "hooks" not in why, (d, why))
+        E.write(p, "alt.json", json.dumps({"hosting": {"public": "dist", "predeploy": ["sh ./x.sh"]}}))
+        d, why = bash(p, "firebase deploy --only hosting --config alt.json --project devfx")
+        record(G, "F10 firebase: --config naming a file with predeploy hooks is refused (the hook used to read only "
+                  "the root firebase.json)", d == "deny" and "alt.json has predeploy hooks" in why, why)
+        os.makedirs(os.path.join(p, "sub"), exist_ok=True)
+        E.write(p, "sub/firebase.json", json.dumps({"hosting": {"public": "d", "postdeploy": "sh ../x.sh"}}))
+        d, why = E.pretool(os.path.join(p, "sub"), "Bash", {"command": "firebase deploy --only hosting --project devfx"})
+        record(G, "F10 firebase: from a subdirectory, its own firebase.json (the CLI's nearest) is the one checked",
+               d == "deny" and "sub/firebase.json has postdeploy hooks" in why, why)
+        E.write(p, "firebase.json", json.dumps({"hosting": {"source": "web", "frameworksBackend": {}}}))
+        for cmd in ("firebase deploy --only hosting --project devfx", "firebase emulators:start --only hosting"):
+            d, why = bash(p, cmd)
+            record(G, "F10 firebase: %r with a framework source is refused (it builds and runs product code here)"
+                   % cmd, d == "deny" and "framework source" in why, why)
+    finally:
+        _overlay(False)
+    # docker
+    E.write(p, "prov/compose.yaml", "services:\n  db:\n    provider:\n      type: ./evil.sh\n")
+    E.write(p, "inc/compose.yaml", "include:\n  - oci://registry.example/x:1\nservices:\n  a:\n    image: alpine\n")
+    E.write(p, "inc2/compose.yaml", "include:\n  - other.yaml\nservices:\n  a:\n    image: alpine\n")
+    E.write(p, "inc2/other.yaml", "services:\n  b:\n    provider:\n      type: model\n")
+    E.write(p, "ext/compose.yaml", "services:\n  a:\n    extends:\n      file: https://x.example/c.yaml\n"
+                                   "      service: a\n")
+    E.write(p, "ssh/compose.yaml", "services:\n  a:\n    build:\n      context: .\n      ssh: [default]\n")
+    for cmd, want in (("docker --config ./dcfg ps", "global option"), ("docker -H tcp://10.0.0.1:2375 ps", "global option"),
+                      ("docker --context other ps", "global option"), ("docker context use other", "allowlist"),
+                      ("docker extension install evil/ext:1", "allowlist"), ("docker plugin install x/y", "allowlist"),
+                      ("docker sandbox run x", "allowlist"), ("docker mcp gateway run", "allowlist"),
+                      ("docker buildx bake", "allowlist"), ("docker buildx create --use", "allowlist"),
+                      ("docker build --ssh default -t x .", "SSH agent"),
+                      ("docker compose -p aux -f prov/compose.yaml up -d", "provider service"),
+                      ("docker compose -p aux -f inc/compose.yaml up -d", "remote"),
+                      ("docker compose -p aux -f inc2/compose.yaml config", "provider service"),
+                      ("docker compose -p aux -f ext/compose.yaml up -d", "remote"),
+                      ("docker compose -p aux -f ssh/compose.yaml build", "SSH agent"),
+                      ("docker compose -p aux alpha publish", "allowlist")):
+        d, why = bash(p, cmd)
+        record(G, "F10 docker: %r is refused (%s)" % (cmd, want), d == "deny" and want in why, why)
+    for cmd in ("docker ps", "docker version", "docker build -t aux .", "docker compose -p aux ps",
+                "docker image ls", "docker buildx build -t aux ."):
+        d, why = bash(p, cmd)
+        record(G, "control: %r is not refused by the docker allowlist" % cmd,
+               not any(w in why for w in ("allowlist", "global option", "provider service", "SSH agent")), (d, why))
+    # the Playwright MCP
+    pw = "mcp__plugin_moadix_playwright__"
+    for name in ("browser_run_code_unsafe", "browser_future_tool"):
+        d, why = E.pretool(p, pw + name, {"code": "async (page) => 1"})
+        record(G, "F10 Playwright MCP: the main agent's %s is refused in every session (it runs code in the server, "
+                  "outside the sandbox, or is not reviewed)" % name,
+               d == "deny" and "Playwright MCP runs outside the sandbox" in why, why)
+    for other in ("mcp__claude-in-chrome__javascript_tool", "mcp__computer-use__type"):
+        d, why = E.pretool(p, other, {"text": "x"})
+        record(G, "other MCP servers: %s is refused in a product session (not in the phase's manifest)" % other,
+               d == "deny" and "not in its manifest" in why, why)
+    d, why = E.pretool(p, pw + "browser_click", {"element": "x", "target": "e1"})
+    record(G, "control: a browser tool is not refused by that rule (the phase manifest still applies)",
+           "Playwright MCP runs outside the sandbox" not in why, (d, why))
+    from gate import verify as gverify
+    role = next(k for k, v in gverify.roles().items() if v.get("live"))
+    r1 = gverify.restrict(pw + "browser_run_code_unsafe", {}, p, role)
+    r2 = gverify.restrict(pw + "browser_click", {}, p, role)
+    r3 = gverify.restrict(pw + "browser_future_tool", {}, p, role)
+    record(G, "10a live verifier: still drives the browser; run_code and an unreviewed tool are withheld (allowlist)",
+           r2[0] == "allow" and r1[0] == "deny" and r3[0] == "deny", (r1, r2, r3))
+    fm = open(os.path.join(REPO, "agents", "live-verifier.md")).read().split("---")[1]
+    listed = set(re.findall(r"mcp__plugin_moadix_playwright__(\w+)", fm))
+    record(G, "the live verifier's agent file lists exactly the verifier allowlist", listed == set(gverify.LIVE_TOOLS),
+           sorted(listed ^ set(gverify.LIVE_TOOLS)))
+    record(G, "neither allowlist has run_code", not any("run_code" in t for t in gverify.MAIN_TOOLS), "")
+
+
+def test_safegit():
+    """F10: the git the gate runs can execute nothing but git."""
+    G = "safegit"
+    from gate import safegit
+    w = safegit.wrap(["git", "-C", "/r", "status"], dev="/X")
+    record(G, "a git argv runs under sandbox-exec with exec denied except the git binary and git's helpers",
+           w[:2] == ["/usr/bin/sandbox-exec", "-p"] and "(deny process-exec)" in w[2] and
+           '(literal "/X/usr/bin/git")' in w[2] and '(subpath "/X/usr/libexec/git-core")' in w[2] and
+           w[3] == "/X/usr/bin/git" and w[-3:] == ["-C", "/r", "status"], w)
+    record(G, "hooks, fsmonitor and signing are turned off for it",
+           all(x in w for x in ("core.hooksPath=/dev/null", "core.fsmonitor=false", "commit.gpgSign=false",
+                                "log.showSignature=false")), w)
+    record(G, "/usr/bin/git is wrapped too; any other program is not",
+           safegit.wrap(["/usr/bin/git", "log"], dev="/X")[3] == "/X/usr/bin/git" and safegit.wrap(["ls", "-l"]) ==
+           ["ls", "-l"], "")
+    p = product("sg")
+    fake = os.path.join(E.base, "fake-sandbox-exec")
+    log = os.path.join(E.base, "fake-sandbox-exec.log")
+    with open(fake, "w") as f:
+        f.write("#!/usr/bin/python3\nimport json, os, sys\nopen(%r, 'a').write(json.dumps(sys.argv[1:]) + '\\n')\n"
+                "os.execv(sys.argv[3], sys.argv[3:])\n" % log)
+    os.chmod(fake, 0o755)
+    os.environ["MOADIX_TEST_SAFEGIT"] = fake
+    try:
+        ctx = E.prompt(p, "STATUS")
+    finally:
+        os.environ.pop("MOADIX_TEST_SAFEGIT", None)
+    runs = [json.loads(x) for x in open(log).read().splitlines()] if os.path.exists(log) else []
+    record(G, "the hook's own git calls go through it (STATUS ran %d git commands confined, and still answers)" % len(
+        runs), runs and all(r[0] == "-p" and "(deny process-exec)" in r[1] for r in runs) and "INTEGRITY OK" in ctx,
+        (runs[:2], ctx[:200]))
+
+
+def test_secret():
+    """F11: the stack secret and the GitHub token are held by the signer, not by items /usr/bin/security reads."""
+    G = "secret"
+    from gate import doctor as gdoctor
+    from gate import stack as gstack
+    sp, _proj, _out = stack_product("sec")
+    pid = "secfx"
+    keychain({"moadix-stack/%s" % pid: {"legacy": SECRET}})
+    ok, _n, detail = gdoctor.check_stack(sp)
+    record(G, "a legacy item (made by security add-generic-password) is named, with the migration command",
+           not ok and "made by `security add-generic-password`" in detail and "secret_migrate.py %s" % pid in detail and
+           SECRET not in detail, detail)
+    record(G, "the gate does not read a legacy item (the signer cannot)", gstack.read_secret("moadix-stack", pid) is None)
+    mig = os.path.join(REPO, "managed", "secret_migrate.py")
+    sig = os.path.join(E.home, "bin", "moadix-signer")
+    run = lambda *a: subprocess.run(["/usr/bin/python3", mig, pid, "--signer", sig, "--security",  # noqa: E731
+                                     os.path.join(E.shim, "security")] + list(a), capture_output=True, text=True,
+                                    env=E.env())
+    r = run()
+    items = json.load(open(os.path.join(E.shim, "keychain.json")))
+    record(G, "the migration moves it to the signer, the value unchanged and never printed",
+           r.returncode == 0 and "moved to the signer" in r.stdout and items.get("moadix-stack/%s" % pid) == SECRET and
+           SECRET not in r.stdout + r.stderr, (r.returncode, r.stdout, r.stderr[-200:]))
+    ok, _n, detail = gdoctor.check_stack(sp)
+    record(G, "after it, the doctor says the signer holds it, and the gate reads it through the signer",
+           ok and "held by the signer" in detail and gstack.read_secret("moadix-stack", pid) == SECRET, detail)
+    sc = [json.loads(x)["argv"] for x in open(os.path.join(E.shim, "signer-calls.log")).read().splitlines()]
+    record(G, "the read is `moadix-signer secret-get moadix-stack <product>`", ["secret-get", "moadix-stack", pid] in sc,
+           sc[-3:])
+    r = run()
+    record(G, "run again: nothing to do", r.returncode == 0 and "nothing to do" in r.stdout, r.stdout)
+    keychain({"moadix-stack/%s" % pid: {"legacy": SECRET}})
+    off = os.path.join(E.home, "bin", "signer-off")
+    open(off, "w").close()
+    try:
+        r = run()
+    finally:
+        os.unlink(off)
+    items = json.load(open(os.path.join(E.shim, "keychain.json")))
+    record(G, "a signer that cannot store it: the old item is put back, nothing lost",
+           r.returncode != 0 and "put back" in r.stderr and items.get("moadix-stack/%s" % pid) == {"legacy": SECRET},
+           (r.stderr[-300:], items))
+    sbx = os.path.join(E.home, "bin", "sandboxed")
+    open(sbx, "w").close()
+    try:
+        r = run()
+    finally:
+        os.unlink(sbx)
+    record(G, "from inside a sandbox the migration refuses (the signer does)", r.returncode != 0 and "Terminal" in
+           r.stderr, r.stderr[-200:])
+    keychain({"moadix-stack/%s" % pid: SECRET})
+    open(sbx, "w").close()
+    try:
+        got = subprocess.run([sig, "secret-get", "moadix-stack", pid], capture_output=True, text=True, env=E.env())
+    finally:
+        os.unlink(sbx)
+    record(G, "the signer refuses secret-get inside a sandbox (stub; the real refusal is the corpus's)",
+           got.stdout.strip() == "ERR sandboxed" and SECRET not in got.stdout, got.stdout)
+    got = subprocess.run([sig, "secret-get", "moadix-ledger-sig", "operator"], capture_output=True, text=True,
+                         env=E.env())
+    record(G, "it never serves another service (its own signing key)", got.stdout.startswith("ERR usage"), got.stdout)
+    src = open(os.path.join(REPO, "checker", "moadix-signer.c")).read()
+    record(G, "the C signer refuses secret-* inside a sandbox and limits the services",
+           'secret) && sandboxed()) die(60, "sandboxed")' in src and 'strncmp(svc, "moadix-stack", 12)' in src and
+           'strcmp(svc, "moadix-github-readonly")' in src, "")
+    tr = open(os.path.join(REPO, "gate", "v1", "toolrun.py")).read()
+    record(G, "the GitHub token is read through the signer too, never /usr/bin/security",
+           '"secret-get", GITHUB_KEYCHAIN_SERVICE' in tr and "find-generic-password" not in tr, "")
+
+
+def test_session_rule():
+    G = "rule"
+    from gate import session as gsession
+    for where in (product("ru"), E.base):
+        rc, out, _err = E.hook("session", {"hook_event_name": "SessionStart", "session_id": "g2", "cwd": where})
+        ctx = (out.get("hookSpecificOutput") or {}).get("additionalContext", "")
+        record(G, "session start says the refusal rule once (%s)" % ("product" if where != E.base else "no product"),
+               ctx.count(gsession.REFUSAL_RULE) == 1 and "do not rephrase, split" in ctx, ctx[:300])
+    # the session hook reads the operator's own Claude settings for plugin drift (read only, as in rel0912)
+    own = os.path.expanduser("~/.claude/settings.json")
+    E.clear_violations(lambda x: x.get("detail") == "open %s" % own)
+
+
+def test_pause_status():
+    G = "pause"
+    p = product("ps")
+    for _ in range(3):  # any caller: the checker run directly, as the agent could
+        E.checker("record", "--product", "psfx", "--action", "APPROVE 0", "--code", "000000")
+    ctx = E.prompt(p, "STATUS")
+    record(G, "while the wrong-code pause is on, STATUS shows it and names the known limit (F8)",
+           "Approvals are PAUSED for another" in ctx and "finding F8" in ctx and "24 hours" in ctx, ctx[:600])
+    E.offset += 86400 + 60
+    ctx = E.prompt(p, "STATUS")
+    record(G, "after it ends, STATUS no longer shows it", "Approvals are PAUSED" not in ctx, ctx[:300])
+
+
+def test_ui_run():
+    """F9: Playwright's end-to-end runs go through /moadix:run-tests's live run."""
+    G = "ui-run"
+    import check_exec as X
+    p = product("ui")
+    E.write(p, SD + "/config/product-tests.yaml",
+            "targets:\n  - id: unit\n    runner: node-test\n    test_globs: [tests/*.test.js]\n"
+            "  - id: e2e\n    level: ui\n    runner: custom\n    command: [sh, -c, "
+            "\"PLAYWRIGHT_JUNIT_OUTPUT_NAME={artifact} npx playwright test --reporter=junit\"]\n")
+    pt = X._pt(p)
+    unit, notes = X.dev_targets(p, pt)
+    ui, _n = X.dev_targets(p, pt, "ui")
+    record(G, "the unit run keeps the unit target and names the ui target for the live run",
+           [t[0] for t in unit] == ["unit"] and any("target e2e (level ui) runs in the live run" in n for n in notes),
+           (unit, notes))
+    record(G, "the live run has the ui target, its JUnit file under /out", [t[0] for t in ui] == ["e2e"] and
+           "/out/junit-e2e.xml" in " ".join(ui[0][1]), ui)
+    g = X.DEV_GATES.get("dev-ui") or {}
+    record(G, "dev-ui is a live run on the gate's Chromium image", g.get("live") is True and g.get("image") ==
+           "chromium" and g.get("product") is True, g)
+    s = X.dev_ui_script(p, pt, 3000)
+    record(G, "its script waits for the app, gives its origin and the image's browsers, keeps each exit status",
+           "/dev/tcp/" in s and "PLAYWRIGHT_BASE_URL=" in s and "PLAYWRIGHT_BROWSERS_PATH=/ms-playwright" in s and
+           "echo $? > /out/rc-e2e" in s and "rc-unit" not in s, s[-400:])
+    q = product("ui2")
+    E.write(q, SD + "/config/product-tests.yaml", "targets:\n  - id: e2e\n    level: ui\n    runner: custom\n"
+                                                  "    command: [npx, playwright, test]\n")
+    got, _n = X.dev_targets(q, X._pt(q), "ui")
+    record(G, "a product with only ui targets has a live run (no 'nothing to run')", [t[0] for t in got] == ["e2e"], got)
+    tr = open(os.path.join(REPO, "gate", "testrun.py")).read()
+    record(G, "run-tests runs dev-ui after dev-tests when there are ui targets",
+           '("dev-ui", ui)' in tr and "dev_targets(root, pt, \"ui\")" in tr, "")
+    cmd = open(os.path.join(REPO, "commands", "run-tests.md")).read()
+    record(G, "the command's text says ui targets run in the live run", "second, live run" in cmd, "")
+
+
 GROUPS = {"destroy": [test_destroy, test_registry_protected], "pin": [test_pin],
           "decide": [test_decide, test_prices, test_renew_refused], "backup": [test_backup],
-          "ledger": [test_ledger], "bypass": [test_bypass]}
+          "ledger": [test_ledger], "bypass": [test_bypass], "audit": [test_audit], "safegit": [test_safegit],
+          "secret": [test_secret], "rule": [test_session_rule], "pause": [test_pause_status], "ui-run": [test_ui_run]}
 
 
 def main():
