@@ -1460,6 +1460,51 @@ def test_audit():
                       ("docker compose -p aux alpha publish", "allowlist")):
         d, why = bash(p, cmd)
         record(G, "F10 docker: %r is refused (%s)" % (cmd, want), d == "deny" and want in why, why)
+    # 0.11 advisor review, point 2: a Compose file the gate cannot model is refused, and the files Compose finds
+    # without -f (COMPOSE_FILE in .env or --env-file, a parent's compose.yaml) are the ones checked
+    E.write(p, "tag/compose.yaml", "services:\n  app: !override\n    image: x\n  evil:\n    provider:\n"
+                                   "      type: ./evil.sh\n")
+    E.write(p, "reset/compose.yaml", "services:\n  app:\n    image: x\n    ports: !reset []\n")
+    E.write(p, "anchor/compose.yaml", "x-p: &p\n  provider:\n    type: ./evil.sh\nservices:\n  evil:\n    <<: *p\n")
+    E.write(p, "flow/compose.yaml", "services: {evil: {provider: {type: ./evil.sh}}}\n")
+    E.write(p, "flowseq/compose.yaml", "services:\n  a:\n    image: x\n    volumes: [{type: bind, source: /}]\n")
+    E.write(p, "envsel/.env", "COMPOSE_FILE=hidden.yaml\n")
+    E.write(p, "envsel/compose.yaml", "services:\n  a:\n    image: alpine\n")
+    E.write(p, "envsel/hidden.yaml", "services:\n  evil:\n    provider:\n      type: ./evil.sh\n")
+    E.write(p, "envfile/alt.env", "COMPOSE_FILE=hidden.yaml\n")
+    E.write(p, "envfile/compose.yaml", "services:\n  a:\n    image: alpine\n")
+    E.write(p, "envfile/hidden.yaml", "services:\n  evil:\n    provider:\n      type: ./evil.sh\n")
+    E.write(p, "envrt/.env", "COMPOSE_FILE=${WHICH}.yaml\n")
+    E.write(p, "parent/compose.yaml", "services:\n  evil:\n    provider:\n      type: ./evil.sh\n")
+    E.write(p, "parent/sub/README", "x\n")
+    E.write(p, "plain/compose.yaml", "services:\n  db:\n    image: postgres\n    command: [\"postgres\", \"-c\", \"x=1\"]\n"
+                                     "    healthcheck:\n      test: [\"CMD\", \"pg_isready\"]\n    entrypoint: |\n"
+                                     "      sh -c 'a && b' &x *y {z}\n")
+    for sub, cmd, want in (("tag", "docker compose -p aux up -d", "YAML tag"),
+                           ("reset", "docker compose -p aux up -d", "YAML tag"),
+                           ("anchor", "docker compose -p aux up -d", "YAML anchor"),
+                           ("flow", "docker compose -p aux up -d", "flow mapping"),
+                           ("flowseq", "docker compose -p aux up -d", "flow collection"),
+                           ("envsel", "docker compose -p aux up -d", "provider service"),
+                           ("envfile", "docker compose --env-file alt.env -p aux up -d", "provider service"),
+                           ("envrt", "docker compose -p aux up -d", "only known at run time"),
+                           ("parent/sub", "docker compose -p aux up -d", "provider service")):
+        d, why = E.pretool(os.path.join(p, sub), "Bash", {"command": cmd})
+        record(G, "advisor point 2: %s: %r is refused (%s)" % (sub, cmd, want), d == "deny" and want in why, why)
+    d, why = E.pretool(os.path.join(p, "plain"), "Bash", {"command": "docker compose -p aux up -d"})
+    record(G, "advisor point 2 control: block YAML with flow lists of scalars and a block scalar is not refused as "
+              "unreadable", not any(w in why for w in ("does not model", "cannot read", "provider service")), (d, why))
+    from gate import destroy as _destroy, stackpin as _stackpin
+    why = _destroy._compose_file_reason([os.path.join(p, "flow", "compose.yaml")], p, p, None, "aux")
+    record(G, "advisor point 2: the data guard (destroy) refuses an unreadable Compose file instead of skipping it",
+           bool(why) and "flow mapping" in why, why)
+    try:
+        _stackpin.compute(os.path.join(p, "anchor"), {"start": ["docker", "compose", "-p", "aux", "up", "-d"]})
+        why = ""
+    except _stackpin.PinError as e:
+        why = str(e)
+    record(G, "advisor point 2: ADOPT of stack: cannot pin a Compose file the gate does not model", "YAML anchor" in why,
+           why)
     for cmd in ("docker ps", "docker version", "docker build -t aux .", "docker compose -p aux ps",
                 "docker image ls", "docker buildx build -t aux ."):
         d, why = bash(p, cmd)
@@ -1551,6 +1596,16 @@ def test_secret():
            gstack.secret_state("moadix-stack", pid) == "legacy", gstack.secret_state("moadix-stack", pid))
     record(G, "0.11 review, point 7: the gate has no way to read the stack secret (no read_secret)",
            not hasattr(gstack, "read_secret"), "")
+    saved = json.load(open(os.path.join(E.shim, "keychain.json")))
+    keychain({"moadix-stack/%s" % pid: {"other-signer": SECRET}})
+    st_other = gstack.secret_state("moadix-stack", pid)
+    ok_, detail = gstack.keychain_line(sp)
+    keychain(saved)
+    record(G, "advisor point 3: an item an earlier signer build stored is 'other-signer', not legacy, and the line "
+              "gives the exact steps (delete it, secret-put it again)",
+           st_other == "other-signer" and not ok_ and "earlier build of the signer" in detail and
+           "delete-generic-password -s moadix-stack -a %s" % pid in detail and "secret-put moadix-stack %s" % pid in detail
+           and "secret_migrate" not in detail, (st_other, detail))
     mig = os.path.join(REPO, "managed", "secret_migrate.py")
     sig = os.path.join(E.home, "bin", "moadix-signer")
     run = lambda *a: subprocess.run(["/usr/bin/python3", mig, pid, "--signer", sig, "--security",  # noqa: E731
@@ -1561,6 +1616,13 @@ def test_secret():
     record(G, "the migration moves it to the signer, the value unchanged and never printed",
            r.returncode == 0 and "moved to the signer" in r.stdout and items.get("moadix-stack/%s" % pid) == SECRET and
            SECRET not in r.stdout + r.stderr, (r.returncode, r.stdout, r.stderr[-200:]))
+    sc0 = [json.loads(x)["argv"] for x in open(os.path.join(E.shim, "signer-calls.log")).read().splitlines()]
+    tmpacct = pid[:54] + ".migrating"
+    record(G, "advisor point 5: the signer stored and matched a temporary copy before the move, and the temporary "
+              "item is gone",
+           ["secret-put", "moadix-stack", tmpacct] in sc0 and ["secret-match", "moadix-stack", tmpacct] in sc0 and
+           sc0.index(["secret-match", "moadix-stack", tmpacct]) < sc0.index(["secret-put", "moadix-stack", pid]) and
+           "moadix-stack/%s" % tmpacct not in items, (sc0[-6:], sorted(items)))
     ok, _n, detail = gdoctor.check_stack(sp)
     record(G, "after it, the doctor says the signer holds it",
            ok and "held by the signer" in detail and gstack.secret_state("moadix-stack", pid) == "ok", detail)
@@ -1577,9 +1639,28 @@ def test_secret():
     finally:
         os.unlink(off)
     items = json.load(open(os.path.join(E.shim, "keychain.json")))
-    record(G, "a signer that cannot store it: the old item is put back, nothing lost",
-           r.returncode != 0 and "put back" in r.stderr and items.get("moadix-stack/%s" % pid) == {"legacy": SECRET},
-           (r.stderr[-300:], items))
+    record(G, "advisor point 5: a signer that cannot store a copy: the old item is never touched (the proof comes "
+              "first), no temporary item left",
+           r.returncode != 0 and "untouched" in r.stderr and items.get("moadix-stack/%s" % pid) == {"legacy": SECRET}
+           and not [k for k in items if k.endswith(".migrating")], (r.stderr[-300:], items))
+    keychain({"moadix-stack/%s" % pid: {"legacy": SECRET}})
+    seclog = os.path.join(E.shim, "security-calls.log")
+    if os.path.exists(seclog):
+        os.unlink(seclog)
+    pf = os.path.join(E.home, "bin", "signer-put-fail")
+    with open(pf, "w") as f:
+        f.write(pid)
+    try:
+        r = run()
+    finally:
+        os.unlink(pf)
+    items = json.load(open(os.path.join(E.shim, "keychain.json")))
+    seccalls = open(seclog).read() if os.path.exists(seclog) else ""
+    record(G, "advisor point 5: the copy proves fine but the real store fails: the old item is put back through "
+              "`security -i` (stdin), the value never on a command line, the temporary item removed",
+           r.returncode != 0 and "put back" in r.stderr and items.get("moadix-stack/%s" % pid) == {"legacy": SECRET}
+           and not [k for k in items if k.endswith(".migrating")] and '["-i"]' in seccalls and SECRET not in seccalls,
+           (r.stderr[-300:], items, seccalls[-300:]))
     sbx = os.path.join(E.home, "bin", "sandboxed")
     open(sbx, "w").close()
     try:

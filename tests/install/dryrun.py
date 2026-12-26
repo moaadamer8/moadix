@@ -34,6 +34,12 @@ sys.path.insert(0, os.path.join(REPO, "tests", "lib"))
 import contract_fixture  # noqa: E402  (the suites' increment 7 contract fixture: COVERAGE, DISCOVERY, gap critic)
 
 
+
+def _tools_yaml():
+    sys.path.insert(0, os.path.join(REPO, "gate", "v1"))
+    import hlib
+    return hlib.load_yaml(os.path.join(REPO, "gate", "config", "tools.yaml"))["tools"]
+
 def sh(cmd, **kw):
     kw.setdefault("capture_output", True)
     kw.setdefault("text", True)
@@ -153,6 +159,16 @@ def main():
           and len(pol["env"]["MOADIX_PIN"]) == 32 and "enabledPlugins" not in pol and pol["strictKnownMarketplaces"] == [],
           "permissions.disableBypassPermissionsMode=%r, pin=%s..., strictKnownMarketplaces=%r" % (
               pol["permissions"].get("disableBypassPermissionsMode"), pol["env"]["MOADIX_PIN"][:6], pol["strictKnownMarketplaces"]))
+    # advisor review, point 4: the policy install.sh writes holds the signer's stack tools (render_policy.py adds them
+    # from tools.yaml whenever install.sh passes --checker-cdhash, which it always does) and its two pins
+    tv = {t["name"]: str(t["version"]) for t in _tools_yaml()}
+    env_ = pol.get("env") or {}
+    check("policy: MOADIX_STACK_NODE and MOADIX_STACK_DOTENVX name the pinned node and dotenvx under the installed home, "
+          "beside MOADIX_SIGPUB and MOADIX_CHECKER_CDHASH",
+          env_.get("MOADIX_STACK_NODE") == "%s/moadix/tools/node-%s/node" % (CC, tv.get("node")) and
+          env_.get("MOADIX_STACK_DOTENVX") == "%s/moadix/tools/dotenvx-%s/node_modules/@dotenvx/dotenvx/src/cli/dotenvx.js"
+          % (CC, tv.get("dotenvx")) and len(env_.get("MOADIX_SIGPUB", "")) == 32 and
+          len(env_.get("MOADIX_CHECKER_CDHASH", "")) == 40, json.dumps({k: v for k, v in env_.items() if k.startswith("MOADIX_")}))
     rels = [os.path.join(d, f) for d in ("", "v1", "config") for f in os.listdir(os.path.join(REPO, "gate", d))
             if f.endswith((".py", ".yaml", ".toml", ".ini", ".json"))]
     # increments 7b-7d: the tool configs, the confined runner's lockfiles and its scripts are installed too
@@ -216,6 +232,30 @@ def main():
           r.returncode == 0 and "MOADIX is updated" in r.stdout and "INTEGRITY OK" in o
           and [l for l in cd1.splitlines() if l.startswith("CDHash")] == [l for l in cd2.splitlines() if l.startswith("CDHash")],
           "rc=%d; %s; STATUS: %s" % (r.returncode, "updated" if "MOADIX is updated" in r.stdout else r.stdout[-200:], o[60:140]))
+    # advisor review, point 3: the update kept the installed signer (same source and flags), so no rotation
+    rec1 = open(os.path.join(CC, "moadix", "install-record")).read()
+    check("advisor point 3: an update with the same signer source and flags keeps the signer and its key (no "
+          "'Creating the ledger signing key', no 'The signer changed'), and the record holds both build ids",
+          "Creating the ledger signing key" not in r.stdout and "The signer changed" not in r.stdout and
+          "\nsigner_build=" in rec1 and "\nchecker_build=" in rec1, r.stdout[-400:])
+    polp = os.path.join(CC, "managed-settings.json")
+    pol0 = json.load(open(polp))
+    bad = json.loads(json.dumps(pol0))
+    bad["env"]["MOADIX_SIGPUB"] = "0" * 32  # the state a failed install leaves: the signer cannot match the pin
+    with open(polp, "w") as f:
+        json.dump(bad, f)
+    r3 = sh(["bash", os.path.join(REPO, "managed", "install.sh"), "--dry-run", CC, KC], input="\n")
+    pol3 = json.load(open(polp))
+    check("advisor point 3: when the signer cannot read its key against the pin, the update replaces the key and "
+          "pins the new one (decided by `pubkey`, not by comparing cdhashes)",
+          r3.returncode == 0 and "Creating the ledger signing key" in r3.stdout and
+          pol3["env"].get("MOADIX_SIGPUB") not in ("0" * 32, ""), "rc=%d %s" % (r3.returncode, r3.stdout[-400:]))
+    inst = open(os.path.join(REPO, "managed", "install.sh")).read()
+    check("advisor point 3: a really changed signer is announced before anything is installed, with the delete and "
+          "secret-put steps for each moadix-stack and moadix-github-readonly item, and asks to continue",
+          0 < inst.find("The signer changed in this version") < inst.find("3/6 Installing") and
+          "secret-put $s $a" in inst and "delete-generic-password -s $s -a $a" in inst and
+          "Continue with the install? [y/N]" in inst and 'SIGNER_REUSE == 1 ]] || put 0755' in inst, "")
     last = [l for l in r.stdout.splitlines() if l.strip()][-1:] or [""]
     check("increment 6 (ruling 4): a successful update's LAST line is exactly 'MOADIX is updated.', and it "
           "prints nothing on stderr (no 'Permission denied' from the cleanup)",

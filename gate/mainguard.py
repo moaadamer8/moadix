@@ -214,9 +214,11 @@ def _compose_model_reason(path, seen):
     if real in seen:
         return None
     seen.add(real)
-    doc = destroy._load(path)
-    if doc is None:
-        return None
+    if not os.path.exists(path):
+        return None  # Compose itself fails on a missing file
+    doc, why = destroy.load_compose(path)
+    if why:  # 0.11 advisor review, point 2: never allowed unread
+        return destroy.compose_refusal(why)
     rel = os.path.basename(path)
     base = os.path.dirname(path)
     refs = []
@@ -947,7 +949,11 @@ class _Guard(object):
             raise Refuse("docker compose with a Compose file only known at run time")
         if cwd is None:
             raise Refuse("docker compose from an unknown directory: which Compose files it reads is unknown")
-        for path in destroy._compose_files(files, pdir, cwd):
+        try:
+            paths = destroy._compose_files(files, pdir, cwd, destroy._compose_env_files(["compose"] + list(sargs)))
+        except destroy.ComposeUnknown as e:
+            raise Refuse("docker compose: %s; the guard cannot tell which Compose files it would read" % e) from None
+        for path in paths:
             why = _compose_model_reason(path, set())
             if why:
                 raise Refuse(why)

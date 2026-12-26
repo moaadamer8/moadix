@@ -152,6 +152,30 @@ static void open_kc(void) {
 }
 
 /* The checker's ACL: decrypt (and, for intent, encrypt/delete) name only this binary. */
+/* advisor review, point 3: every item this program stores carries this comment, readable without the item's value,
+ * so an item an earlier build of this program stored (unreadable after the build changed) is told apart from one made
+ * by `security add-generic-password`. */
+#define MADE_HERE "made by moadix-signer"
+
+/* Did a build of this program store the item? Reads its comment attribute only (no value, so no access check). */
+static int kc_made_here(const char *svc, const char *acct) {
+    SecKeychainItemRef item = NULL;
+    if (SecKeychainFindGenericPassword(g_kc, (UInt32)strlen(svc), svc, (UInt32)strlen(acct), acct, NULL, NULL, &item) || !item)
+        return 0;
+    UInt32 tag = kSecCommentItemAttr, fmt = CSSM_DB_ATTRIBUTE_FORMAT_STRING;
+    SecKeychainAttributeInfo info = {1, &tag, &fmt};
+    SecKeychainAttributeList *al = NULL;
+    int here = 0;
+    if (!SecKeychainItemCopyAttributesAndData(item, &info, NULL, &al, NULL, NULL) && al) {
+        for (UInt32 i = 0; i < al->count; i++)
+            if (al->attr[i].tag == kSecCommentItemAttr && al->attr[i].length == strlen(MADE_HERE) &&
+                !memcmp(al->attr[i].data, MADE_HERE, strlen(MADE_HERE))) here = 1;
+        SecKeychainItemFreeAttributesAndData(al, NULL);
+    }
+    CFRelease(item);
+    return here;
+}
+
 static OSStatus kc_create(const char *svc, const char *acct, const void *data, UInt32 len) {
     SecTrustedApplicationRef self = NULL;
     OSStatus s = SecTrustedApplicationCreateFromPath(NULL, &self);
@@ -182,8 +206,9 @@ static OSStatus kc_create(const char *svc, const char *acct, const void *data, U
             {kSecServiceItemAttr, (UInt32)strlen(svc), (void *)svc},
             {kSecAccountItemAttr, (UInt32)strlen(acct), (void *)acct},
             {kSecLabelItemAttr, (UInt32)strlen(svc), (void *)svc},
+            {kSecCommentItemAttr, (UInt32)strlen(MADE_HERE), (void *)MADE_HERE},
         };
-        SecKeychainAttributeList list = {3, attrs};
+        SecKeychainAttributeList list = {4, attrs};
         s = SecKeychainItemCreateFromContent(kSecGenericPasswordItemClass, &list, len, data, g_kc, access, NULL);
     }
     if (access) CFRelease(access);
@@ -225,6 +250,7 @@ static size_t secret_value(const char *svc, const char *acct, unsigned char *buf
     size_t n = 0;
     OSStatus s = kc_get(svc, acct, buf, max, &n);
     if (s == errSecItemNotFound) die(44, "not-found");
+    if (s && kc_made_here(svc, acct)) die(51, "not-readable-other-signer");  /* stored by an earlier build: store it again */
     if (s) die(45, "not-readable");  /* an item made by `security`: run managed/secret_migrate.py */
     return n;
 }
@@ -729,6 +755,181 @@ static void docker_cfg(char out[PATH_MAX]) {
     if (!seen) die(63, "no-compose-plugin");
 }
 
+/* ---------------------------------------------------------------- advisor review, point 1: the env files
+ * dotenvx runs `$(...)` found in a value (plain, or encrypted and double-quoted: decrypted, then substituted) with the
+ * key in its environment, and expands `$VAR`. Every env file is therefore read HERE, before the key is read, checked
+ * against a strict grammar, and copied into a private folder of this run; dotenvx is given only the copy, so the
+ * bytes it reads are the bytes that were checked. The grammar, one line at a time, printable ASCII only:
+ *   empty | "#" comment (from the first column) | NAME=VALUE, NAME [A-Za-z_][A-Za-z0-9_]* and unique in the file
+ *   VALUE: empty; an encrypted value "encrypted:<base64>" unquoted, '...' or "..." (the copy always writes it
+ *   single-quoted, which dotenvx neither expands nor substitutes); or a plain value with no $ ` \ ' " -- unquoted
+ *   (no space or #), '...' or "...".
+ * Refused: export, spaces around =, multi-line values, tabs, CR, anything else. Also refused: names that would steer
+ * docker, Compose, dotenvx, node or the loader when dotenvx passes them to docker (DOCKER_*, COMPOSE_*, BUILDX_*,
+ * BUILDKIT_*, DOTENVX_*, DOTENV_* but DOTENV_PUBLIC_KEY*, NODE_*, NPM_*, DYLD_*, LD_*, PATH, HOME, TMPDIR, SHELL, ENV,
+ * BASH_ENV, IFS). dotenvx's own extras are switched off in its environment: armor (events to dotenvx's service),
+ * the native keychain, 1Password and Bitwarden (op:// and bw values run those programs). */
+#define ENV_MAX (1u << 20)
+#define ENV_FILES 16
+static char ENV_DIR[PATH_MAX];
+static char *ENV_COPY[ENV_FILES];
+static int ENV_N;
+
+static void opstate_base(char base[PATH_MAX]) {
+    if (MOADIX_OPSTATE[0]) { strlcpy(base, MOADIX_OPSTATE, PATH_MAX); return; }
+    struct passwd *pw = getpwuid(getuid());
+    if (!pw) die(63, "no-home");
+    snprintf(base, PATH_MAX, "%s/.config/moadix", pw->pw_dir);
+}
+
+static void env_clean(void) {
+    for (int i = 0; i < ENV_N; i++) {
+        if (!ENV_COPY[i]) continue;
+        unlink(ENV_COPY[i]);
+        char *d = strrchr(ENV_COPY[i], '/');
+        if (d) { *d = 0; rmdir(ENV_COPY[i]); }
+        free(ENV_COPY[i]); ENV_COPY[i] = NULL;
+    }
+    if (ENV_DIR[0]) { rmdir(ENV_DIR); ENV_DIR[0] = 0; }
+}
+
+static int private_dir(const char *p) {
+    struct stat st;
+    return !lstat(p, &st) && S_ISDIR(st.st_mode) && st.st_uid == getuid() && !(st.st_mode & 077);
+}
+
+static void env_dir(void) {
+    if (ENV_DIR[0]) return;
+    char base[PATH_MAX], d[PATH_MAX];
+    opstate_base(base);
+    snprintf(d, sizeof d, "%s/stackenv", base);
+    if (mkdir(d, 0700) && errno != EEXIST) die(65, "env-copy: no private folder");
+    if (!private_dir(d)) die(65, "env-copy: the private folder is not private");
+    snprintf(ENV_DIR, sizeof ENV_DIR, "%s/run.XXXXXX", d);
+    if (!mkdtemp(ENV_DIR)) { ENV_DIR[0] = 0; die(65, "env-copy: no private folder"); }
+    atexit(env_clean);
+}
+
+/* Open a product-relative path (rel_file already checked) without following a symlink in any component. */
+static int open_rel(const char *rel) {
+    char buf[PATH_MAX];
+    if (strlcpy(buf, rel, sizeof buf) >= sizeof buf) return -1;
+    int dfd = open(".", O_RDONLY | O_DIRECTORY);
+    char *p = buf;
+    for (;;) {
+        char *s = strchr(p, '/');
+        if (!s) break;
+        *s = 0;
+        int nd = dfd < 0 ? -1 : openat(dfd, p, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+        if (dfd >= 0) close(dfd);
+        dfd = nd;
+        p = s + 1;
+    }
+    if (dfd < 0) return -1;
+    int fd = openat(dfd, p, O_RDONLY | O_NOFOLLOW);
+    close(dfd);
+    return fd;
+}
+
+static int b64_char(int c) { return isalnum(c) || c == '+' || c == '/' || c == '='; }
+
+static int env_name_denied(const char *k) {
+    static const char *pre[] = {"DOCKER_", "COMPOSE_", "BUILDX_", "BUILDKIT_", "DOTENVX_", "NODE_", "NPM_", "DYLD_", "LD_", NULL};
+    static const char *ex[] = {"PATH", "HOME", "TMPDIR", "SHELL", "ENV", "BASH_ENV", "IFS", NULL};
+    char u[132]; size_t n = strlen(k);
+    for (size_t i = 0; i <= n; i++) u[i] = (char)toupper((unsigned char)k[i]);
+    if (!strncmp(u, "DOTENV_", 7))
+        return !(!strcmp(u, "DOTENV_PUBLIC_KEY") || !strncmp(u, "DOTENV_PUBLIC_KEY_", 18));
+    for (int i = 0; pre[i]; i++) if (!strncmp(u, pre[i], strlen(pre[i]))) return 1;
+    for (int i = 0; ex[i]; i++) if (!strcmp(u, ex[i])) return 1;
+    return 0;
+}
+
+static void env_bad(const char *file, int line, const char *why) {
+    char m[PATH_MAX + 200];
+    snprintf(m, sizeof m, "env-file %s line %d: %s", file, line, why);
+    die(65, m);
+}
+
+/* Check one env file; append its normalised form (NAME=VALUE lines only) to out. */
+static size_t env_check(const char *file, const char *b, size_t n, char *out) {
+    char names[512][129]; int nn = 0, ln = 0; size_t o = 0;
+    for (size_t i = 0; i < n;) {
+        size_t e = i; while (e < n && b[e] != '\n') e++;
+        const char *l = b + i; size_t len = e - i;
+        ln++;
+        i = e + 1;
+        for (size_t k = 0; k < len; k++)
+            if ((unsigned char)l[k] < 0x20 || (unsigned char)l[k] > 0x7e) env_bad(file, ln, "a byte that is not printable ASCII (tab, CR, NUL or non-ASCII)");
+        if (!len || l[0] == '#') continue;
+        size_t k = 0;
+        if (!(isalpha((unsigned char)l[0]) || l[0] == '_')) env_bad(file, ln, "not NAME=VALUE (export, spaces and other forms are refused)");
+        while (k < len && (isalnum((unsigned char)l[k]) || l[k] == '_')) k++;
+        if (k >= len || l[k] != '=' || k > 128) env_bad(file, ln, "not NAME=VALUE (export, spaces and other forms are refused)");
+        char name[129]; memcpy(name, l, k); name[k] = 0;
+        if (env_name_denied(name)) env_bad(file, ln, "a name that would steer docker, Compose, dotenvx or the loader");
+        for (int j = 0; j < nn; j++) if (!strcmp(names[j], name)) env_bad(file, ln, "a name set twice");
+        if (nn >= 512) env_bad(file, ln, "more than 512 names");
+        strlcpy(names[nn++], name, sizeof names[0]);
+        const char *v = l + k + 1; size_t vn = len - k - 1;
+        char q = 0;
+        if (vn && (v[0] == '\'' || v[0] == '"')) {
+            q = v[0];
+            if (vn < 2 || v[vn - 1] != q) env_bad(file, ln, "a quote that does not close on its line (multi-line values are refused)");
+            v++; vn -= 2;
+        }
+        int enc = vn >= 10 && !strncmp(v, "encrypted:", 10);
+        for (size_t j = 0; j < vn; j++) {
+            char c = v[j];
+            if (enc && j >= 10) { if (!b64_char((unsigned char)c)) env_bad(file, ln, "an encrypted value that is not base64"); continue; }
+            if (c == '$' || c == '`' || c == '\\' || c == '\'' || c == '"') env_bad(file, ln, "a plain value with $ ` \\ or a quote (dotenvx would expand or run it)");
+            if (!q && (c == ' ' || c == '#')) env_bad(file, ln, "an unquoted value with a space or #");
+        }
+        if (enc && vn == 10) env_bad(file, ln, "an empty encrypted value");
+        memcpy(out + o, name, k); o += k; out[o++] = '=';
+        if (enc) { out[o++] = '\''; memcpy(out + o, v, vn); o += vn; out[o++] = '\''; }
+        else if (q) { out[o++] = q; memcpy(out + o, v, vn); o += vn; out[o++] = q; }
+        else { memcpy(out + o, v, vn); o += vn; }
+        out[o++] = '\n';
+    }
+    return o;
+}
+
+/* Read, check and copy one env file; returns the copy's absolute path (dotenvx reads only that). The copy keeps the
+ * file's name, from which dotenvx derives the key's variable name. */
+static const char *env_copy(const char *rel) {
+    if (ENV_N >= ENV_FILES) die(61, "shape: more than 16 env files");
+    int fd = open_rel(rel);
+    if (fd < 0) { char m[PATH_MAX + 64]; snprintf(m, sizeof m, "env-file %s: missing, or a symlink on its path", rel); die(65, m); }
+    struct stat st;
+    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_size > (off_t)ENV_MAX) { close(fd); die(65, "env-file: not a regular file of at most 1 MiB"); }
+    size_t n = (size_t)st.st_size, got = 0;
+    char *b = malloc(n + 1), *out = malloc(2 * n + 16);  /* quotes added to unquoted encrypted values at most double it */
+    if (!b || !out) die(64, "memory");
+    while (got < n) {
+        ssize_t r = read(fd, b + got, n - got);
+        if (r < 0) { if (errno == EINTR) continue; break; }
+        if (r == 0) break;
+        got += (size_t)r;
+    }
+    char extra;
+    if (got != n || read(fd, &extra, 1) != 0) { close(fd); die(65, "env-file: changed while it was read"); }
+    close(fd);
+    size_t on = env_check(rel, b, n, out);
+    env_dir();
+    char sub[PATH_MAX], path[PATH_MAX];
+    snprintf(sub, sizeof sub, "%s/%d", ENV_DIR, ENV_N);
+    if (mkdir(sub, 0700)) die(65, "env-copy: cannot write the copy");
+    const char *slash = strrchr(rel, '/');
+    snprintf(path, sizeof path, "%s/%s", sub, slash ? slash + 1 : rel);
+    ENV_COPY[ENV_N++] = strdup(path);
+    int wfd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0600);
+    if (wfd < 0 || !write_all(wfd, out, on) || close(wfd)) die(65, "env-copy: cannot write the copy");
+    memset_s(b, n + 1, 0, n + 1); free(b);
+    memset_s(out, on, 0, on); free(out);
+    return ENV_COPY[ENV_N - 1];
+}
+
 #define OUT_CAP (8u << 20)
 
 /* Run argv with envp. stdio: stdin and stdout are this process's; else stdin is /dev/null and stdout joins stderr.
@@ -812,27 +1013,39 @@ static int cmd_stack_run(int argc, char **argv) {
     char node[PATH_MAX], js[PATH_MAX], docker[PATH_MAX], cfg[PATH_MAX];
     stack_tools(node, js, docker);
     docker_cfg(cfg);
+    /* advisor point 1: every env file checked and copied before the key is read; dotenvx gets only the copies */
+    char **ca = calloc((size_t)n * 2 + 4, sizeof *ca);
+    if (!ca) die(64, "memory");
+    int m = 0;
+    ca[m++] = node; ca[m++] = js; ca[m++] = "run";
+    for (int i = 2; i < dash; i++) {
+        const char *v;
+        if (opt_value(n, a, &i, "-f", "--env-file", &v)) { ca[m++] = "-f"; ca[m++] = (char *)env_copy(v); }
+        else ca[m++] = a[i];
+    }
+    ca[m++] = "--"; ca[m++] = docker;
+    for (int i = dash + 2; i < n; i++) ca[m++] = a[i];
+    ca[m] = NULL;
     static unsigned char key[8192];
     size_t kn = secret_value(argv[2], argv[3], key, sizeof key - 1);
     struct passwd *pw = getpwuid(getuid());
     if (!pw) die(63, "no-home");
-    char *envp[] = {env_kv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 29), env_kv("HOME", pw->pw_dir, strlen(pw->pw_dir)),
-                    env_kv("DOCKER_CONFIG", cfg, strlen(cfg)), env_kv(argv[4], (const char *)key, kn), NULL};
-    char **ca = calloc((size_t)n + 2, sizeof *ca);
-    if (!ca) die(64, "memory");
-    ca[0] = node; ca[1] = js;
-    for (int i = 1; i < n; i++) ca[i + 1] = (i == dash + 1) ? docker : a[i];
+    char *envp[] = {env_kv(argv[4], (const char *)key, kn), env_kv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 29),
+                    env_kv("HOME", pw->pw_dir, strlen(pw->pw_dir)), env_kv("DOCKER_CONFIG", cfg, strlen(cfg)),
+                    "DOTENVX_NO_ARMOR=true", "DOTENVX_NO_NATIVE=true", "DOTENVX_NO_1PASSWORD=true",
+                    "DOTENVX_NO_BITWARDEN=true", NULL};
     char *out = NULL; size_t on = 0;
     int rc = run_child(ca, envp, stdio, &out, &on);
-    size_t el = strlen(envp[3]);
-    memset_s(envp[3], el, 0, el);
+    env_clean();
+    size_t el = strlen(envp[0]);
+    memset_s(envp[0], el, 0, el);
     int withheld = holds_key(out, on, key, kn);
     memset_s(key, sizeof key, 0, sizeof key);
     FILE *dst = stdio ? stderr : stdout;
     if (withheld) fputs("output withheld: it contained a secret\n", dst); else fwrite(out, 1, on, dst);
     fflush(dst);
     memset_s(out, on, 0, on); free(out);
-    for (int i = 0; envp[i]; i++) free(envp[i]);
+    for (int i = 0; i < 4; i++) free(envp[i]);  /* the DOTENVX_NO_* entries are literals */
     free(ca);
     fprintf(stderr, "moadix-signer: ran exit=%d withheld=%d\n", rc, withheld);
     return rc;
@@ -847,16 +1060,20 @@ static int cmd_stack_check(int argc, char **argv) {
     for (int i = 5; i < argc; i++) if (!rel_file(argv[i])) die(61, "shape: an env file outside the product");
     char node[PATH_MAX], js[PATH_MAX];
     stack_tools(node, js, NULL);
+    if (argc - 5 > ENV_FILES) die(61, "shape: more than 16 env files");
+    const char *copy[ENV_FILES];
+    for (int i = 5; i < argc; i++) copy[i - 5] = env_copy(argv[i]);  /* advisor point 1: before the key is read */
     static unsigned char key[8192];
     size_t kn = secret_value(argv[2], argv[3], key, sizeof key - 1);
     struct passwd *pw = getpwuid(getuid());
     if (!pw) die(63, "no-home");
-    char *envp[] = {env_kv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 29), env_kv("HOME", pw->pw_dir, strlen(pw->pw_dir)),
-                    env_kv(argv[4], (const char *)key, kn), NULL};
+    char *envp[] = {env_kv(argv[4], (const char *)key, kn), env_kv("PATH", "/usr/bin:/bin:/usr/sbin:/sbin", 29),
+                    env_kv("HOME", pw->pw_dir, strlen(pw->pw_dir)), "DOTENVX_NO_ARMOR=true", "DOTENVX_NO_NATIVE=true",
+                    "DOTENVX_NO_1PASSWORD=true", "DOTENVX_NO_BITWARDEN=true", NULL};
     memset_s(key, sizeof key, 0, sizeof key);
     int bad = 0;
     for (int i = 5; i < argc; i++) {
-        char *ca[] = {node, js, "get", "-f", argv[i], NULL};
+        char *ca[] = {node, js, "get", "-f", (char *)copy[i - 5], NULL};
         char *out = NULL; size_t on = 0;
         int rc = run_child(ca, envp, 0, &out, &on);
         int enc = 0;
@@ -864,9 +1081,10 @@ static int cmd_stack_check(int argc, char **argv) {
         memset_s(out, on, 0, on); free(out);
         if (rc || enc) { printf("BAD %s exit=%d encrypted=%d\n", argv[i], rc, enc); bad = 1; }
     }
-    size_t el = strlen(envp[2]);
-    memset_s(envp[2], el, 0, el);
-    for (int i = 0; envp[i]; i++) free(envp[i]);
+    env_clean();
+    size_t el = strlen(envp[0]);
+    memset_s(envp[0], el, 0, el);
+    for (int i = 0; i < 3; i++) free(envp[i]);  /* the DOTENVX_NO_* entries are literals */
     if (!bad) printf("OK\n");
     return bad;
 }

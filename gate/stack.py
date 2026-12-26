@@ -502,7 +502,8 @@ def signer_result(text):
 
 def secret_state(svc, pid):
     """'ok' (the signer holds it), 'legacy' (made by `security`, readable by any caller of /usr/bin/security),
-    'missing', or 'unknown'. Never reads the value into this process."""
+    'other-signer' (stored by an earlier build of the signer, which a changed build cannot read: advisor review,
+    point 3), 'missing', or 'unknown'. Never reads the value into this process."""
     try:
         p = subprocess.run([signer_bin(), "secret-check", svc, pid], capture_output=True, text=True, timeout=20,
                            stdin=subprocess.DEVNULL)
@@ -513,9 +514,18 @@ def secret_state(svc, pid):
         return "ok"
     if out == "ERR not-readable":
         return "legacy"
+    if out == "ERR not-readable-other-signer":
+        return "other-signer"
     if out == "ERR not-found":
         return "missing"
     return "unknown"
+
+
+def restore_steps(svc, pid):
+    """What to do with an item an earlier signer build stored (advisor review, point 3)."""
+    return ("was stored by an earlier build of the signer; this build cannot read it (the Keychain ties an item to the "
+            "program's code signature). Store it again once in Terminal, the value from your password manager: "
+            "`/usr/bin/security delete-generic-password -s %s -a %s`, then `%s`" % (svc, pid, setup_command(svc, pid)))
 
 
 def item_present(svc, pid):
@@ -541,6 +551,8 @@ def keychain_line(root):
     held = secret_state(svc, pid)
     if held == "ok":
         return True, "Keychain item %s/%s present, held by the signer (its value is not read here)" % (svc, pid)
+    if held == "other-signer":
+        return False, "Keychain item %s/%s %s" % (svc, pid, restore_steps(svc, pid))
     if held == "legacy" or (held != "missing" and item_present(svc, pid)):
         return False, ("Keychain item %s/%s was made by `security add-generic-password`, so any program that runs "
                        "/usr/bin/security reads it without a prompt (0.11, F11). Move it to the signer once in "
@@ -821,15 +833,21 @@ def work(root, verb):
         pid = product_id(root) or ""
         env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:" + ":".join(_trusted_dirs()), "HOME": os.environ.get("HOME", "")}
         missing = []
-        legacy = False
+        legacy = other = False
         for s in spec["secrets"]:
             st_ = secret_state(s["keychain"], pid)
             if st_ != "ok":
                 missing.append(s)
                 legacy = legacy or st_ == "legacy"
+                other = other or st_ == "other-signer"
             else:
                 SIGNER_CTX = (s["keychain"], pid, s["env"])
-        if missing and legacy:
+        if missing and other:
+            s = missing[0]
+            doc.update(exit=None, error="the Keychain item %s/%s %s; nothing ran" % (
+                s["keychain"], pid, restore_steps(s["keychain"], pid)))
+            payload["error"] = "keychain item from another signer build"
+        elif missing and legacy:
             s = missing[0]
             doc.update(exit=None, error="the Keychain item %s/%s was made by `security add-generic-password`, so any "
                                         "program that runs /usr/bin/security reads it; nothing ran. The operator moves "

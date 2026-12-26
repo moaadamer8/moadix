@@ -398,7 +398,7 @@ What each line shows:
 
 Expected: moadix-stack/task-tracker: moved to the signer; the value read back unchanged. .
 
-The script never prints the value. If the signer cannot store it, the old item is put back and nothing changes. Keep the copy in your password manager. A new product's key is stored with `"/Library/Application Support/ClaudeCode/moadix/bin/moadix-signer" secret-put moadix-stack <product>` (it asks for the value, not shown).
+The script never prints the value and never puts it on a command line. Before it deletes anything, the signer stores a copy under a temporary account (`task-tracker.migrating`) and reads it back; if that fails, nothing changes. If the final store fails, the old item is put back. macOS may ask for your login password when the temporary item is removed. Keep the copy in your password manager. A new product's key is stored with `"/Library/Application Support/ClaudeCode/moadix/bin/moadix-signer" secret-put moadix-stack <product>` (it asks for the value, not shown).
 
 **7. Refresh.** In one new session: `/plugin marketplace update moadix`, then `/reload-plugins`. `/plugin` shows moadix **0.11.0**. The session's first message from MOADIX now starts with the refusal rule: when the hook or the sandbox refuses something, the agent reports it and asks.
 
@@ -429,6 +429,12 @@ The ready-made DECIDE now leaves out D-17, D-18 and D-20, naming `phase 10a is n
    ```
 
    Delete that copy once the password-manager entry is checked: the start in item 4 proves the signer's item decrypts the env file.
+
+   **The env file rules (advisor review, point 1).** The signer reads each env file itself before it reads the key and gives dotenvx a checked private copy. dotenvx would otherwise run a `$(...)` in a value, with the key in its environment. task-tracker's `env/local.env` passes as it is. In any product's env file, each line is empty, a `#` comment from the first column, or `NAME=VALUE`:
+   - an encrypted value as dotenvx writes it (`"encrypted:..."`, quoted or not);
+   - a plain value with no `$`, backtick, backslash or quote, quoted if it has a space or `#`.
+
+   It is refused, and nothing runs, if it has `export`, spaces around `=`, a value over several lines, a name set twice, a tab, a CR or non-ASCII. Names that steer docker, Compose or dotenvx are refused too: `DOCKER_*`, `COMPOSE_*`, `BUILDX_*`, `DOTENVX_*`, and `DOTENV_*` other than the public key. The error names the file and the line.
 4. **Adopt stack: again.** Stacks adopted before 0.11 have no file pin, so their next start is refused with "the adopted stack: has no pin of the files Compose reads (it was adopted before MOADIX 0.11)". In a session in `~/task-tracker`, ask the agent to propose `stack:` unchanged in `.sdlc-proposals/product.yaml`, then send the adopt command for product.yaml with your code (the form STATUS shows). The reply lists each pinned file with its sha256. Then ask the agent to run `/moadix:stack start`; `.sdlc/cache/stack.json` shows `exit: 0`.
 
 **9. Try a restore without changing anything.** Check the newest bundle:

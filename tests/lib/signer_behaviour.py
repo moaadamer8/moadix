@@ -22,7 +22,7 @@ def _run(sig, args, env, data=None):
     return subprocess.run([sig] + list(args), input=data, capture_output=True, text=True, env=env, timeout=600)
 
 
-def run(record, G, sig, good, env=None, line_for=None, stack_svc="moadix-stack", acct="parityfx"):
+def run(record, G, sig, good, env=None, line_for=None, stack_svc="moadix-stack", acct="parityfx", workdir=None):
     r = _run(sig, ["init"], env)
     record(G, "init again is refused: ERR already-initialised, exit 20, no pin and no key printed",
            r.returncode == 20 and r.stdout.strip() == "ERR already-initialised" and "OK pin=" not in r.stdout and
@@ -105,3 +105,60 @@ def run(record, G, sig, good, env=None, line_for=None, stack_svc="moadix-stack",
     r = _run(sig, ["stack-run", stack_svc, acct, "DOTENV_PRIVATE_KEY_LOCAL", "merge", "--", "sh", "-c", "env"], env)
     record(G, "stack-run refuses a command that is not dotenvx run ... docker compose (exit 61)",
            r.returncode == 61 and r.stdout.startswith("ERR shape") and val not in r.stdout + r.stderr, r.stdout)
+    env_grammar(record, G, sig, env, stack_svc, acct, workdir)
+
+
+# advisor review, point 1: the env-file grammar, checked before the key is read. Each file is given to stack-check
+# for an account that holds no key: a file the grammar accepts gets as far as the key (ERR not-found, 44); a file it
+# refuses stops at ERR env-file (65), before any Keychain read and before dotenvx could run.
+GRAMMAR = [
+    ("plain values, comments, a public key line and an empty value",
+     "#/---[DOTENV_PUBLIC_KEY]---/\n# a comment: $(touch x) is only text here\nDOTENV_PUBLIC_KEY_LOCAL=\"03ab12\"\n"
+     "A=plain\nB='single quoted text'\nC=\"double quoted text\"\nD=\n", True),
+    ("an encrypted value, double-quoted as dotenvx writes it (the copy single-quotes it)",
+     "DOTENV_PUBLIC_KEY_LOCAL=\"03ab\"\nAPP_DB_PASSWORD=\"encrypted:BKw1P3abc+/=\"\n", True),
+    ("an encrypted value, single-quoted or unquoted", "X='encrypted:BDx'\nY=encrypted:BDy\n", True),
+    ("a last line without a newline", "A=1", True),
+    ("a plain value with $(...)", "A=\"$(touch /tmp/moadix-ran)\"\n", False),
+    ("a plain value with $(...) in single quotes", "A='$(touch /tmp/moadix-ran)'\n", False),
+    ("an unquoted plain value with $(...)", "A=$(touch /tmp/moadix-ran)\n", False),
+    ("a backtick", "A=\"`touch /tmp/moadix-ran`\"\n", False),
+    ("a ${VAR} expansion", "A=\"${HOME}\"\n", False),
+    ("an encrypted value that is not base64 (a command after it)", "A=\"encrypted:BD$(touch x)\"\n", False),
+    ("a multi-line value", "A=\"line one\nline two\"\n", False),
+    ("an export prefix", "export A=1\n", False),
+    ("spaces around =", "A = 1\n", False),
+    ("a duplicate name", "A=1\nA=2\n", False),
+    ("a tab", "A=\t1\n", False),
+    ("a carriage return", "A=1\r\n", False),
+    ("non-ASCII", "A=café\n", False),
+    ("an unquoted value with a space", "A=two words\n", False),
+    ("a backslash", "A=\"a\\nb\"\n", False),
+    ("a name that steers docker (DOCKER_HOST)", "DOCKER_HOST=tcp://10.0.0.1:2375\n", False),
+    ("a name that picks Compose files (COMPOSE_FILE)", "COMPOSE_FILE=evil.yaml\n", False),
+    ("a name that turns dotenvx's extras back on (DOTENVX_NO_ARMOR)", "DOTENVX_NO_ARMOR=false\n", False),
+    ("a private key in the file (DOTENV_PRIVATE_KEY_LOCAL)", "DOTENV_PRIVATE_KEY_LOCAL=abc\n", False),
+    ("the loader (DYLD_INSERT_LIBRARIES)", "DYLD_INSERT_LIBRARIES=/tmp/x.dylib\n", False),
+    ("PATH", "PATH=/tmp\n", False),
+]
+
+
+def env_grammar(record, G, sig, env, stack_svc, acct, workdir=None):
+    """workdir: where the product folder is made (inside the caller's fixture, whose guard flags any other)."""
+    with tempfile.TemporaryDirectory(dir=workdir) as d:
+        os.makedirs(os.path.join(d, "env"))
+        for i, (name, text, ok) in enumerate(GRAMMAR):
+            rel = "env/g%d.env" % i
+            with open(os.path.join(d, rel), "w", encoding="utf-8", newline="") as f:
+                f.write(text)
+            r = subprocess.run([sig, "stack-check", stack_svc, acct + "-none", "DOTENV_PRIVATE_KEY_LOCAL", rel],
+                               capture_output=True, text=True, env=env, cwd=d, timeout=120)
+            want = (44, "ERR not-found") if ok else (65, "ERR env-file %s line" % rel)
+            record(G, "env grammar, %s: %s" % (name, "accepted (reaches the key: not-found)" if ok else
+                                                "refused before the key is read (exit 65)"),
+                   r.returncode == want[0] and r.stdout.strip().startswith(want[1]), (r.returncode, r.stdout.strip()))
+        os.symlink(os.path.join(d, "env", "g0.env"), os.path.join(d, "env", "link.env"))
+        r = subprocess.run([sig, "stack-check", stack_svc, acct + "-none", "DOTENV_PRIVATE_KEY_LOCAL", "env/link.env"],
+                           capture_output=True, text=True, env=env, cwd=d, timeout=120)
+        record(G, "env grammar: an env file that is a symlink is refused (the bytes read are the file's own)",
+               r.returncode == 65 and "symlink" in r.stdout, (r.returncode, r.stdout.strip()))

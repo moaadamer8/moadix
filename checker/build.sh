@@ -27,7 +27,13 @@ if [[ "${1:-}" == "--test" ]]; then
     if [[ -n "${MOADIX_TEST_DOCKER:-}" ]]; then defs+=("-DMOADIX_DOCKER=\"$MOADIX_TEST_DOCKER\""); fi
   fi
 fi
-clang -O2 -Wall -Wextra -Wno-unused-parameter ${defs[@]+"${defs[@]}"} -framework Security -framework CoreFoundation \
+cflags=(-O2 -Wall -Wextra -Wno-unused-parameter)
+clang "${cflags[@]}" ${defs[@]+"${defs[@]}"} -framework Security -framework CoreFoundation \
   -o "$out" "$here/$prog.c"
 codesign -s - -o runtime -f --identifier "$ident" "$out" 2>/dev/null
+# 0.11 advisor review, point 3: the build's identity is its source and every flag, not its cdhash, so a new Xcode
+# (a different binary from the same source) does not count as a changed program. install.sh keeps the installed
+# binary while this value is unchanged, and the Keychain items it holds stay readable.
+{ printf '%s\n' "$prog" "${cflags[*]}" "${defs[*]-}" "-framework Security -framework CoreFoundation" \
+    "codesign -s - -o runtime --identifier $ident"; cat "$here/$prog.c"; } | /usr/bin/shasum -a 256 | cut -d' ' -f1 > "$out.build-id"
 codesign -dv "$out" 2>&1 | grep -E 'Identifier|flags|CDHash'

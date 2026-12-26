@@ -313,34 +313,242 @@ DEFAULT_FILES = (("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-
                   "docker-compose.override.yml"))
 
 
-def _compose_files(files, pdir, ccwd):
-    base = os.path.join(ccwd or "/", pdir) if pdir else (ccwd or "/")
-    if files:
-        return [os.path.join(ccwd or "/", f) for f in files if not re.search(r"[$`]", f)]
-    out = []
-    for group in DEFAULT_FILES:
-        for n in group:
-            if os.path.isfile(os.path.join(base, n)):
-                out.append(os.path.join(base, n))
-                break
+def _compose_env_files(argv):
+    """The --env-file values of `compose ...` (they replace the project directory's .env)."""
+    out, i = [], 1
+    while i < len(argv) and argv[i].startswith("-"):
+        name, eq, val = argv[i].partition("=")
+        if name in COMPOSE_GLOBAL_VALUE and not eq and i + 1 < len(argv):
+            val = argv[i + 1]
+            i += 1
+        if name == "--env-file":
+            out.append(val)
+        i += 1
     return out
 
 
-def _load(p):
-    from .v1 import hlib
+def _env_vars(p):
+    """KEY=VALUE lines of an env file (quotes removed), as Compose reads them for COMPOSE_*."""
+    out = {}
     try:
-        doc = hlib.load_yaml(p)
-    except Exception:  # noqa: BLE001
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                m = re.match(r"^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$", line)
+                if m:
+                    v = m.group(2)
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                        v = v[1:-1]
+                    out[m.group(1)] = v
+    except OSError:
+        pass
+    return out
+
+
+def _compose_files(files, pdir, ccwd, env_files=()):
+    """The Compose files `docker compose` would read, found as Compose finds them: -f; else COMPOSE_FILE from the
+    environment, the --env-file files or the project directory's .env; else compose.yaml and its override in the
+    project directory or the nearest parent that has one. 0.11 advisor review, point 2: before, only the -f files or
+    the project directory itself were looked at, so COMPOSE_FILE in .env or a parent's compose.yaml went unread.
+    Raises ComposeUnknown when the files are only known at run time."""
+    ccwd = ccwd or "/"
+    base = os.path.join(ccwd, pdir) if pdir else ccwd
+    if files:
+        if any(re.search(r"[$`]", f) for f in files):
+            raise ComposeUnknown("a Compose file named only at run time")
+        return [os.path.join(ccwd, f) for f in files]
+    envs = {}
+    for ef in env_files or [os.path.join(base, ".env")]:
+        if re.search(r"[$`]", ef):
+            raise ComposeUnknown("an --env-file named only at run time")
+        envs.update(_env_vars(os.path.join(ccwd, ef)))
+    cf = os.environ.get("COMPOSE_FILE") or envs.get("COMPOSE_FILE")
+    if cf:
+        if re.search(r"[$`]", cf) or cf.startswith("encrypted:"):
+            raise ComposeUnknown("COMPOSE_FILE is only known at run time (%s)" % cf[:60])
+        sep = os.environ.get("COMPOSE_PATH_SEPARATOR") or envs.get("COMPOSE_PATH_SEPARATOR") or ":"
+        return [os.path.join(base, f) for f in cf.split(sep) if f]
+    d = os.path.realpath(base)
+    while True:
+        out = []
+        for group in DEFAULT_FILES:
+            for n in group:
+                if os.path.isfile(os.path.join(d, n)):
+                    out.append(os.path.join(d, n))
+                    break
+        if out:
+            return out
+        parent = os.path.dirname(d)
+        if parent == d:
+            return []
+        d = parent
+
+
+def _load(p):
+    """The Compose file as a mapping, or None when the gate cannot model it (load_compose says why)."""
+    doc, why = load_compose(p)
+    return None if why else doc
+
+
+# 0.11 advisor review, point 2: a Compose file the gate cannot model is refused, never passed unread. Compose
+# accepts YAML the gate's parser does not model: tags (!reset, !override), anchors, aliases and `<<:` merge keys,
+# flow mappings ({...}). The parser fails on some of them and reads others as plain strings, so a provider service
+# or a live volume could sit where no check looks. Flow sequences of plain scalars (["CMD", "pg_isready"]) are the
+# common case and are read as lists.
+class ComposeUnknown(Exception):
+    pass
+
+
+_BLOCK = re.compile(r"(?:^|:|-)\s*[|>][+-]?[0-9]?\s*$")
+
+
+def _bare(line):
+    """The line without its quoted parts and its comment (YAML quoting: '' inside single, \\ inside double)."""
+    out, i, n = [], 0, len(line)
+    while i < n:
+        c = line[i]
+        if c == "#" and (i == 0 or line[i - 1] in " \t"):
+            break
+        if c in "'\"" and (i == 0 or line[i - 1] in " \t:-[{,"):
+            j = i + 1
+            while j < n:
+                if c == "'" and line[j] == "'" and j + 1 < n and line[j + 1] == "'":
+                    j += 2
+                    continue
+                if c == '"' and line[j] == "\\":
+                    j += 2
+                    continue
+                if line[j] == c:
+                    break
+                j += 1
+            out.append("Q")
+            i = j + 1
+            continue
+        out.append(c)
+        i += 1
+    return "".join(out)
+
+
+_UNMODELLED = ((re.compile(r"(?:^|[\s\[,])&[A-Za-z0-9_.-]"), "a YAML anchor (&name)"),
+               (re.compile(r"(?:^|[\s\[,:])\*[A-Za-z0-9_.-]"), "a YAML alias (*name)"),
+               (re.compile(r"(?:^|\s)<<\s*:"), "a YAML merge key (<<:)"),
+               (re.compile(r"(?:^|[\s\[,:])![A-Za-z!<]"), "a YAML tag such as !reset or !override"),
+               (re.compile(r"(?:^\s*(?:-\s+)?|:\s+)\{(?!\s*\}\s*$)"), "a flow mapping ({...})"))
+
+
+def _unmodelled(text):
+    """(line number, what) of the first construct the gate's parser does not model, or None."""
+    block, started = None, False
+    for n, line in enumerate(text.split("\n"), 1):
+        ind = len(line) - len(line.lstrip(" "))
+        if block is not None:
+            if not line.strip() or ind > block:
+                continue
+            block = None
+        bare = _bare(line)
+        if not bare.strip():
+            continue
+        if bare.strip() in ("---", "..."):
+            if started:
+                return n, "a second YAML document"
+            continue
+        started = True
+        if "\t" in line[:ind + 1]:
+            return n, "a tab in the indentation"
+        for rx, what in _UNMODELLED:
+            if rx.search(bare):
+                return n, what
+        if _BLOCK.search(bare):
+            block = ind
+    return None
+
+
+def _flow_seq(v):
+    """[...] of plain scalars as a list, else None."""
+    inner = v.strip()[1:-1]
+    items, cur, q, i = [], "", None, 0
+    while i < len(inner):
+        c = inner[i]
+        if q:
+            if c == q:
+                q = None
+            elif c == "\\" and q == '"' and i + 1 < len(inner):
+                i += 1
+                cur += inner[i]
+            else:
+                cur += c
+        elif c in "'\"":
+            q = c
+        elif c in "[]{}":
+            return None
+        elif c == ",":
+            items.append(cur.strip())
+            cur = ""
+        else:
+            cur += c
+        i += 1
+    if q:
         return None
-    return doc if isinstance(doc, dict) else None
+    if cur.strip() or items:
+        items.append(cur.strip())
+    return items
+
+
+def _lists(v):
+    """v with every flow sequence string made a list; raises ComposeUnknown for one the gate cannot read."""
+    if isinstance(v, dict):
+        return {k: _lists(x) for k, x in v.items()}
+    if isinstance(v, list):
+        return [_lists(x) for x in v]
+    if isinstance(v, str) and v.strip() in ("{}", "[]"):  # empty: nothing can hide in it
+        return {} if v.strip() == "{}" else []
+    if isinstance(v, str) and v.startswith("[") and v.rstrip().endswith("]"):
+        got = _flow_seq(v)
+        if got is None:
+            raise ComposeUnknown("a flow sequence that holds a mapping or a sequence (%s)" % v[:60])
+        return got
+    if isinstance(v, str) and v.startswith(("[", "{")):
+        raise ComposeUnknown("a flow collection the gate cannot read (%s)" % v[:60])
+    return v
+
+
+def load_compose(p):
+    """(the Compose file as a mapping, None) or (None, why the gate cannot model it). A missing file is ({}, None)
+    only to the callers that check existence first; here it is a refusal like any unreadable file."""
+    from .v1 import hlib
+    name = os.path.basename(p)
+    try:
+        with open(p, encoding="utf-8") as f:
+            text = f.read()
+    except (OSError, UnicodeDecodeError) as e:
+        return None, "%s cannot be read (%s)" % (name, e.__class__.__name__)
+    bad = _unmodelled(text)
+    if bad:
+        return None, "%s line %d uses %s, which the gate's Compose reader does not model" % (name, bad[0], bad[1])
+    try:
+        doc = hlib.parse_yaml(text)
+        doc = _lists(doc)
+    except ComposeUnknown as e:
+        return None, "%s uses %s" % (name, e)
+    except Exception as e:  # noqa: BLE001
+        return None, "%s is not YAML the gate can read (%s)" % (name, e)
+    if not isinstance(doc, dict):
+        return None, "%s is not a Compose mapping" % name
+    return doc, None
+
+
+def compose_refusal(why):
+    return ("%s. The gate cannot check what Compose would run from it, so it is refused; write it in plain block "
+            "YAML (no anchors, merge keys, tags or flow mappings)" % why)
 
 
 def _compose_file_reason(paths, ccwd, root, live, proj, services=True):
     """Refusal for Compose files a run/up/create of a project that is not live would use, or None."""
     for p in paths:
-        doc = _load(p)
-        if doc is None:
-            continue
+        if not os.path.exists(p):
+            continue  # Compose itself fails on a missing file
+        doc, why = load_compose(p)
+        if why:
+            return compose_refusal(why)
         fdir = os.path.dirname(p)
         vols = doc.get("volumes") if isinstance(doc.get("volumes"), dict) else {}
         for key, spec in vols.items():
@@ -495,8 +703,11 @@ def _docker_reason(rest, ccwd, root, live):
 def _compose_reason(argv, env, ccwd, root, live):
     proj, computed, sub, sargs, files, pdir = _compose_parts(argv, env)
     if sub in COMPOSE_DESTROY:
-        why = _compose_file_reason(_compose_files(files, pdir, ccwd), ccwd, root, live, proj,
-                                   services=sub in COMPOSE_CREATES)
+        try:
+            paths = _compose_files(files, pdir, ccwd, _compose_env_files(argv))
+        except ComposeUnknown as e:
+            return "docker compose %s: %s; the gate cannot tell which Compose files it would read. %s" % (sub, e, TAIL)
+        why = _compose_file_reason(paths, ccwd, root, live, proj, services=sub in COMPOSE_CREATES)
         if why:
             return why
     if sub == "run":

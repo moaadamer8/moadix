@@ -210,6 +210,8 @@ def secret_value(svc, acct):
     if key not in items:
         die(44, "not-found")
     if isinstance(items[key], dict):
+        if "other-signer" in items[key]:  # stored by an earlier signer build (advisor review, point 3)
+            die(51, "not-readable-other-signer")
         die(45, "not-readable")
     return items[key]
 
@@ -223,6 +225,9 @@ def secret(cmd, svc, acct):
         v = sys.stdin.read().rstrip("\r\n")
         if not v:
             die(2, "empty-value")
+        fail = os.path.join(HERE, "signer-put-fail")  # a test control: puts for the account named in it fail
+        if os.path.exists(fail) and open(fail).read().strip() == acct:
+            die(47, "create-failed")
         items[key] = v
         with open(kc_path(), "w") as f:
             json.dump(items, f)
@@ -353,6 +358,117 @@ def stack_shape(a):
     die(61, "shape: a Compose subcommand the stack does not use")
 
 
+# advisor review, point 1 (mirrors env_check/env_copy in the C): every env file is checked against a strict grammar
+# and copied into a private folder before the key is read; dotenvx gets only the copy.
+ENV_DENY_PRE = ("DOCKER_", "COMPOSE_", "BUILDX_", "BUILDKIT_", "DOTENVX_", "NODE_", "NPM_", "DYLD_", "LD_")
+ENV_DENY_EXACT = ("PATH", "HOME", "TMPDIR", "SHELL", "ENV", "BASH_ENV", "IFS")
+DOTENVX_OFF = {"DOTENVX_NO_ARMOR": "true", "DOTENVX_NO_NATIVE": "true", "DOTENVX_NO_1PASSWORD": "true",
+               "DOTENVX_NO_BITWARDEN": "true"}
+ENV_DIR = []
+
+
+def env_name_denied(k):
+    u = k.upper()
+    if u.startswith("DOTENV_"):
+        return not (u == "DOTENV_PUBLIC_KEY" or u.startswith("DOTENV_PUBLIC_KEY_"))
+    return u.startswith(ENV_DENY_PRE) or u in ENV_DENY_EXACT
+
+
+def env_check(name, data):
+    """The normalised copy (NAME=VALUE lines), or die 65 naming the line."""
+    out, names = [], set()
+
+    def bad(n, why):
+        die(65, "env-file %s line %d: %s" % (name, n, why))
+    lines = data.split(b"\n")
+    for n, raw in enumerate(lines, 1):
+        if any(c < 0x20 or c > 0x7e for c in raw):
+            bad(n, "a byte that is not printable ASCII (tab, CR, NUL or non-ASCII)")
+        line = raw.decode()
+        if not line or line.startswith("#"):
+            continue
+        m = re.match(r"^([A-Za-z_][A-Za-z0-9_]{0,127})=(.*)$", line)
+        if not m:
+            bad(n, "not NAME=VALUE (export, spaces and other forms are refused)")
+        k, v = m.group(1), m.group(2)
+        if env_name_denied(k):
+            bad(n, "a name that would steer docker, Compose, dotenvx or the loader")
+        if k in names:
+            bad(n, "a name set twice")
+        names.add(k)
+        q = ""
+        if v[:1] in ("'", '"'):
+            q = v[0]
+            if len(v) < 2 or v[-1] != q:
+                bad(n, "a quote that does not close on its line (multi-line values are refused)")
+            v = v[1:-1]
+        enc = v.startswith("encrypted:")
+        if enc:
+            if len(v) == 10:
+                bad(n, "an empty encrypted value")
+            if not re.match(r"^[A-Za-z0-9+/=]+$", v[10:]):
+                bad(n, "an encrypted value that is not base64")
+            out.append("%s='%s'" % (k, v))
+            continue
+        if re.search(r"[$`\\'\"]", v):
+            bad(n, "a plain value with $ ` \\ or a quote (dotenvx would expand or run it)")
+        if not q and re.search(r"[ #]", v):
+            bad(n, "an unquoted value with a space or #")
+        out.append("%s=%s%s%s" % (k, q, v, q))
+    return ("\n".join(out) + "\n").encode() if out else b""
+
+
+def env_copy(rel):
+    """Read rel without following a symlink on its path, check it, copy it; the copy's path."""
+    if len(ENV_DIR) > 16:
+        die(61, "shape: more than 16 env files")
+    parts = rel.split("/")
+    try:
+        fd = os.open(".", os.O_RDONLY | os.O_DIRECTORY)
+        for d in parts[:-1]:
+            nd = os.open(d, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
+            os.close(fd)
+            fd = nd
+        f = os.open(parts[-1], os.O_RDONLY | os.O_NOFOLLOW, dir_fd=fd)
+        os.close(fd)
+    except OSError:
+        die(65, "env-file %s: missing, or a symlink on its path" % rel)
+    st = os.fstat(f)
+    if not stat.S_ISREG(st.st_mode) or st.st_size > (1 << 20):
+        os.close(f)
+        die(65, "env-file: not a regular file of at most 1 MiB")
+    with os.fdopen(f, "rb") as fh:
+        data = fh.read(st.st_size + 1)
+    if len(data) != st.st_size:
+        die(65, "env-file: changed while it was read")
+    out = env_check(rel, data)
+    if not ENV_DIR:
+        base = os.path.join(OPSTATE, "stackenv")
+        try:
+            os.mkdir(base, 0o700)
+        except FileExistsError:
+            pass
+        bst = os.lstat(base)
+        if not stat.S_ISDIR(bst.st_mode) or bst.st_uid != os.getuid() or bst.st_mode & 0o077:
+            die(65, "env-copy: the private folder is not private")
+        ENV_DIR.append(tempfile.mkdtemp(prefix="run.", dir=base))
+    sub = os.path.join(ENV_DIR[0], str(len(ENV_DIR) - 1))
+    os.mkdir(sub, 0o700)
+    ENV_DIR.append(sub)
+    path = os.path.join(sub, parts[-1])
+    w = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    os.write(w, out)
+    os.close(w)
+    return path
+
+
+def env_clean():
+    if ENV_DIR:
+        import shutil
+        shutil.rmtree(ENV_DIR[0], ignore_errors=True)
+        del ENV_DIR[:]
+
+
 def stack_tools(docker=True):
     dx = trusted_file(policy("MOADIX_STACK_DOTENVX") or os.path.join(SHIM, "dotenvx"))
     if not dx:
@@ -413,9 +529,18 @@ def stack_run(argv):
     dash = stack_shape(a)
     dx, dk = stack_tools()
     cfg = docker_cfg()
+    ca, i = [dx, "run"], 2
+    while i < dash:  # advisor point 1: the env files checked and copied before the key is read
+        v, j = opt_value(a, i, "-f", "--env-file")
+        if v is not None:
+            ca += ["-f", env_copy(v)]
+            i = j + 1
+        else:
+            ca.append(a[i])
+            i += 1
+    ca += ["--", dk] + a[dash + 2:]
     key = secret_value(svc, acct)
-    ca = [dx] + [dk if i == dash + 1 else x for i, x in enumerate(a) if i > 0]
-    env = clean_env({"DOCKER_CONFIG": cfg, envname: key})
+    env = clean_env(dict(DOTENVX_OFF, DOCKER_CONFIG=cfg, **{envname: key}))
     stdio = mode == "stdio"
     sys.stdout.flush()
     if stdio:
@@ -424,6 +549,7 @@ def stack_run(argv):
     else:
         p = subprocess.run(ca, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         out = p.stdout
+    env_clean()
     text = out[:8 << 20].decode("utf-8", "replace")
     withheld = holds_key(text, key)
     dst = sys.stderr if stdio else sys.stdout
@@ -441,15 +567,17 @@ def stack_check(argv):
     if not all(rel_file(f) for f in argv[3:]):
         die(61, "shape: an env file outside the product")
     dx, _ = stack_tools(docker=False)
+    copies = [env_copy(f) for f in argv[3:]]  # advisor point 1: before the key is read
     key = secret_value(argv[0], argv[1])
     bad = 0
-    for f in argv[3:]:
-        p = subprocess.run([dx, "get", "-f", f], env=clean_env({argv[2]: key}), stdin=subprocess.DEVNULL,
-                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    for f, c in zip(argv[3:], copies):
+        p = subprocess.run([dx, "get", "-f", c], env=clean_env(dict(DOTENVX_OFF, **{argv[2]: key})),
+                           stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
         enc = p.stdout.count(b"encrypted:")
         if p.returncode or enc:
             print("BAD %s exit=%d encrypted=%d" % (f, p.returncode, enc))
             bad = 1
+    env_clean()
     if not bad:
         print("OK")
     return bad

@@ -208,8 +208,41 @@ else
   "$HERE/checker/build.sh" "$work/moadix-signer" --test "$TEST_KC" "$POLICY" "$CHECKER"
 fi
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
-if [[ $UPDATE == 1 && "$(cdhash "$work/moadix-checker")" != "$(cdhash "$CHECKER")" ]]; then
+# 0.11 advisor review, point 3: a program is "changed" when its source or build flags changed (build.sh's build-id),
+# not when its cdhash did: the same source built by a new Xcode keeps the installed binary, so the Keychain items it
+# holds stay readable. An install record from before 0.11 has no build-id; then the cdhash decides, as before.
+rec() { sed -n "s/^$1=//p" "$MOADIX_HOME/install-record" 2>/dev/null || true; }
+CHECKER_BUILD="$(cat "$work/moadix-checker.build-id")"; SIGNER_BUILD="$(cat "$work/moadix-signer.build-id")"
+CHECKER_REUSE=0; SIGNER_REUSE=0
+[[ $UPDATE == 1 && -x "$CHECKER" && "$(rec checker_build)" == "$CHECKER_BUILD" ]] && CHECKER_REUSE=1
+[[ $UPDATE == 1 && -x "$SIGNER" && "$(rec signer_build)" == "$SIGNER_BUILD" ]] && SIGNER_REUSE=1
+if [[ $UPDATE == 1 && $CHECKER_REUSE == 0 && "$(cdhash "$work/moadix-checker")" != "$(cdhash "$CHECKER")" ]]; then
   fail "the checker binary changed in this version. The Keychain secrets can only be read by the build that created them, so this update needs: managed/uninstall.sh, then managed/install.sh (new QR code)"
+fi
+KC=(); [[ $MODE == dry ]] && KC=("$TEST_KC")
+if [[ $UPDATE == 1 && $SIGNER_REUSE == 0 && -x "$SIGNER" && "$(cdhash "$work/moadix-signer")" != "$(cdhash "$SIGNER")" ]]; then
+  # the items a changed signer cannot read: their names only (dump-keychain without -d shows no value)
+  items="$(security dump-keychain ${KC[@]+"${KC[@]}"} 2>/dev/null | awk -F'"' '
+    /^keychain:/ { if (s != "") print s " " a; s = ""; a = "" }
+    /"svce"<blob>=/ { s = $4 } /"acct"<blob>=/ { a = $4 }
+    END { if (s != "") print s " " a }' | grep -E '^(moadix-stack[a-z0-9-]*|moadix-github-readonly) ' || true)"
+  echo
+  echo "The signer changed in this version (its source or build flags), so after this install it cannot read the"
+  echo "Keychain items the installed signer stored. The ledger signing key is replaced automatically (the old public"
+  echo "key stays in every product's .sdlc/keys/, so old lines still verify)."
+  if [[ -n "$items" ]]; then
+    echo "Store these again after the install, each value from your password manager:"
+    while read -r s a; do
+      echo "  /usr/bin/security delete-generic-password -s $s -a $a"
+      echo "  \"$SIGNER\" secret-put $s $a"
+    done <<<"$items"
+  else
+    echo "No moadix-stack or moadix-github-readonly item was found, so nothing else needs storing again."
+  fi
+  if [[ $MODE == real ]]; then
+    read -r -p "Continue with the install? [y/N] " ok
+    [[ "$ok" == y || "$ok" == Y ]] || fail "not confirmed; nothing installed"
+  fi
 fi
 
 # ---- 3. install root-owned -------------------------------------------------------
@@ -219,14 +252,11 @@ created_cc=0; [[ -d "$CC_DIR" ]] || created_cc=1
 as_root /bin/mkdir -p "$MOADIX_HOME/bin"
 as_root /bin/rm -rf "$MOADIX_HOME/gate"
 as_root /bin/mkdir -p "$MOADIX_HOME/gate/v1" "$MOADIX_HOME/gate/config"
-put 0755 "$work/moadix-checker" "$CHECKER"
-# 0.11 (item 4): a changed signer build cannot read the old key: the key is replaced (rotation). The old public key
-# stays in every product's .sdlc/keys/, so lines it countersigned still verify.
-SIGNER_ROTATE=0
-if [[ $UPDATE == 1 && ( ! -x "$SIGNER" || "$(cdhash "$work/moadix-signer")" != "$(cdhash "$SIGNER" 2>/dev/null)" ) ]]; then
-  SIGNER_ROTATE=1
-fi
-put 0755 "$work/moadix-signer" "$SIGNER"
+[[ $CHECKER_REUSE == 1 ]] || put 0755 "$work/moadix-checker" "$CHECKER"
+# 0.11 (item 4): a changed signer build cannot read the old key: the key is replaced (rotation), decided in 4b by
+# whether the installed signer can read its key against the pin. The old public key stays in every product's
+# .sdlc/keys/, so lines it countersigned still verify.
+[[ $SIGNER_REUSE == 1 ]] || put 0755 "$work/moadix-signer" "$SIGNER"
 for f in "$HERE"/gate/*.py; do put 0644 "$f" "$MOADIX_HOME/gate/$(basename "$f")"; done
 # increment 2: the ported v1 validators and the gate's own config (registry, policies)
 for f in "$HERE"/gate/v1/*.py; do put 0644 "$f" "$MOADIX_HOME/gate/v1/$(basename "$f")"; done
@@ -271,10 +301,10 @@ else
   echo "(dry run: the pinned tools are not fetched; tests/tools/run.py uses ~/.cache/moadix-tools)"
 fi
 [[ -e "$MOADIX_HOME/gate/_testguard.py" ]] && fail "a test guard is in the installed gate; it must never be installed"
-printf 'created_cc_dir=%s\ninstalled=%s\nsource=%s\nversion=%s\nchecker_cdhash=%s\nsigner_cdhash=%s\n' "$created_cc" \
+printf 'created_cc_dir=%s\ninstalled=%s\nsource=%s\nversion=%s\nchecker_cdhash=%s\nsigner_cdhash=%s\nchecker_build=%s\nsigner_build=%s\n' "$created_cc" \
   "$(date -u +%Y-%m-%dT%H:%M:%SZ)" "$(git -C "$HERE" rev-parse --short HEAD 2>/dev/null || echo unknown)" \
   "$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["version"])' "$HERE/.claude-plugin/plugin.json")" \
-  "$(cdhash "$work/moadix-checker")" "$(cdhash "$work/moadix-signer")" > "$work/install-record"
+  "$(cdhash "$CHECKER")" "$(cdhash "$SIGNER")" "$CHECKER_BUILD" "$SIGNER_BUILD" > "$work/install-record"
 put 0644 "$work/install-record" "$MOADIX_HOME/install-record"
 if [[ -n "$NEWVER" ]]; then   # 0.9.13: the corpus passed on this Claude Code version in step 1b
   /usr/bin/python3 -I "$HERE/managed/verified_versions.py" add "$VLIST" "$ver" "$cline" > "$work/verified-versions.json" \
@@ -327,9 +357,10 @@ else
 fi
 
 # ---- 4b. the ledger signer (0.11, item 4) -----------------------------------------
-KC=(); [[ $MODE == dry ]] && KC=("$TEST_KC")
 sigpin=""
-if [[ $UPDATE == 1 && $SIGNER_ROTATE == 0 ]]; then
+# 0.11 advisor review, point 3: the key is kept exactly when the installed signer reads it and it matches the pin
+# (`pubkey` checks both). Deciding by cdhash left a run after a failed install with the old pin and an unreadable key.
+if [[ $UPDATE == 1 ]] && "$SIGNER" pubkey >/dev/null 2>&1; then
   sigpin="$(/usr/bin/python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["env"].get("MOADIX_SIGPUB",""))' "$POLICY")"
 fi
 if [[ -z "$sigpin" ]]; then

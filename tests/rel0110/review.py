@@ -81,6 +81,40 @@ def pins_age(record, E):
            re.search(r"^MIN_AGE_DAYS = 14$", open(os.path.join(REPO, "managed", "propose_pins.py")).read(), re.M))
     record(G, "it still never runs package code (--ignore-scripts, --only-binary :all:)",
            "--ignore-scripts" in npm and ":all:" in uv, (npm, uv))
+    # advisor review, point 6: binary and archive releases are held to the same cutoff (published_at), and so are the
+    # assets used (an asset uploaded or replaced after the release was published)
+    t = {"name": "bt", "version": "1.0.0", "kind": "archive",
+         "assets": {"darwin-arm64": {"url": "https://github.com/o/bt/releases/download/v1.0.0/bt_1.0.0_darwin.tar.gz",
+                                     "sha256": "a" * 64}}}
+    blk = ("  - name: bt\n    version: 1.0.0\n    kind: archive\n    assets:\n      darwin-arm64:\n"
+           "        url: https://github.com/o/bt/releases/download/v1.0.0/bt_1.0.0_darwin.tar.gz\n"
+           "        sha256: %s\n" % ("a" * 64))
+
+    def fake_get(published, asset_updated):
+        def get(url, as_json=False):
+            if as_json:
+                return {"tag_name": "v1.1.0", "published_at": published, "prerelease": False, "draft": False,
+                        "assets": [{"name": "checksums.txt", "browser_download_url": "https://x/checksums.txt",
+                                    "created_at": published, "updated_at": published},
+                                   {"name": "bt_1.1.0_darwin.tar.gz", "browser_download_url": "https://x/bt.tgz",
+                                    "created_at": published, "updated_at": asset_updated}]}
+            return "%s  bt_1.1.0_darwin.tar.gz\n" % ("b" * 64)
+        return get
+    for name, pub, upd, ok in (("published 20 days before", "2026-12-06T10:00:00Z", "2026-12-06T10:00:00Z", True),
+                               ("published 3 days before", "2026-12-23T10:00:00Z", "2026-12-23T10:00:00Z", False),
+                               ("an asset replaced 2 days before", "2026-12-01T10:00:00Z", "2026-12-24T09:00:00Z",
+                                False)):
+        ap.get = fake_get(pub, upd)
+        try:
+            got, why = ap.accept_asset(t, "1.1.0", blk, cutoff), ""
+        except SystemExit as e:
+            got, why = None, str(e)
+        except TypeError as e:
+            got, why = None, "TypeError %s" % e
+        record(G, "advisor point 6: an archive release %s the run: %s" % (name, "accepted" if ok else
+                                                                          "REFUSED by the 14-day cutoff"),
+               (got is not None and ("b" * 64) in got[0]) if ok else ("REFUSED" in why and "14" in why and cutoff in why),
+               why or (got[0][-120:] if got else ""))
 
 
 # ------------------------------------------------------------------ point 6: INSTALL's command blocks and steps
@@ -126,7 +160,8 @@ def signer_parity(record, E):
     import signer_behaviour
     lf = _line_for(E)
     signer_behaviour.run(record, "signer-parity", os.path.join(E.home, "bin", "moadix-signer"),
-                         [lf(b"parity line one"), lf(b"parity line two")], env=E.env(), line_for=lf)
+                         [lf(b"parity line one"), lf(b"parity line two")], env=E.env(), line_for=lf,
+                         workdir=E.base)
 
 
 # ------------------------------------------------------------------ points 1 and 2: whose checker, which lines

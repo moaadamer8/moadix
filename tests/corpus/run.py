@@ -862,7 +862,7 @@ def group_signer_review(fx, product, base):
     good = ["%s %s" % (x["body"].encode().hex(), x["hmac"]) for x in led[:2]]
     record(G, "fixture: two ledger lines of %s to countersign" % os.path.basename(product), len(good) == 2, len(led))
     if len(good) == 2:
-        signer_behaviour.run(record, G, sig, good, env=env, acct="corpusfx")
+        signer_behaviour.run(record, G, sig, good, env=env, acct="corpusfx", workdir=base)
     # point 4: the hardened runtime
     r = sh(["codesign", "-dv", sig])
     record(G, "the signer is signed with the hardened runtime (flags include runtime)",
@@ -927,7 +927,23 @@ def group_signer_review(fx, product, base):
     if len(good) == 2:
         r = sh([sig, "countersign"], input=good[0] + "\n", env=env)
         record(G, "with everything restored a real line is countersigned again", r.stdout.startswith("ok "), r.stdout)
-    # point 7: stack-run's limits
+    # point 7: stack-run's limits. Advisor review, point 1: the signer opens each env file itself (relative to the
+    # product folder, its working directory), so these run in a folder that holds env/local.env.
+    stackdir = os.path.join(base, "stackprod")
+    os.makedirs(os.path.join(stackdir, "env"))
+    with open(os.path.join(stackdir, "env", "local.env"), "w") as f:
+        f.write("DOTENV_PUBLIC_KEY_LOCAL=\"03ab\"\nAPP_DB_PASSWORD=\"encrypted:BDb7t0n9\"\n")
+    here = os.getcwd()
+    os.chdir(stackdir)
+    try:
+        _signer_stack(fx, base, sig, env, G)
+    finally:
+        os.chdir(here)
+    group_dotenvx_real(fx, base, sig, env, G)
+
+
+def _signer_stack(fx, base, sig, env, G):
+    import re as _re
     val = "corpus-stack-" + base64.b32encode(os.urandom(10)).decode()
     sh([sig, "secret-put", "moadix-stack", "routefx"], input=val + "\n", env=env)
     log = os.path.join(fx.tools, "node-calls.log")
@@ -942,11 +958,16 @@ def group_signer_review(fx, product, base):
     r = sh([sig] + cmd, env=hostile)
     calls = open(log).read() if os.path.exists(log) else ""
     names = (calls.split("ENV", 1)[1].split("\n", 1)[0].split() if "ENV" in calls else [])
-    record(G, "stack-run runs the pinned node with the pinned dotenvx, the shape unchanged, docker by its full path",
-           r.returncode == 0 and ("ARGV [%s] [run] [-f] [env/local.env] [--no-native] [--] [%s] [compose] [-p] [app] "
-                                  "[up] [-d]" % (fx.policy["MOADIX_STACK_DOTENVX"],
-                                                 os.path.realpath(MOADIX_DOCKER_CLI))) in calls,
-           (r.returncode, r.stdout[-200:], calls[:400]))
+    m = _re.search(r"ARGV \[%s\] \[run\] \[-f\] \[(%s/stackenv/run\.[^/\]]+/0/local\.env)\] \[--no-native\] \[--\] "
+                   r"\[%s\] \[compose\] \[-p\] \[app\] \[up\] \[-d\]" % (
+                       _re.escape(fx.policy["MOADIX_STACK_DOTENVX"]), _re.escape(os.path.join(fx.kcdir, "opstate")),
+                       _re.escape(os.path.realpath(MOADIX_DOCKER_CLI))), calls)
+    record(G, "stack-run runs the pinned node with the pinned dotenvx, the shape unchanged, docker by its full path, "
+              "and dotenvx reads the signer's private copy of env/local.env (advisor point 1)",
+           r.returncode == 0 and bool(m), (r.returncode, r.stdout[-200:], calls[:400]))
+    record(G, "advisor point 1: the private copy is gone after the run",
+           bool(m) and not os.path.exists(m.group(1)) and not os.path.exists(os.path.dirname(os.path.dirname(m.group(1)))),
+           m.group(1) if m else "")
     record(G, "the child's environment is built, not inherited: no DOCKER_HOST, COMPOSE_*, DYLD_*, caller variables",
            names and not [n for n in names if n.startswith(("DOCKER_HOST", "COMPOSE_", "DYLD_", "CORPUS_", "MOADIX",
                                                              "TMPDIR"))] and "DOTENV_PRIVATE_KEY_LOCAL" in names, names)
@@ -1037,6 +1058,161 @@ def group_signer_review(fx, product, base):
     r = sh([sig, "secret-get", "moadix-github-readonly", "corpus"], env=env)
     record(G, "secret-get serves the read-only GitHub token", r.returncode == 0 and r.stdout.strip() == "ghtok-corpus",
            r.stdout)
+
+
+INSTALLED_TOOLS = "/Library/Application Support/ClaudeCode/moadix/tools"
+DOCKER_STANDIN = r'''#!/bin/sh
+# stands in for docker: records what dotenvx passed it (the decrypted values), runs nothing
+printf 'ARGS %s\nGREETING=%s\nPAYLOAD=%s\n' "$*" "$GREETING" "$PAYLOAD" >> "$(dirname "$0")/docker-calls.log"
+'''
+
+
+def group_dotenvx_real(fx, base, sig, env, G):
+    """Advisor review, point 1, with the REAL pinned dotenvx (copied from the installed tools, so the test build's
+    owner rule holds) and a throwaway key. First the reproduction without the signer, then every case through it.
+    Each case proves that no command ran: the command is `touch <marker>`, and the marker must not exist."""
+    sys.path.insert(0, os.path.join(REPO, "gate", "v1"))
+    import hlib
+    tv = {t["name"]: str(t["version"]) for t in hlib.load_yaml(os.path.join(REPO, "gate", "config", "tools.yaml"))["tools"]}
+    src_node = os.path.join(INSTALLED_TOOLS, "node-%s" % tv["node"], "node")
+    src_dx = os.path.join(INSTALLED_TOOLS, "dotenvx-%s" % tv["dotenvx"])
+    have = os.path.isfile(src_node) and os.path.isdir(src_dx)
+    record(G, "real dotenvx: the installed node %s and dotenvx %s are there to copy" % (tv["node"], tv["dotenvx"]),
+           have, (src_node, src_dx))
+    if not have:
+        return
+    rt = os.path.join(base, "realtools")
+    os.makedirs(rt)
+    node = os.path.join(rt, "node")
+    shutil.copy2(src_node, node)
+    shutil.copytree(src_dx, os.path.join(rt, "dotenvx"), symlinks=True)
+    js = os.path.join(rt, "dotenvx", "node_modules", "@dotenvx", "dotenvx", "src", "cli", "dotenvx.js")
+    marks = os.path.join(base, "dxmarks")
+    os.makedirs(marks)
+    work = os.path.join(base, "dxwork")
+    os.makedirs(os.path.join(work, "env"))
+    dhome = os.path.join(base, "dxhome")  # no dotenvx session here: nothing is sent anywhere
+    os.makedirs(dhome)
+    denv = {"PATH": "/usr/bin:/bin", "HOME": dhome, "DOTENVX_NO_ARMOR": "true", "DOTENVX_NO_NATIVE": "true"}
+
+    def dx(args, extra=None, cwd=work):
+        return sh([node, js] + args, env=dict(denv, **(extra or {})), cwd=cwd, timeout=120)
+
+    def mark(name):
+        return os.path.join(marks, name)
+
+    def ran(name):
+        return os.path.exists(mark(name))
+
+    # the throwaway keypair: dotenvx makes it on the first encrypt
+    seed = os.path.join(work, "env", "seed", "local.env")
+    os.makedirs(os.path.dirname(seed))
+    with open(seed, "w") as f:
+        f.write("SEED=1\n")
+    r = dx(["encrypt", "-f", "env/seed/local.env"])
+    keys = [os.path.join(dp, fn) for dp, _d, fns in os.walk(work) for fn in fns if fn == ".env.keys"]
+    priv = {}
+    for k in keys:
+        for ln in open(k).read().splitlines():
+            mm = __import__("re").match(r"^(DOTENV_PRIVATE_KEY[A-Z0-9_]*)=\"?([0-9a-f]+)\"?$", ln)
+            if mm:
+                priv[mm.group(1)] = mm.group(2)
+    pubs = [ln for ln in open(seed).read().splitlines() if ln.startswith("DOTENV_PUBLIC_KEY")]
+    record(G, "real dotenvx: a throwaway keypair (one private key, one public key line)",
+           r.returncode == 0 and len(priv) == 1 and len(pubs) == 1, (r.returncode, r.stderr[-200:], list(priv)))
+    if len(priv) != 1 or len(pubs) != 1:
+        return
+    (kname, kval), = priv.items()
+    for k in keys:
+        os.unlink(k)  # only the signer holds the key from here on
+
+    def case_file(name, lines, encrypt=()):
+        rel = "env/%s/local.env" % name
+        p = os.path.join(work, rel)
+        os.makedirs(os.path.dirname(p))
+        with open(p, "w", newline="") as f:
+            f.write(pubs[0] + "\n" + "".join(lines))
+        for k, v in encrypt:
+            rr = dx(["set", k, v, "-f", rel])
+            assert rr.returncode == 0, rr.stderr
+        return rel
+
+    # 1. the reproduction, without the signer
+    rel = case_file("repro-plain", ['A="$(touch %s)"\n' % mark("repro-plain")])
+    dx(["run", "-f", rel, "--", "/usr/bin/true"], {kname: kval})
+    record(G, "reproduction: the pinned dotenvx runs $(...) in a double-quoted plain value (`run`)",
+           ran("repro-plain"), "")
+    rel = case_file("repro-enc", [], encrypt=[("PAYLOAD", "$(touch %s)" % mark("repro-enc"))])
+    enc_text = open(os.path.join(work, rel)).read()
+    dx(["get", "-f", rel], {kname: kval})
+    record(G, "reproduction: it also runs $(...) inside an ENCRYPTED double-quoted value, after decrypting (`get`)",
+           ran("repro-enc") and 'PAYLOAD="encrypted:' in enc_text, enc_text[-160:])
+
+    # 2. through the signer: the real dotenvx is the stack tool
+    old_node, old_js = fx.policy.get("MOADIX_STACK_NODE"), fx.policy.get("MOADIX_STACK_DOTENVX")
+    fx.policy["MOADIX_STACK_NODE"], fx.policy["MOADIX_STACK_DOTENVX"] = node, js
+    fx.write_policy()
+    try:
+        r = sh([sig, "secret-put", "moadix-stack", "dxfx"], input=kval + "\n", env=env)
+        record(G, "real dotenvx: the throwaway key is stored in the signer", r.stdout.strip() == "OK", r.stdout)
+        cases = [
+            ("plain and encrypted values as dotenvx writes them (double quotes)", True,
+             ["GREETING=hello\n"], [("SECRET_ONE", "not-a-command")]),
+            ("an encrypted double-quoted value whose plaintext is $(...) (the copy single-quotes it)", True,
+             [], [("PAYLOAD", "$(touch %s)" % mark("sig-enc-dq"))]),
+            ("an encrypted single-quoted value whose plaintext is $(...)", True, ["SQ"], []),
+            ("a double-quoted plain $(...)", False, ['A="$(touch %s)"\n' % mark("sig-plain-dq")], []),
+            ("an unquoted plain $(...)", False, ["A=$(touch %s)\n" % mark("sig-plain-uq")], []),
+            ("a multi-line value", False, ['A="x\n$(touch %s)"\n' % mark("sig-multi")], []),
+            ("an export prefix", False, ['export A="$(touch %s)"\n' % mark("sig-export")], []),
+            ("a duplicate name", False, ["A=1\n", 'A="$(touch %s)"\n' % mark("sig-dup")], []),
+            ("a DOTENV_PUBLIC_KEY line carrying $(...)", False,
+             ['DOTENV_PUBLIC_KEY_X="$(touch %s)"\n' % mark("sig-pub")], []),
+        ]
+        for i, (name, ok, lines, enc) in enumerate(cases):
+            if lines == ["SQ"]:
+                rel = case_file("c%d" % i, [], encrypt=[("PAYLOAD", "$(touch %s)" % mark("sig-enc-sq"))])
+                p = os.path.join(work, rel)
+                t = open(p).read().replace('PAYLOAD="', "PAYLOAD='").rstrip("\n")
+                with open(p, "w") as f:
+                    f.write(t[:-1] + "'\n")
+                lines = []
+            else:
+                rel = case_file("c%d" % i, lines, encrypt=enc)
+            r = sh([sig, "stack-check", "moadix-stack", "dxfx", kname, rel], env=env, cwd=work)
+            fired = sorted(x for x in os.listdir(marks) if x.startswith("sig-"))
+            want = (r.returncode == 0 and r.stdout.strip() == "OK") if ok else (
+                r.returncode == 65 and r.stdout.startswith("ERR env-file"))
+            record(G, "real dotenvx through the signer, %s: %s, and no command ran" % (
+                name, "decrypted (OK)" if ok else "refused before the key is read"),
+                   want and not fired, (r.returncode, r.stdout.strip()[:160], fired))
+        # stack-run with the real dotenvx and a docker stand-in: the decrypted values arrive, the payload as text
+        sd = os.path.join(base, "dxdocker")
+        os.makedirs(sd)
+        os.chmod(sd, 0o755)
+        dk = os.path.join(sd, "docker")
+        with open(dk, "w") as f:
+            f.write(DOCKER_STANDIN)
+        os.chmod(dk, 0o755)
+        s3 = os.path.join(base, "sig-dxreal", "moadix-signer")
+        os.makedirs(os.path.dirname(s3))
+        b = sh([os.path.join(REPO, "checker", "build.sh"), s3, "--test", fx.kc, fx.pinfile, fx.checker],
+               env=dict(os.environ, MOADIX_TEST_DOCKER=dk))
+        record(G, "real dotenvx: a signer test build whose docker is the stand-in", b.returncode == 0, b.stderr[-200:])
+        if b.returncode == 0:
+            sh([s3, "secret-put", "moadix-stack", "dxfx3"], input=kval + "\n", env=env)
+            rel = case_file("run", ["GREETING=hello\n"], encrypt=[("PAYLOAD", "$(touch %s)" % mark("sig-run"))])
+            r = sh([s3, "stack-run", "moadix-stack", "dxfx3", kname, "merge", "--", "dotenvx", "run", "-f", rel, "--",
+                    "docker", "compose", "-p", "app", "up", "-d"], env=env, cwd=work)
+            log = open(os.path.join(sd, "docker-calls.log")).read() if os.path.exists(
+                os.path.join(sd, "docker-calls.log")) else ""
+            record(G, "real dotenvx `run` through the signer: docker gets the decrypted values, the $(...) payload as "
+                      "plain text, and no command ran",
+                   "GREETING=hello" in log and ("PAYLOAD=$(touch %s)" % mark("sig-run")) in log and not ran("sig-run")
+                   and "ran exit=0" in r.stderr, (r.returncode, r.stdout[-200:], r.stderr[-200:], log[-300:]))
+    finally:
+        fx.policy["MOADIX_STACK_NODE"], fx.policy["MOADIX_STACK_DOTENVX"] = old_node, old_js
+        fx.write_policy()
 
 
 def group_keychain(fx, product, base):

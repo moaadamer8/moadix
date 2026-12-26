@@ -15,10 +15,19 @@ import sys
 HERE = os.path.dirname(os.path.realpath(__file__))
 
 
-def main():
-    argv = sys.argv[1:]
-    with open(os.path.join(HERE, "security-calls.log"), "a") as f:
-        f.write(json.dumps({"argv": argv}) + "\n")
+def main(argv=None):
+    inner = argv is not None  # a command read from stdin in -i mode: not a process, so no argv to log
+    argv = sys.argv[1:] if argv is None else argv
+    if not inner:
+        with open(os.path.join(HERE, "security-calls.log"), "a") as f:
+            f.write(json.dumps({"argv": argv}) + "\n")
+    if argv == ["-i"]:  # interactive mode: one command per stdin line (the value never on the command line)
+        import shlex
+        rc = 0
+        for line in sys.stdin.read().splitlines():
+            if line.strip():
+                rc = main(shlex.split(line)) or rc
+        return rc
     verbs = ("find-generic-password", "delete-generic-password", "add-generic-password")
     if not argv or argv[0] not in verbs:
         print("security: fake supports %s only" % ", ".join(verbs), file=sys.stderr)

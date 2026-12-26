@@ -138,12 +138,14 @@ def _plain_compose_file(p):
 
 
 def _load(root, rel):
-    from .v1 import hlib
-    try:
-        doc = hlib.load_yaml(os.path.join(root, rel))
-    except Exception as e:  # noqa: BLE001
-        raise PinError("%s is not valid YAML (%s)" % (rel, e)) from None
-    return doc if isinstance(doc, dict) else {}
+    """0.11 advisor review, point 2: the same strict reader as the guards (destroy.load_compose): a Compose file
+    whose anchors, merge keys, tags or flow mappings the gate does not model cannot be pinned, because the files it
+    references would go unread."""
+    from . import destroy
+    doc, why = destroy.load_compose(os.path.join(root, rel))
+    if why:
+        raise PinError(destroy.compose_refusal(why))
+    return doc
 
 
 def _paths(v, key="path"):

@@ -66,7 +66,10 @@ def block(text, name):
     return m.start(), (m.end() + n.start()) if n else len(text)
 
 
-def accept_asset(t, new, blk):
+def accept_asset(t, new, blk, cutoff):
+    """0.11 advisor review, point 6: a binary or archive release is held to the same cutoff as the npm and PyPI
+    trees: its published_at, and the upload time of every asset used (the checksum file and each pinned file), since
+    an asset can be added or replaced after the release was published."""
     old = str(t["version"])
     urls = [a["url"] for a in t["assets"].values()]
     m = re.match(r"^https://github\.com/([^/]+/[^/]+)/releases/download/([^/]+)/", urls[0])
@@ -74,7 +77,19 @@ def accept_asset(t, new, blk):
         sys.exit("REFUSED: %s is not downloaded from GitHub releases; bump it by hand" % t["name"])
     repo, tag = m.group(1), m.group(2).replace(old, new)
     rel = get("https://api.github.com/repos/%s/releases/tags/%s" % (repo, tag), as_json=True)
+    if rel.get("prerelease") or rel.get("draft"):
+        sys.exit("REFUSED: %s %s is a prerelease or a draft" % (t["name"], new))
+
+    def too_new(when, what):
+        if not when or str(when)[:10] > cutoff:
+            sys.exit("REFUSED: %s %s: %s at %s, after the cutoff %s (releases must be at least %d days old)" % (
+                t["name"], new, what, when or "an unknown time", cutoff, MIN_AGE_DAYS))
+    too_new(rel.get("published_at"), "published")
     sums = [a for a in rel.get("assets") or [] if CHECKSUM.search(a["name"])]
+    for a in sums:
+        too_new(max(str(a.get("created_at") or ""), str(a.get("updated_at") or "")) or None,
+                "its checksum file %s was uploaded" % a["name"])
+    by_name = {a["name"]: a for a in rel.get("assets") or []}
     if not sums:
         sys.exit("REFUSED: %s %s has no checksum file among its release assets" % (t["name"], new))
     table = {}
@@ -89,6 +104,10 @@ def accept_asset(t, new, blk):
         fn = nu.rsplit("/", 1)[1]
         if fn not in table:
             sys.exit("REFUSED: %s: %s is not listed in the release's checksum file" % (t["name"], fn))
+        if fn in by_name:
+            a = by_name[fn]
+            too_new(max(str(a.get("created_at") or ""), str(a.get("updated_at") or "")) or None,
+                    "its asset %s was uploaded" % fn)
         out = re.sub(r"(url: %s\n\s+sha256: )[0-9a-f]{64}" % re.escape(nu), r"\g<1>" + table[fn], out)
         if table[fn] not in out:
             sys.exit("REFUSED: %s: could not place the sha256 of %s" % (t["name"], fn))
@@ -151,7 +170,7 @@ def main(argv):
             a, b = block(text, name)
             kind = t["kind"]
             if kind in ("binary", "archive"):
-                nb, fs = accept_asset(t, new, text[a:b])
+                nb, fs = accept_asset(t, new, text[a:b], cutoff)
             elif kind == "npm":
                 nb, fs = accept_npm(t, new, text[a:b], work, cutoff)
             elif kind == "pypi":

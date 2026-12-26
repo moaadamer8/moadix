@@ -9,14 +9,18 @@ Why: an item made by `security add-generic-password` trusts /usr/bin/security, s
 /usr/bin/security (or a copy of it) reads the value without a prompt. The signer's items trust only the signer's code
 signature, and the signer refuses to read them inside a sandbox (the agent's commands always are).
 
-What it does (the value is never printed or written to a file):
+What it does (the value is never printed, written to a file or put on a command line):
   1. the signer already holds the item -> "nothing to do";
   2. read the old item with /usr/bin/security (-w);
-  3. delete the old item;
-  4. store the value with `moadix-signer secret-put` (stdin);
-  5. have the signer compare it with the old value (`moadix-signer secret-match`; it never prints it).
-If step 4 fails, the old item is put back with /usr/bin/security and nothing else changes. Keep the copy in your
-password manager either way (INSTALL, "Store the key").
+  3. prove the signer can store and read this value BEFORE anything is deleted (advisor review, point 5): it stores
+     it under a temporary account (<account>.migrating) and compares it (`secret-match`); on any failure the
+     temporary item is removed and nothing else changed;
+  4. delete the old item, store the value under the real account (`secret-put`, stdin) and compare it again;
+  5. remove the temporary item.
+If step 4 fails, the old item is put back with `security -i`, which reads the command, value included, from stdin (a
+`-w <value>` argument would show in `ps`). If even that fails, the temporary item still holds the value and the
+message says so. macOS may ask for your login password when an item the signer made is removed. Keep the copy in
+your password manager either way (INSTALL, "Store the key").
 
 --signer and --security name other binaries (the fixture tests' doubles only).
 """
@@ -25,6 +29,11 @@ import subprocess
 import sys
 
 HOME = "/Library/Application Support/ClaudeCode/moadix"
+
+
+def quote_i(v):
+    """A value as one double-quoted word of `security -i` (backslash and double quote escaped)."""
+    return '"%s"' % v.replace("\\", "\\\\").replace('"', '\\"')
 
 
 def main(argv):
@@ -42,40 +51,68 @@ def main(argv):
     if not 1 <= len(args) <= 2:
         sys.exit(__doc__)
     pid, svc = args[0], (args[1] if len(args) == 2 else "moadix-stack")
+    tmp = (pid[:54] + ".migrating")
 
     def sig(*a, value=None):
         return subprocess.run([signer] + list(a), input=value, capture_output=True, text=True)
 
+    def sec(*a, stdin=None):
+        return subprocess.run([security] + list(a), input=stdin, capture_output=True, text=True)
+
+    def ok(p):
+        return p.returncode == 0 and p.stdout.strip() == "OK"
+
     chk = sig("secret-check", svc, pid)
-    if chk.returncode == 0 and chk.stdout.strip() == "OK":
+    if ok(chk):
         print("%s/%s: already held by the signer; nothing to do" % (svc, pid))
         return 0
     if chk.stdout.strip() == "ERR sandboxed":
         sys.exit("REFUSED: run this in Terminal, not from a Claude Code session (the signer refuses inside a sandbox)")
-    old = subprocess.run([security, "find-generic-password", "-s", svc, "-a", pid, "-w"], capture_output=True,
-                         text=True)
+    old = sec("find-generic-password", "-s", svc, "-a", pid, "-w")
     value = old.stdout.rstrip("\n") if old.returncode == 0 else ""
     if not value:
         sys.exit("REFUSED: no item %s/%s to move (security exited %d); store it with: \"%s\" secret-put %s %s" % (
             svc, pid, old.returncode, signer, svc, pid))
-    d = subprocess.run([security, "delete-generic-password", "-s", svc, "-a", pid], capture_output=True, text=True)
+    if "\n" in value or "\r" in value:
+        sys.exit("REFUSED: the value of %s/%s spans lines; store it by hand with: \"%s\" secret-put %s %s" % (
+            svc, pid, signer, svc, pid))
+
+    # 3. the signer proves it can store and read this value, before the old item is touched
+    sec("delete-generic-password", "-s", svc, "-a", tmp)  # a leftover of an interrupted run
+    put = sig("secret-put", svc, tmp, value=value + "\n")
+    same = ok(put) and ok(sig("secret-match", svc, tmp, value=value + "\n"))
+    if not same:
+        sec("delete-generic-password", "-s", svc, "-a", tmp)
+        sys.exit("REFUSED: the signer could not store and read back a copy (%s); the old item %s/%s is untouched" % (
+            put.stdout.strip() or put.returncode, svc, pid))
+
+    # 4. move
+    d = sec("delete-generic-password", "-s", svc, "-a", pid)
     if d.returncode != 0:
+        sec("delete-generic-password", "-s", svc, "-a", tmp)
         sys.exit("REFUSED: could not delete the old item (security exited %d); nothing changed" % d.returncode)
     put = sig("secret-put", svc, pid, value=value + "\n")
-    if put.returncode != 0 or put.stdout.strip() != "OK":
-        back = subprocess.run([security, "add-generic-password", "-s", svc, "-a", pid, "-w", value],
-                              capture_output=True, text=True)
-        sys.exit("REFUSED: the signer did not store it (%s); the old item was %s" % (
-            put.stdout.strip() or put.returncode, "put back" if back.returncode == 0 else
-            "NOT put back (security exited %d): store it again from your password manager" % back.returncode))
-    got = sig("secret-match", svc, pid, value=value + "\n")  # the signer compares; it never prints a stack secret
-    same = got.returncode == 0 and got.stdout.strip() == "OK"
-    value = None
+    same = ok(put) and ok(sig("secret-match", svc, pid, value=value + "\n"))
     if not same:
-        sys.exit("REFUSED: the signer stored %s/%s but reading it back differs; store it again with: \"%s\" secret-put "
-                 "%s %s (after removing it in Keychain Access)" % (svc, pid, signer, svc, pid))
+        if ok(put):
+            sec("delete-generic-password", "-s", svc, "-a", pid)
+        back = sec("-i", stdin="add-generic-password -s %s -a %s -w %s\n" % (svc, pid, quote_i(value)))
+        restored = back.returncode == 0 and sec("find-generic-password", "-s", svc, "-a", pid).returncode == 0
+        if restored:
+            sec("delete-generic-password", "-s", svc, "-a", tmp)
+        value = None
+        sys.exit("REFUSED: the signer did not store %s/%s (%s); the old item was %s" % (
+            svc, pid, put.stdout.strip() or put.returncode, "put back" if restored else
+            "NOT put back: the value is still held by the signer as %s/%s. Store it again from your password manager "
+            "with: \"%s\" secret-put %s %s" % (svc, tmp, signer, svc, pid)))
+    value = None
+
+    # 5. the temporary item goes
+    rm = sec("delete-generic-password", "-s", svc, "-a", tmp)
+    note = "" if rm.returncode == 0 else (" The temporary item %s/%s could not be removed (security exited %d): remove "
+                                          "it in Keychain Access." % (svc, tmp, rm.returncode))
     print("%s/%s: moved to the signer; the value read back unchanged. /usr/bin/security can no longer read it without "
-          "a prompt" % (svc, pid))
+          "a prompt.%s" % (svc, pid, note))
     return 0
 
 

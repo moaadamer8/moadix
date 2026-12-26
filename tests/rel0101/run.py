@@ -124,7 +124,7 @@ def test_pins():
     y = rows.get("youngpin") or [""] * 4
     record(G, "a pin newer than every release old enough to propose (3.2.0; newest old enough 3.1.0) is no "
               "downgrade proposal", "proposed" not in y[3] and "3.2.0" == y[1], text)
-    diff = subprocess.run(["/usr/bin/git", "-C", REPO, "diff", "--stat", "v0.10.0", "--", "gate/config/tools.yaml"],
+    diff = subprocess.run(["/usr/bin/git", "-C", REPO, "diff", "--stat", "v0.10.0", "v0.10.1", "--", "gate/config/tools.yaml"],
                           capture_output=True, text=True).stdout.strip()
     record(G, "no pin changes in 0.10.1: gate/config/tools.yaml is as tagged in v0.10.0", diff == "", diff)
 
