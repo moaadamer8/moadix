@@ -207,43 +207,16 @@ COMPOSE_ALLOWED = {"up", "down", "ps", "logs", "build", "exec", "run", "config",
                    "wait", "events", "cp", "attach", "scale", "stats", "watch", "volumes", "commit", "export"}
 
 
-def _compose_model_reason(path, seen):
-    """Refusal for a Compose file (and the local files it includes or extends), or None."""
-    from . import destroy
-    real = os.path.realpath(path)
-    if real in seen:
-        return None
-    seen.add(real)
-    if not os.path.exists(path):
-        return None  # Compose itself fails on a missing file
-    doc, why = destroy.load_compose(path)
-    if why:  # 0.11 advisor review, point 2: never allowed unread
-        return destroy.compose_refusal(why)
-    rel = os.path.basename(path)
-    base = os.path.dirname(path)
-    refs = []
-    for inc in doc.get("include") or []:
-        items = inc.get("path") if isinstance(inc, dict) else inc
-        refs += [items] if isinstance(items, str) else [str(x) for x in items or []]
-    for sname, svc in (doc.get("services") or {}).items() if isinstance(doc.get("services"), dict) else []:
-        if not isinstance(svc, dict):
-            continue
-        if "provider" in svc:
-            return ("%s: service %s is a provider service; Compose runs its type as a program on this Mac outside "
-                    "the sandbox" % (rel, sname))
-        b = svc.get("build")
-        if isinstance(b, dict) and b.get("ssh"):
-            return "%s: service %s's build forwards your SSH agent (build.ssh)" % (rel, sname)
-        ext = svc.get("extends")
-        if isinstance(ext, dict) and ext.get("file"):
-            refs.append(str(ext["file"]))
-    for r in refs:
-        if _computed(r) or "://" in r or r.startswith(("oci:", "git@")):
-            return ("%s includes %s, which is remote or only known at run time; the gate cannot check what it would "
-                    "run" % (rel, r))
-        why = _compose_model_reason(os.path.join(base, r), seen)
-        if why:
-            return why
+def _compose_model_reason(paths, cwd):
+    """Refusal for the Compose files (and every file they include or extend), or None. 0.11 advisor review of
+    8fd2039: the shared walker (gate/composewalk.py), the same one destroy.py and the stack pin use, so the three
+    cannot disagree: only known keys and values, provider services and remote includes refused, host paths inside
+    the product or the temp directories."""
+    from . import composewalk, destroy, state
+    try:
+        composewalk.walk(paths, destroy._allowed_roots(state.find_root(cwd) if cwd else None, cwd))
+    except composewalk.Refused as e:
+        return str(e)
     return None
 
 class Refuse(Exception):
@@ -953,10 +926,9 @@ class _Guard(object):
             paths = destroy._compose_files(files, pdir, cwd, destroy._compose_env_files(["compose"] + list(sargs)))
         except destroy.ComposeUnknown as e:
             raise Refuse("docker compose: %s; the guard cannot tell which Compose files it would read" % e) from None
-        for path in paths:
-            why = _compose_model_reason(path, set())
-            if why:
-                raise Refuse(why)
+        why = _compose_model_reason(paths, cwd)
+        if why:
+            raise Refuse(why)
 
     def _in_repo_file(self, path, cwd, what):
         if path == "-":

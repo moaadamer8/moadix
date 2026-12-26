@@ -12,11 +12,17 @@
     - a new container that mounts a live volume, takes --volumes-from a live container, or joins its namespaces;
     - a Compose file of another project that declares a live volume (external, or by `name:`);
     - code the hook cannot see into that names Docker together with a live project or a destructive verb;
-  in every session (F1):
-    - a container that gets the Docker socket, --privileged, --pid=host or SYS_ADMIN, in a run, a create or the
-      Compose files of a run/up/create;
-    - a bind mount, `docker cp` to the host, `save`/`export -o` or a build output whose host path is outside the
-      session's product (or working tree) and the system temp directories.
+  in every session (F1; the advisor review of 8fd2039 made these allowlists):
+    - docker run, create, build, cp, exec, volume create, load and import are parsed as Docker parses its flags
+      (-itv, -dv/x, -v=/x, --flag=value); a flag not on the gate's list is refused by name, and the listed risky
+      ones only take safe values (no --privileged, host namespaces, devices, API socket, capabilities beyond
+      Docker's defaults, security options but no-new-privileges, volume options or other volume drivers);
+    - every host path Docker reads or writes (binds, build contexts, -f, secrets, build contexts, cache, env and
+      label files, cp in both directions, load and import) must be inside the session's product (or working tree)
+      or the temp directories, and never the gate's operator state, its ledger backups or a .env.keys file;
+    - Compose files go through the shared walker (gate/composewalk.py): only known keys and values, in every file
+      included or extended; COMPOSE_FILE in an env file is refused (name the files with -f);
+    - exec into, cp to or from, attach to, commit and export of a live container.
 
 The hook asks Docker for the live containers and volumes by label (two `docker ... --format` calls, 5 s). When Docker
 cannot answer, every destructive command is refused: the hook cannot tell a live container from a test one.
@@ -46,12 +52,6 @@ CONTAINER_VALUE_FLAGS = {"-t", "--time", "-s", "--signal", "--cpus", "--cpu-shar
                          "--kernel-memory", "--memory-reservation", "--pids-limit", "--cpu-period", "--cpu-quota",
                          "--cpu-rt-period", "--cpu-rt-runtime", "--detach-keys", "--checkpoint",
                          "--checkpoint-dir"}
-RUN_VALUE_FLAGS = {"-v", "--volume", "--mount", "--volumes-from", "--network", "--net", "--pid", "--ipc", "--cap-add",
-                   "-e", "--env", "--env-file", "-w", "--workdir", "--name", "-p", "--publish", "-u", "--user",
-                   "--entrypoint", "-l", "--label", "--platform", "--hostname", "-h", "--add-host", "--device",
-                   "--tmpfs", "--userns", "--uts", "--cgroupns", "--security-opt", "--memory", "-m", "--cpus",
-                   "--restart", "--log-driver", "--log-opt", "--pull", "--runtime", "--shm-size", "--stop-signal",
-                   "--ulimit", "--dns", "--expose", "--label-file", "--cidfile", "--gpus", "--init-path"}
 SOCKET = re.compile(r"docker\.sock|/var/run/docker|\.docker/run\b|/run/docker\.sock")
 TAIL = ("stop or start the live stack with /moadix:stack stop|start; for a test stack, name its own project with "
         "-p <name>-test")
@@ -230,48 +230,6 @@ def _host_path_reason(src, ccwd, root, what):
             "mount a directory inside the product or under $TMPDIR" % (what, ab))
 
 
-def _mounts(args):
-    """[(kind, source, raw)] for -v/--volume/--mount of a run/create: kind 'bind' or 'volume'."""
-    out = []
-    for j, t in enumerate(args):
-        val, mount = None, False
-        if t in ("-v", "--volume") and j + 1 < len(args):
-            val = args[j + 1]
-        elif t == "--mount" and j + 1 < len(args):
-            val, mount = args[j + 1], True
-        elif t.startswith("--volume="):
-            val = t.split("=", 1)[1]
-        elif t.startswith("--mount="):
-            val, mount = t.split("=", 1)[1], True
-        elif t.startswith("-v") and len(t) > 2 and not t.startswith("--"):
-            val = t[2:]
-        if val is None:
-            continue
-        if mount:
-            kv = dict(x.split("=", 1) if "=" in x else (x, "") for x in val.split(","))
-            src = kv.get("source") or kv.get("src") or ""
-            typ = kv.get("type") or ("bind" if src.startswith(("/", ".", "~", "$")) else "volume")
-            if typ in ("bind", "volume") and src:
-                out.append((typ, src, val))
-        else:
-            src = val.split(":", 1)[0]
-            if not src or ":" not in val:
-                continue  # an anonymous volume
-            out.append(("bind" if src.startswith(("/", ".", "~", "$")) else "volume", src, val))
-    return out
-
-
-def _flag_values(args, names):
-    out = []
-    for j, t in enumerate(args):
-        for n in names:
-            if t == n and j + 1 < len(args):
-                out.append(args[j + 1])
-            elif t.startswith(n + "="):
-                out.append(t.split("=", 1)[1])
-    return out
-
-
 # ---------------------------------------------------------------- the checks
 def _split_docker(verb, args):
     """(sub-argv after docker's global options, is_compose) for docker/podman/docker-compose."""
@@ -344,6 +302,26 @@ def _env_vars(p):
     return out
 
 
+COMPOSE_SETTING = re.compile(r"^\s*(?:export\s+)?['\"]?(COMPOSE_FILE|COMPOSE_ENV_FILES|COMPOSE_PATH_SEPARATOR)"
+                             r"['\"]?\s*[=:]")
+
+
+def compose_file_setting(p):
+    """(line number, name) of the first COMPOSE_FILE (or COMPOSE_ENV_FILES, COMPOSE_PATH_SEPARATOR) line of an env
+    file, in any form Compose's reader accepts (KEY=, KEY:, export, quotes, a comment after it), or None. 0.11 advisor
+    review of 8fd2039: these lines were parsed, and `COMPOSE_FILE=x # y`, quoted values with a comment and
+    `COMPOSE_FILE: x` were misread, so the file they chose went unchecked. Now any such line is refused."""
+    try:
+        with open(p, encoding="utf-8", errors="replace") as f:
+            for n, line in enumerate(f, 1):
+                m = COMPOSE_SETTING.match(line)
+                if m:
+                    return n, m.group(1)
+    except OSError:
+        pass
+    return None
+
+
 def _compose_files(files, pdir, ccwd, env_files=()):
     """The Compose files `docker compose` would read, found as Compose finds them: -f; else COMPOSE_FILE from the
     environment, the --env-file files or the project directory's .env; else compose.yaml and its override in the
@@ -361,12 +339,14 @@ def _compose_files(files, pdir, ccwd, env_files=()):
         if re.search(r"[$`]", ef):
             raise ComposeUnknown("an --env-file named only at run time")
         envs.update(_env_vars(os.path.join(ccwd, ef)))
-    cf = os.environ.get("COMPOSE_FILE") or envs.get("COMPOSE_FILE")
-    if cf:
-        if re.search(r"[$`]", cf) or cf.startswith("encrypted:"):
-            raise ComposeUnknown("COMPOSE_FILE is only known at run time (%s)" % cf[:60])
-        sep = os.environ.get("COMPOSE_PATH_SEPARATOR") or envs.get("COMPOSE_PATH_SEPARATOR") or ":"
-        return [os.path.join(base, f) for f in cf.split(sep) if f]
+    for ef in env_files or [os.path.join(base, ".env")]:
+        hit = compose_file_setting(os.path.join(ccwd, ef))
+        if hit:
+            raise ComposeUnknown("%s sets %s (line %d), which chooses Compose files the gate would have to guess; "
+                                 "remove it and name the files with -f" % (os.path.basename(ef), hit[1], hit[0]))
+    for k in ("COMPOSE_FILE", "COMPOSE_ENV_FILES"):
+        if os.environ.get(k):
+            raise ComposeUnknown("%s is set in the environment; name the Compose files with -f" % k)
     d = os.path.realpath(base)
     while True:
         out = []
@@ -458,7 +438,10 @@ def _unmodelled(text):
             if rx.search(bare):
                 return n, what
         if _BLOCK.search(bare):
-            block = ind
+            # 0.11 advisor review of 8fd2039: the text of `- type: |-` is indented past `type`, not past the dash;
+            # measuring from the dash skipped the sibling keys below it (an anchor there went unseen)
+            lead = re.match(r"^(\s*(?:-\s+)*)", bare).group(1)
+            block = ind if re.match(r"^\s*(?:-\s+)*-\s*[|>]", bare) else len(lead)
     return None
 
 
@@ -542,90 +525,424 @@ def compose_refusal(why):
 
 
 def _compose_file_reason(paths, ccwd, root, live, proj, services=True):
-    """Refusal for Compose files a run/up/create of a project that is not live would use, or None."""
-    for p in paths:
-        if not os.path.exists(p):
-            continue  # Compose itself fails on a missing file
-        doc, why = load_compose(p)
-        if why:
-            return compose_refusal(why)
-        fdir = os.path.dirname(p)
-        vols = doc.get("volumes") if isinstance(doc.get("volumes"), dict) else {}
-        for key, spec in vols.items():
-            spec = spec if isinstance(spec, dict) else {}
-            name = str(spec.get("name") or (key if spec.get("external") else ""))
-            ext = spec.get("external")
-            if isinstance(ext, dict) and ext.get("name"):
-                name = str(ext["name"])
-            if name and live and (live.name_volume(name) or live.docker.live_volume(name)[0]):
-                return ("%s declares the live volume %s (volume %s); project %s would share it with the live stack"
-                        % (os.path.relpath(p, ccwd or "/"), name, key, proj or "(unnamed)"))
-        svcs = doc.get("services") if isinstance(doc.get("services"), dict) and services else {}
-        for sname, svc in svcs.items():
-            if not isinstance(svc, dict):
-                continue
-            if svc.get("privileged") is True or str(svc.get("pid") or "") == "host":
-                return "%s: service %s asks for %s, which gives a container the Docker VM's root" % (
-                    os.path.relpath(p, ccwd or "/"), sname, "privileged" if svc.get("privileged") is True else
-                    "pid: host")
-            caps = [str(c).upper() for c in svc.get("cap_add") or []]
-            if "SYS_ADMIN" in caps or "ALL" in caps:
-                return "%s: service %s adds %s" % (os.path.relpath(p, ccwd or "/"), sname,
-                                                  "SYS_ADMIN" if "SYS_ADMIN" in caps else "ALL")
-            for v in svc.get("volumes") or []:
-                if isinstance(v, dict):
-                    typ, src = str(v.get("type") or ""), str(v.get("source") or "")
-                else:
-                    src = str(v).split(":", 1)[0] if ":" in str(v) else ""
-                    typ = "bind" if src.startswith(("/", ".", "~", "$")) else "volume"
-                if not src:
-                    continue
-                if typ == "bind":
-                    why = _host_path_reason(src, fdir, root, "%s service %s's bind mount" % (
-                        os.path.relpath(p, ccwd or "/"), sname))
-                    if why:
-                        return why
-            for vf in svc.get("volumes_from") or []:
-                ref = str(vf).split(":", 1)
-                cname = ref[1] if ref[0] == "container" and len(ref) > 1 else None
-                if cname and live and live.docker.live_container(cname)[0]:
-                    return "%s: service %s takes volumes_from the live container %s" % (
-                        os.path.relpath(p, ccwd or "/"), sname, cname)
+    """Refusal for the Compose files a command of a project that is not live would use, or None. 0.11 advisor review
+    of 8fd2039: the shared walker (gate/composewalk.py) checks every file, included and extended ones too, against
+    the allowlist; then the live set: a volume that is a live stack's (by name, or external)."""
+    from . import composewalk
+    try:
+        m = composewalk.walk(paths, _allowed_roots(root, ccwd))
+    except composewalk.Refused as e:
+        return str(e)
+    for path, key, spec in m.top("volumes"):
+        name = str(spec.get("name") or (key if spec.get("external") else ""))
+        ext = spec.get("external")
+        if isinstance(ext, dict) and ext.get("name"):
+            name = str(ext["name"])
+        if name and live and (live.name_volume(name) or live.docker.live_volume(name)[0]):
+            return ("%s declares the live volume %s (volume %s); project %s would share it with the live stack"
+                    % (os.path.relpath(path, ccwd or "/"), name, key, proj or "(unnamed)"))
     return None
 
 
-def _run_reason(sargs, ccwd, root, live):
-    """Refusal for docker run/create (or container run/create), or None."""
-    for t in sargs:
-        if t == "--privileged" or t.startswith("--privileged="):
-            return "docker run --privileged gives a container the Docker VM's root, past the hook"
-    for v in _flag_values(sargs, ("--pid", "--userns", "--uts")):
-        if v == "host":
-            return "docker run --pid/--userns/--uts=host gives a container the Docker VM's root, past the hook"
-    for v in _flag_values(sargs, ("--cap-add",)):
-        if v.upper() in ("SYS_ADMIN", "ALL", "CAP_SYS_ADMIN"):
-            return "docker run --cap-add %s gives a container the Docker VM's root, past the hook" % v
-    for typ, src, raw in _mounts(sargs):
-        if typ == "bind":
-            why = _host_path_reason(src, ccwd, root, "the bind mount %s" % raw)
-            if why:
-                return why
-        elif live:
-            if live.name_volume(src):
-                return "the container would mount the live stack's volume %s" % src
-            hit, why = live.docker.live_volume(src)
-            if hit:
-                return "the container would mount a volume the hook cannot clear: %s" % why
-    if live:
-        for v in _flag_values(sargs, ("--volumes-from",)):
-            hit, why = live.docker.live_container(v.split(":", 1)[0])
-            if hit:
-                return "--volumes-from %s: %s" % (v, why)
-        for v in _flag_values(sargs, ("--network", "--net", "--pid", "--ipc")):
+# ---------------------------------------------------------------- the Docker allowlist (advisor review of 8fd2039, B)
+# docker run, create, build, cp, exec, volume create, load and import are parsed as Docker's flag parser does
+# (combined short flags such as -itv, attached values such as -dv/x or -v=/x, --flag=value) and checked against the
+# flags below. A flag that is not listed is refused by name. b: takes no value; v: takes one.
+class DockerRefused(Exception):
+    pass
+
+
+RUN_FLAGS = {
+    "--rm": "b", "--detach": "b", "--interactive": "b", "--tty": "b", "--publish-all": "b", "--init": "b",
+    "--read-only": "b", "--no-healthcheck": "b", "--oom-kill-disable": "b", "--sig-proxy": "b", "--quiet": "b",
+    "--disable-content-trust": "b", "--help": "b", "--privileged": "b",
+    "--attach": "v", "--add-host": "v", "--annotation": "v", "--blkio-weight": "v", "--cap-drop": "v",
+    "--cap-add": "v", "--cpu-period": "v", "--cpu-quota": "v", "--cpu-rt-period": "v", "--cpu-rt-runtime": "v",
+    "--cpu-shares": "v", "--cpus": "v", "--cpuset-cpus": "v", "--cpuset-mems": "v", "--detach-keys": "v",
+    "--dns": "v", "--dns-option": "v", "--dns-opt": "v", "--dns-search": "v", "--domainname": "v",
+    "--entrypoint": "v", "--env": "v", "--env-file": "v", "--expose": "v", "--group-add": "v", "--health-cmd": "v",
+    "--health-interval": "v", "--health-retries": "v", "--health-start-period": "v", "--health-start-interval": "v",
+    "--health-timeout": "v", "--hostname": "v", "--ip": "v", "--ip6": "v", "--label": "v", "--label-file": "v",
+    "--link": "v", "--log-driver": "v", "--log-opt": "v", "--mac-address": "v", "--memory": "v",
+    "--memory-reservation": "v", "--memory-swap": "v", "--memory-swappiness": "v", "--kernel-memory": "v",
+    "--mount": "v", "--name": "v", "--network": "v", "--net": "v", "--network-alias": "v", "--net-alias": "v",
+    "--oom-score-adj": "v", "--pids-limit": "v", "--platform": "v", "--publish": "v", "--pull": "v",
+    "--restart": "v", "--shm-size": "v", "--stop-signal": "v", "--stop-timeout": "v", "--tmpfs": "v",
+    "--ulimit": "v", "--user": "v", "--volume": "v", "--volumes-from": "v", "--workdir": "v", "--security-opt": "v",
+    "--ipc": "v", "--pid": "v", "--uts": "v", "--userns": "v", "--cgroupns": "v", "--cidfile": "v",
+    "--isolation": "v"}
+RUN_SHORT = {"d": "--detach", "i": "--interactive", "t": "--tty", "P": "--publish-all", "q": "--quiet",
+             "a": "--attach", "c": "--cpu-shares", "e": "--env", "h": "--hostname", "l": "--label", "m": "--memory",
+             "p": "--publish", "u": "--user", "v": "--volume", "w": "--workdir"}
+BUILD_FLAGS = {
+    "--no-cache": "b", "--pull": "b", "--quiet": "b", "--load": "b", "--push": "b", "--rm": "b", "--force-rm": "b",
+    "--compress": "b", "--squash": "b", "--disable-content-trust": "b", "--help": "b", "--check": "b",
+    "--tag": "v", "--target": "v", "--build-arg": "v", "--label": "v", "--platform": "v", "--progress": "v",
+    "--add-host": "v", "--no-cache-filter": "v", "--shm-size": "v", "--ulimit": "v", "--memory": "v",
+    "--memory-swap": "v", "--cpu-shares": "v", "--cpu-period": "v", "--cpu-quota": "v", "--cpuset-cpus": "v",
+    "--cpuset-mems": "v", "--isolation": "v", "--provenance": "v", "--sbom": "v", "--attest": "v",
+    "--annotation": "v", "--call": "v", "--network": "v", "--metadata-file": "v", "--iidfile": "v", "--output": "v",
+    "--cache-from": "v", "--cache-to": "v", "--secret": "v", "--file": "v", "--build-context": "v"}
+BUILD_SHORT = {"q": "--quiet", "t": "--tag", "m": "--memory", "c": "--cpu-shares", "o": "--output", "f": "--file"}
+CP_FLAGS = {"--archive": "b", "--follow-link": "b", "--quiet": "b", "--help": "b"}
+CP_SHORT = {"a": "--archive", "L": "--follow-link", "q": "--quiet"}
+EXEC_FLAGS = {"--detach": "b", "--interactive": "b", "--tty": "b", "--privileged": "b", "--help": "b", "--env": "v",
+              "--env-file": "v", "--user": "v", "--workdir": "v", "--detach-keys": "v"}
+EXEC_SHORT = {"d": "--detach", "i": "--interactive", "t": "--tty", "e": "--env", "u": "--user", "w": "--workdir"}
+VOLUME_CREATE_FLAGS = {"--driver": "v", "--label": "v", "--name": "v", "--opt": "v", "--help": "b"}
+VOLUME_CREATE_SHORT = {"d": "--driver", "o": "--opt"}
+LOAD_FLAGS = {"--input": "v", "--quiet": "b", "--platform": "v", "--help": "b"}
+LOAD_SHORT = {"i": "--input", "q": "--quiet"}
+IMPORT_FLAGS = {"--change": "v", "--message": "v", "--platform": "v", "--help": "b"}
+IMPORT_SHORT = {"c": "--change", "m": "--message"}
+COMPOSE_RUN_FLAGS = {
+    "--build": "b", "--detach": "b", "--interactive": "b", "--tty": "b", "--no-TTY": "b", "--no-deps": "b",
+    "--rm": "b", "--service-ports": "b", "--use-aliases": "b", "--quiet": "b", "--quiet-pull": "b",
+    "--remove-orphans": "b", "--quiet-build": "b", "--help": "b", "--cap-add": "v", "--cap-drop": "v",
+    "--entrypoint": "v", "--env": "v", "--env-from-file": "v", "--label": "v", "--name": "v", "--publish": "v",
+    "--pull": "v", "--user": "v", "--volume": "v", "--workdir": "v"}
+COMPOSE_RUN_SHORT = {"d": "--detach", "i": "--interactive", "t": "--tty", "T": "--no-TTY", "P": "--service-ports",
+                     "q": "--quiet", "e": "--env", "l": "--label", "p": "--publish", "u": "--user", "v": "--volume",
+                     "w": "--workdir"}
+COMPOSE_EXEC_FLAGS = {"--detach": "b", "--interactive": "b", "--tty": "b", "--no-TTY": "b", "--help": "b",
+                      "--privileged": "b", "--env": "v", "--user": "v", "--workdir": "v", "--index": "v"}
+COMPOSE_EXEC_SHORT = {"d": "--detach", "i": "--interactive", "t": "--tty", "T": "--no-TTY", "e": "--env",
+                      "u": "--user", "w": "--workdir"}
+COMPOSE_CP_FLAGS = {"--archive": "b", "--follow-link": "b", "--all": "b", "--help": "b", "--index": "v"}
+COMPOSE_CP_SHORT = {"a": "--archive", "L": "--follow-link"}
+MOUNT_KEYS = {"type", "source", "src", "target", "destination", "dst", "readonly", "ro", "consistency",
+              "bind-propagation", "bind-recursive", "bind-nonrecursive", "volume-nocopy", "volume-subpath",
+              "tmpfs-size", "tmpfs-mode"}
+DEFAULT_CAPS = {"CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP",
+                "SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE"}
+URL_CONTEXT = re.compile(r"^(?:https?://|git@|git://|github\.com/|docker-image://|oci-layout://|target:)")
+
+
+def _parse(what, args, flags, short, interspersed=True):
+    """([(long flag, value or True)], operands) as Docker parses them, or DockerRefused for a flag not listed."""
+    got, ops, i = [], [], 0
+    while i < len(args):
+        t = args[i]
+        if t == "--":
+            ops += args[i + 1:]
+            break
+        if t.startswith("--"):
+            name, eq, val = t.partition("=")
+            kind = flags.get(name)
+            if kind is None:
+                raise DockerRefused("%s %s is not on the gate's list of the flags it checks, so it is refused" % (
+                    what, name))
+            if kind == "b":
+                got.append((name, val if eq else True))
+            elif eq:
+                got.append((name, val))
+            elif i + 1 < len(args):
+                got.append((name, args[i + 1]))
+                i += 1
+            else:
+                raise DockerRefused("%s %s has no value" % (what, name))
+        elif t.startswith("-") and t != "-":
+            j = 1
+            while j < len(t):
+                c = t[j]
+                name = short.get(c)
+                if name is None:
+                    raise DockerRefused("%s -%s is not on the gate's list of the flags it checks, so it is refused"
+                                        % (what, c))
+                if flags[name] == "b":
+                    got.append((name, True))
+                    j += 1
+                    continue
+                rest = t[j + 1:]
+                if rest.startswith("="):
+                    rest = rest[1:]
+                if rest:
+                    got.append((name, rest))
+                elif i + 1 < len(args):
+                    got.append((name, args[i + 1]))
+                    i += 1
+                else:
+                    raise DockerRefused("%s -%s has no value" % (what, c))
+                break
+        else:
+            ops.append(t)
+            if not interspersed:
+                ops += args[i + 1:]
+                break
+        i += 1
+    return got, ops
+
+
+def _flat_flags(args, names):
+    """(flag, value) of the named value flags in `-o x`, `-o=x`, `-ox` and `--output=x` forms (save, export)."""
+    out = []
+    for j, t in enumerate(args):
+        for n in names:
+            if t == n and j + 1 < len(args):
+                out.append((n, args[j + 1]))
+            elif t.startswith(n + "="):
+                out.append((n, t.split("=", 1)[1]))
+            elif len(n) == 2 and t.startswith(n) and len(t) > 2:
+                out.append((n, t[2:]))
+    return out
+
+
+def _vals(got, *names):
+    return [str(v) for n, v in got if n in names]
+
+
+def _true(v):
+    return v is True or str(v).lower() in ("true", "1", "yes")
+
+
+def _host(src, ccwd, root, what):
+    """DockerRefused for a host path Docker reads or writes outside the product and temp, or the gate's own
+    folders and key files."""
+    why = _host_path_reason(src, ccwd, root, what)
+    if why:
+        raise DockerRefused(why)
+    if ccwd is not None or src.startswith(("/", "~")):
+        from . import composewalk
+        ab = os.path.realpath(os.path.join(ccwd or "/", os.path.expanduser(src)))
+        bad = composewalk.forbidden(ab)
+        if bad:
+            raise DockerRefused("%s reaches %s, which is never given to Docker" % (what, bad))
+
+
+def _live_ctr(op, live, what):
+    if not live:
+        return
+    if re.search(r"[$`]", op):
+        raise DockerRefused("%s a container named only at run time (%s). %s" % (what, op, TAIL))
+    for rx in live.ctr_rx:
+        if rx.match(op):
+            raise DockerRefused("%s the live stack's container %s. %s" % (what, op, TAIL))
+    hit, why = live.docker.live_container(op)
+    if hit:
+        raise DockerRefused("%s %s: %s. %s" % (what, op, why, TAIL))
+
+
+def _caps(vals, what):
+    for v in vals:
+        for cap in v.split(","):
+            c = cap.strip().upper()
+            c = c[4:] if c.startswith("CAP_") else c
+            if c not in DEFAULT_CAPS:
+                raise DockerRefused("%s --cap-add %s: only Docker's default capabilities may be added (the others "
+                                    "reach the Docker VM's kernel)" % (what, cap))
+
+
+def _secopts(vals, what):
+    for v in vals:
+        if not re.match(r"^no-new-privileges(?:[:=]true)?$", v):
+            raise DockerRefused("%s --security-opt %s: only no-new-privileges is allowed" % (what, v))
+
+
+def _bind(spec, ccwd, root, live, what):
+    """-v src:dst[:opts]: a bind is a host path check; a named volume must not be live."""
+    if "\\" in spec:
+        raise DockerRefused("%s -v %s has a backslash; write the path plainly" % (what, spec))
+    parts = spec.split(":")
+    if len(parts) == 1:
+        return  # an anonymous volume
+    src = parts[0]
+    if src.startswith(("/", ".", "~", "$")):
+        _host(src, ccwd, root, "the bind mount %s" % spec)
+    elif live:
+        if live.name_volume(src):
+            raise DockerRefused("the container would mount the live stack's volume %s" % src)
+        hit, why = live.docker.live_volume(src)
+        if hit:
+            raise DockerRefused("the container would mount a volume the hook cannot clear: %s" % why)
+
+
+def _mount(spec, ccwd, root, live, what):
+    kv = {}
+    for x in spec.split(","):
+        k, _eq, v = x.partition("=")
+        k = k.strip()
+        if k not in MOUNT_KEYS:
+            raise DockerRefused("%s --mount %s: the key %s is not on the gate's list (volume-opt and volume-driver "
+                                "can bind any host path), so it is refused" % (what, spec, k))
+        kv[k] = v
+    typ = kv.get("type") or "volume"
+    src = kv.get("source") or kv.get("src") or ""
+    if typ == "bind":
+        if not src:
+            raise DockerRefused("%s --mount %s: a bind mount without a source" % (what, spec))
+        _host(src, ccwd, root, "the bind mount %s" % spec)
+    elif typ == "volume":
+        if src:
+            _bind("%s:/x" % src, ccwd, root, live, what)
+    elif typ != "tmpfs":
+        raise DockerRefused("%s --mount type=%s: only bind, volume and tmpfs are allowed" % (what, typ))
+
+
+def _ns(got, live, what):
+    for flag in ("--network", "--net", "--ipc", "--pid", "--uts", "--userns", "--cgroupns"):
+        for v in _vals(got, flag):
+            if v == "host":
+                raise DockerRefused("%s %s=host shares the Docker VM's %s with the container, past the hook" % (
+                    what, flag, flag.lstrip("-")))
             if v.startswith("container:"):
-                hit, why = live.docker.live_container(v.split(":", 1)[1])
-                if hit:
-                    return "joining %s: %s" % (v, why)
+                _live_ctr(v.split(":", 1)[1], live, "%s %s joins" % (what, flag))
+
+
+def _run_reason(sargs, ccwd, root, live, what="docker run"):
+    """Refusal for docker run/create (or container run/create), or None."""
+    try:
+        got, _ops = _parse(what, sargs, RUN_FLAGS, RUN_SHORT, interspersed=False)
+        for v in _vals(got, "--privileged"):
+            if _true(v):
+                raise DockerRefused("%s --privileged gives a container the Docker VM's root, past the hook" % what)
+        _caps(_vals(got, "--cap-add"), what)
+        _secopts(_vals(got, "--security-opt"), what)
+        _ns(got, live, what)
+        for v in _vals(got, "--volume"):
+            _bind(v, ccwd, root, live, what)
+        for v in _vals(got, "--mount"):
+            _mount(v, ccwd, root, live, what)
+        for flag in ("--env-file", "--label-file", "--cidfile"):
+            for v in _vals(got, flag):
+                _host(v, ccwd, root, "%s %s %s" % (what, flag, v))
+        for v in _vals(got, "--volumes-from"):
+            _live_ctr(v.split(":", 1)[0], live, "%s --volumes-from" % what)
+    except DockerRefused as e:
+        return str(e)
+    return None
+
+
+def _build_reason(sargs, ccwd, root, what="docker build"):
+    try:
+        got, ops = _parse(what, sargs, BUILD_FLAGS, BUILD_SHORT)
+        for v in _vals(got, "--network"):
+            if v not in ("default", "none"):
+                raise DockerRefused("%s --network %s: only default or none" % (what, v))
+        for v in _vals(got, "--file"):
+            if v != "-":
+                _host(v, ccwd, root, "%s -f %s" % (what, v))
+        for v in _vals(got, "--metadata-file", "--iidfile"):
+            _host(v, ccwd, root, "%s output to %s" % (what, v))
+        for v in _vals(got, "--output"):
+            m = re.search(r"(?:^|,)dest=([^,]+)", v)
+            dest = m.group(1) if m else (v if "=" not in v else None)
+            if dest and dest != "-":
+                _host(dest, ccwd, root, "%s output to %s" % (what, dest))
+        for flag, key in (("--cache-from", "src"), ("--cache-to", "dest")):
+            for v in _vals(got, flag):
+                if "type=local" in v:
+                    m = re.search(r"(?:^|,)%s=([^,]+)" % key, v)
+                    if m:
+                        _host(m.group(1), ccwd, root, "%s %s" % (what, flag))
+        for v in _vals(got, "--secret"):
+            m = re.search(r"(?:^|,)(?:src|source)=([^,]+)", v)
+            if m:
+                _host(m.group(1), ccwd, root, "%s --secret %s" % (what, v))
+        for v in _vals(got, "--build-context"):
+            _n, _eq, src = v.partition("=")
+            if src and not URL_CONTEXT.match(src):
+                _host(src, ccwd, root, "%s --build-context %s" % (what, v))
+        for ctx in ops[:1]:
+            if ctx != "-" and not URL_CONTEXT.match(ctx):
+                _host(ctx, ccwd, root, "%s context %s" % (what, ctx))
+    except DockerRefused as e:
+        return str(e)
+    return None
+
+
+def _ctr_side(op):
+    """(container, path) when a cp operand names a container (name:path, no / before the colon), else None."""
+    head, sep, tail = op.partition(":")
+    if sep and head and "/" not in head and not op.startswith((".", "/", "~")):
+        return head, tail
+    return None
+
+
+def _cp_reason(sargs, ccwd, root, live, what="docker cp", short=CP_SHORT, flags=CP_FLAGS, compose=False):
+    try:
+        _got, ops = _parse(what, sargs, flags, short)
+        if len(ops) != 2:
+            raise DockerRefused("%s takes a source and a destination" % what)
+        for op in ops:
+            side = _ctr_side(op)
+            if side:
+                if not compose:
+                    _live_ctr(side[0], live, "%s to or from" % what)
+            elif op != "-":
+                _host(op, ccwd, root, "%s %s" % (what, op))
+    except DockerRefused as e:
+        return str(e)
+    return None
+
+
+def _exec_reason(sargs, ccwd, root, live, what="docker exec"):
+    try:
+        got, ops = _parse(what, sargs, EXEC_FLAGS, EXEC_SHORT, interspersed=False)
+        for v in _vals(got, "--privileged"):
+            if _true(v):
+                raise DockerRefused("%s --privileged gives the process the Docker VM's root" % what)
+        for v in _vals(got, "--env-file"):
+            _host(v, ccwd, root, "%s --env-file %s" % (what, v))
+        if ops:
+            _live_ctr(ops[0], live, "%s into" % what)
+    except DockerRefused as e:
+        return str(e)
+    return None
+
+
+def _volume_create_reason(sargs, what="docker volume create"):
+    try:
+        got, _ops = _parse(what, sargs, VOLUME_CREATE_FLAGS, VOLUME_CREATE_SHORT)
+        for v in _vals(got, "--driver"):
+            if v != "local":
+                raise DockerRefused("%s --driver %s: only the local driver is allowed" % (what, v))
+        if _vals(got, "--opt"):
+            raise DockerRefused("%s --opt is refused: the local driver's options (type, o, device) bind any host "
+                                "path into the volume" % what)
+    except DockerRefused as e:
+        return str(e)
+    return None
+
+
+def _load_import_reason(sub, sargs, ccwd, root):
+    try:
+        if sub == "load":
+            got, _ops = _parse("docker load", sargs, LOAD_FLAGS, LOAD_SHORT)
+            for v in _vals(got, "--input"):
+                _host(v, ccwd, root, "docker load -i %s" % v)
+        else:
+            _got, ops = _parse("docker import", sargs, IMPORT_FLAGS, IMPORT_SHORT)
+            if ops and ops[0] != "-" and not re.match(r"^https?://", ops[0]):
+                _host(ops[0], ccwd, root, "docker import %s" % ops[0])
+    except DockerRefused as e:
+        return str(e)
+    return None
+
+
+def _compose_sub_reason(sub, sargs, ccwd, root):
+    """compose run, exec and cp: their flags, as for docker run, exec and cp."""
+    try:
+        if sub == "run":
+            got, _ops = _parse("docker compose run", sargs, COMPOSE_RUN_FLAGS, COMPOSE_RUN_SHORT,
+                               interspersed=False)
+            _caps(_vals(got, "--cap-add"), "docker compose run")
+            for v in _vals(got, "--volume"):
+                _bind(v, ccwd, root, None, "docker compose run")
+            for v in _vals(got, "--env-from-file"):
+                _host(v, ccwd, root, "docker compose run --env-from-file %s" % v)
+        elif sub == "exec":
+            got, _ops = _parse("docker compose exec", sargs, COMPOSE_EXEC_FLAGS, COMPOSE_EXEC_SHORT,
+                               interspersed=False)
+            for v in _vals(got, "--privileged"):
+                if _true(v):
+                    raise DockerRefused("docker compose exec --privileged gives the process the Docker VM's root")
+        elif sub == "cp":
+            why = _cp_reason(sargs, ccwd, root, None, "docker compose cp", COMPOSE_CP_SHORT, COMPOSE_CP_FLAGS,
+                             compose=True)
+            if why:
+                raise DockerRefused(why)
+    except DockerRefused as e:
+        return str(e)
     return None
 
 
@@ -651,7 +968,8 @@ def _docker_reason(rest, ccwd, root, live):
     if sub in ("container", "volume", "system", "image", "builder", "network", "buildx") and sargs:
         group, sub, sargs = sub, sargs[0], sargs[1:]
     else:
-        group = "container" if sub in CONTAINER_DESTROY | {"run", "create", "cp", "export"} else ""
+        group = "container" if sub in CONTAINER_DESTROY | {"run", "create", "cp", "export", "exec", "attach",
+                                                          "commit"} else ""
     if sub == "prune":
         if group in PRUNE and live:
             return ("docker %s prune removes stopped containers or unused volumes of any project, a stopped live stack's "
@@ -659,15 +977,27 @@ def _docker_reason(rest, ccwd, root, live):
                         group, ", ".join(sorted(live.base)), TAIL))
         return None
     if group == "container" and sub in ("run", "create"):
-        return _run_reason(sargs, ccwd, root, live)
+        return _run_reason(sargs, ccwd, root, live, "docker %s" % sub)
     if group == "container" and sub == "cp":
-        ops = _operands(sargs, set())
-        if len(ops) >= 2 and ":" in ops[0] and ":" not in ops[-1].split("/", 1)[0] and ops[-1] != "-":
-            return _host_path_reason(ops[-1], ccwd, root, "docker cp to %s" % ops[-1])
-        return None
-    if (group in ("container", "image", "") and sub in ("export", "save")) or (sub == "build" and group in (
-            "", "image", "buildx")):
-        for v in _flag_values(sargs, ("-o", "--output", "--iidfile", "--metadata-file")):
+        return _cp_reason(sargs, ccwd, root, live)
+    if group == "container" and sub == "exec":
+        return _exec_reason(sargs, ccwd, root, live)
+    if group == "container" and sub in ("attach", "commit", "export"):
+        ops = _operands(sargs, {"-o", "--output", "-a", "--author", "-c", "--change", "-m", "--message",
+                                "--detach-keys"})
+        try:
+            if ops:
+                _live_ctr(ops[0], live, "docker %s of" % sub)
+        except DockerRefused as e:
+            return str(e)
+    if sub == "build" and group in ("", "image", "buildx", "builder"):
+        return _build_reason(sargs, ccwd, root, "docker %sbuild" % (group + " " if group else ""))
+    if group == "volume" and sub == "create":
+        return _volume_create_reason(sargs)
+    if group in ("", "image") and sub in ("load", "import"):
+        return _load_import_reason(sub, sargs, ccwd, root)
+    if group in ("container", "image", "") and sub in ("export", "save"):
+        for v in [str(x) for n, x in _flat_flags(sargs, ("-o", "--output"))]:
             m = re.search(r"(?:^|,)dest=([^,]+)", v)
             dest = m.group(1) if m else (v if "=" not in v else None)
             if dest and dest != "-":
@@ -702,7 +1032,12 @@ def _docker_reason(rest, ccwd, root, live):
 
 def _compose_reason(argv, env, ccwd, root, live):
     proj, computed, sub, sargs, files, pdir = _compose_parts(argv, env)
-    if sub in COMPOSE_DESTROY:
+    for ef in _compose_env_files(argv):  # Compose reads them for interpolation: values reach the containers
+        try:
+            _host(ef, ccwd, root, "docker compose --env-file %s" % ef)
+        except DockerRefused as e:
+            return str(e)
+    if sub in COMPOSE_DESTROY | {"build", "exec", "cp", "config", "pull", "push"}:
         try:
             paths = _compose_files(files, pdir, ccwd, _compose_env_files(argv))
         except ComposeUnknown as e:
@@ -710,12 +1045,9 @@ def _compose_reason(argv, env, ccwd, root, live):
         why = _compose_file_reason(paths, ccwd, root, live, proj, services=sub in COMPOSE_CREATES)
         if why:
             return why
-    if sub == "run":
-        for typ, src, raw in _mounts(sargs):
-            if typ == "bind":
-                why = _host_path_reason(src, ccwd, root, "the bind mount %s" % raw)
-                if why:
-                    return why
+    why = _compose_sub_reason(sub, sargs, ccwd, root)
+    if why:
+        return why
     if not live:
         return None
     if computed:

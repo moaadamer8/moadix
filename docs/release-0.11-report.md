@@ -279,6 +279,84 @@ None was reworded, split or scripted around.
 - The hook (invariant 3) refused a Bash command that wrote this section. It was written with the Edit tool, at the operator's request.
 - The sandbox refused writing `~/moadix-scratch/review-011c.txt`. The operator was given the command.
 
+## The advisor review of 8fd2039: two blockers
+
+The signer, `build.sh`, `install.sh`, `accept_pins.py`, `secret_migrate.py` and `render_policy.py` were accepted. The signer is unchanged. Each case below was written as a red test first (tests/rel0110 groups `isolation` and `allowlist`, in `tests/rel0110/dockerguard.py`) and run against 8fd2039 before the fix: 193 of 260 checks failed.
+
+### A. The restore drill could write into the live data
+
+**Confirmed, and open end to end.** `stackpin.compute` accepted, for a stack with backup roles, each of these:
+- a volume with a fixed `name:` or `external: true`;
+- a writable bind mount (`./data`);
+- `container_name`;
+- an external or fixed-name network;
+- `network_mode`, `ipc` or `volumes_from` pointing at another container;
+- the same reached through `include` or `extends`.
+
+In each case the scratch project `<project>-drill` would share the live storage. The restore would write into it, and the cleanup's `down -v` would follow. The real ADOPT recorded such a stack. The real drill ran the restore with a scratch container that mounted the live volume, then ran `down -v`.
+
+**The fix:**
+- **At ADOPT.** When `stack:` has backup roles, the stack pin refuses a scratch project that would share anything with the live one (`composewalk.shared_storage`), reading every file the walker reaches. The refusal names each item and says what to change: remove `name:` or `external:`, keep data in a named volume or mount the directory read-only, remove `container_name`. Read-only binds (init scripts) and project-named volumes pass. A stack without backup roles may keep a fixed name, since no drill runs.
+- **In the drill, before anything runs.** The drill applies the same check again (`stackpin.isolation`), so a stack adopted before this rule is caught.
+- **In the drill, after the scratch start and before the restore.** The drill asks Docker for the scratch containers and every live stack's containers (`docker ps --filter label=...`, `docker inspect`). It stops if a scratch container:
+  - uses a volume or network a live container uses;
+  - binds a path that overlaps a live bind;
+  - joins a live container's namespaces or volumes;
+  - is a live container.
+
+  It also stops if Docker cannot answer. Nothing is restored. The cleanup then removes the scratch containers without `-v`, and a retried cleanup does the same, so a shared volume is never deleted.
+
+### B. destroy.py was a denylist
+
+**Every case the review listed was open through the full hook,** except `docker run --env-file /Users/x/.env.keys`. The hook's read-protection already refused that one, because the command names `.env.keys`; destroy.py itself did not.
+
+| Case | Before the fix |
+|---|---|
+| `run -itv`, `run -dv/…`, `run -v=/…`, `create -itv`, `container run -tiv/…` | open: the combined and attached forms were not parsed |
+| `--mount type=volume,…,volume-opt=device=/Users/x`; `volume create --opt device=/Users/x` | open |
+| `--use-api-socket`, `--device`, `--cap-add=SYS_MODULE`, `--security-opt seccomp=unconfined` | open |
+| `build /Users/x/.ssh`, `build --secret src=/Users/x/…` | open |
+| `cp /Users/x c:/h` (host to container) | open: only container to host was checked |
+| Compose: privileged or host binds in an include or extends file | open in destroy and mainguard; the stack pin caught the extends bind only |
+| Compose: `driver_opts device=`, `use_api_socket`, `privileged: "true"`, escaped key or path, the anchor after `- type: \|-`, build context `/Users/x` | open in all three |
+| Compose: `secrets` or `configs` `file: /Users/x` | open in destroy and mainguard; the stack pin refused it |
+| `COMPOSE_FILE=hidden.yaml # x`, `COMPOSE_FILE="hidden.yaml" # x`, `COMPOSE_FILE: hidden.yaml` | open: misread, so the hidden file went unchecked |
+| exec into, cp to or from, attach, commit, export of a live container | refused only in the stack's own product (stack.side_door, SI-3); open from any other product, and `attach` was open everywhere |
+
+My own cases:
+- **35 more Docker forms.** 29 were open. The old denylist already caught 6: `--mount=type=bind,src=/Users/x`, `-v /Users/x:/h:ro`, `--privileged=true`, `--cap-add ALL`, `cp` to a host path, and `compose run -v /Users/x`. Among the open ones: `--ipc=host`, `--network host`, `--cgroupns=host`, `--label-file`, `--cidfile`, `build -f /Users/x/…`, `--build-context`, `buildx --allow security.insecure`, `--builder`, local cache import and export, `load -i`, `import`, `exec --privileged`, `exec --env-file`, and Compose `--env-file` or `-f` outside the product.
+- **18 more Compose files.** 17 were open in destroy, mainguard and the stack pin alike. mainguard already refused a provider service in an extends file.
+- **3 more COMPOSE_FILE forms.** `export COMPOSE_FILE=` and a `COMPOSE_FILE` in an `--env-file` were already read correctly before. Checked against the d829d0a code in a scratch copy, because my first red run sent these cases through a `cd` the hook refuses for that reason alone. All three are now refused like the others.
+
+**The fix: allowlists, not patches.**
+- **Docker commands.** `run`, `create`, `build` (also `image`, `buildx` and `builder build`), `cp`, `exec`, `volume create`, `load` and `import` are parsed as Docker parses its flags: combined short flags, attached values, `-v=`, `--flag=value`. Compose's `run`, `exec` and `cp` are parsed the same way. A flag that is not on the list is refused by name. The risky listed ones take only safe values:
+  - `--privileged` only false;
+  - `--cap-add` only Docker's default capabilities;
+  - `--security-opt` only no-new-privileges;
+  - no `host` network, ipc, pid, uts, userns or cgroupns namespace;
+  - `--mount` keys from a list, so no `volume-opt` or `volume-driver`;
+  - `volume create` without `--opt` and with the local driver only.
+- **Compose files.** One shared walker, `gate/composewalk.py`, reads every file (included and extended ones too) with the strict reader and checks it against lists of known keys: top-level keys, service keys, and the keys of volumes, networks, secrets, configs, builds, mounts and includes. An unknown key is refused by name, and the risky keys take only the values allowed above. No key or path may contain a backslash. destroy.py, mainguard.py and stackpin.py all call it, so they cannot disagree: the test runs each Compose case through all three.
+- **Host paths.** Every host path Docker reads or writes must be inside the product (or the working tree) or the temp directories: binds, build contexts and Dockerfiles, additional contexts, caches, `cp` both ways, env and label files, secrets, configs, `load` and `import`, Compose `-f` and `--env-file`. It must never be the gate's operator state, its ledger backups, or a `.env.keys` file or a directory that holds one. For the stack pin, it must be inside the product only. The pin does not check for `.env.keys` itself: the worker already refuses to start while one is in the product, with its own advice (save a second copy first), and the pin must not hide that advice.
+- **COMPOSE_FILE.** Any `COMPOSE_FILE` (or `COMPOSE_ENV_FILES`, `COMPOSE_PATH_SEPARATOR`) line in an env file is refused, in every form, and so is one set in the environment: name the files with `-f`. A named Compose file, include or extends file that does not exist is refused, not skipped.
+- **The block-scalar scan** measured a block's indentation from the dash of `- type: |-` instead of from the key, so it skipped the sibling keys under it. Fixed.
+- **Live containers.** exec into, cp to or from, attach to, commit and export of a live container are refused from every session.
+
+**Controls.** A Postgres + API + web product passes: 30 ordinary commands (Compose up, exec, run, logs, cp and down; build and buildx; run with ports, env files and a source bind; volumes; cp and exec into test containers; save and export to the product), and its Compose files with an override, healthchecks, `depends_on` conditions, a read-only init bind, `cap_drop`, `no-new-privileges`, deploy limits, logging options and `x-` extensions. The stack pin accepts them with and without backup roles.
+
+**task-tracker (read-only check).** Its Compose files and stack pin pass the new rules unchanged. While `env/.env.keys` is still in the product, a Compose command the agent runs there is refused, because the build context `.` holds the key file. The stack's start is refused too, by the worker's existing check. INSTALL 8b step 3 moves the file before the next start. With backup roles added later, its stack would pass the drill rule too: no fixed names, and only read-only binds.
+
+**What remains.**
+- `docker network create`, `docker update` and the other subcommands mainguard allows are not parsed against a flag list. None of them reads or writes a host path.
+- The post-start inspection trusts what `docker inspect` reports.
+
+**Tests.** The new groups now pass, 262 checks. The suites the change selects (all 49, because tests/lib changed) ran with `--changed` from d829d0a. Three failed, and the faults were fixed:
+- ruff found a call to a helper I had removed. It failed closed, but it would have refused a legitimate `docker save -o ./x.tar`; that form is now a control.
+- ruff found unbound loop variables in the walker.
+- seven rel0110 checks asserted the old wording of refusals that still happen. Three needed code: the stack pin pre-empted the worker's `.env.keys` advice, and `build.ssh` is again named as the SSH agent. The rest were assertions updated to "sets COMPOSE_FILE".
+
+The rerun passed gate2, rel0110, mainguard, rel0917 and rel0100 (1660 checks). inc7b still fails only on the tool versions that are not yet in the test cache.
+
 ## Test runs
 
 The operator's testing rule (2026-12-26): one full fixture run per release, on the final commit; `--changed` during work; `--terminal` in Terminal for what the sandbox cannot run, refused without a passing fixture run for the same commit. Built in 0.11: `tests/run-all.sh --changed` (`tests/suites.map`, `tests/lib/runall.py`), the record (`~/.cache/moadix-run-all/record`), `--terminal`'s refusal, `--jobs` (default 4), the engine skip. Tested by rel096 (groups `changed`, `record`, `jobs`, `engine`).

@@ -25,6 +25,36 @@ def violation(detail):
                             "detail": detail}) + "\n")
 
 
+def _inspect_doc():
+    try:
+        with open(os.path.join(HERE, "inspect.json")) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def _projects():
+    vols = os.path.join(HERE, "volumes")
+    found = {n[:-len("_dbdata")] for n in (os.listdir(vols) if os.path.isdir(vols) else []) if n.endswith("_dbdata")}
+    return sorted(found | set(_inspect_doc()))
+
+
+def _containers(proj):
+    doc = _inspect_doc()
+    if proj in doc:
+        return doc[proj]
+    if not os.path.exists(os.path.join(HERE, "volumes", "%s_dbdata" % proj)):
+        return []
+    import hashlib
+    cid = hashlib.sha256(proj.encode()).hexdigest()
+    return [{"Id": cid, "Name": "/%s-db-1" % proj, "Config": {"Labels": {"com.docker.compose.project": proj}},
+             "Mounts": [{"Type": "volume", "Name": "%s_dbdata" % proj, "Destination": "/var/lib/postgresql",
+                         "RW": True}],
+             "HostConfig": {"NetworkMode": "%s_default" % proj, "PidMode": "", "IpcMode": "private"},
+             "NetworkSettings": {"Networks": {"%s_default" % proj: {"NetworkID": hashlib.sha256(
+                 (proj + "net").encode()).hexdigest()}}}}]
+
+
 def main():
     argv = sys.argv[1:]
     cwd = os.path.realpath(os.getcwd())
@@ -49,6 +79,20 @@ def main():
         return 1
     # 0.11 (item 1): the hook asks which containers and volumes are live, by label. ps.tsv and volumes.tsv hold the
     # answers (tab-separated, as the --format asks); docker-down makes the engine not answer.
+    # 0.11 advisor review of 8fd2039 (A): the drill inspects the scratch and live containers before the restore.
+    # `ps -aq --no-trunc --filter label=com.docker.compose.project=<p>` and `inspect <id>...` answer from
+    # inspect.json ({project: [container]}) when it names the project, else one container per project whose fake
+    # database exists (volumes/<p>_dbdata, made by fake_dotenvx), mounting that project's own volume and network.
+    if argv[:1] == ["ps"] and "--format" not in argv and any(a.startswith("label=") for a in argv):
+        proj = [a.split("=", 2)[2] for a in argv if a.startswith("label=com.docker.compose.project=")]
+        for c in _containers(proj[0] if proj else ""):
+            print(c["Id"])
+        return 0
+    if argv[:1] == ["inspect"]:
+        ids = [a for a in argv[1:] if not a.startswith("-")]
+        every = [c for p in _projects() for c in _containers(p)]
+        print(json.dumps([c for c in every if c["Id"] in ids]))
+        return 0
     if (argv[:1] == ["ps"] or argv[:2] == ["volume", "ls"]) and "--format" in argv:
         if os.path.exists(os.path.join(HERE, "docker-down")):
             print("Cannot connect to the Docker daemon (shim: docker-down)", file=sys.stderr)

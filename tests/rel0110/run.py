@@ -431,7 +431,8 @@ def test_pin():
         d, why, doc = run_stack(p, "start")
         record(G, "start is refused after a change to %s%s, naming it" % (rel, "" if tracked else
                                                                            " (ignored by git, tree clean)"),
-               d == "deny" and rel in why and "ADOPT" in why, why or doc)
+               # a COMPOSE_FILE line is refused outright since the advisor review of 8fd2039 (name -f)
+               d == "deny" and rel in why and ("ADOPT" in why or "sets COMPOSE_FILE" in why), why or doc)
         if rel == "compose.yaml":
             d2, why2, doc2 = run_stack(p, "stop")
             record(G, "stop still runs with a changed pinned file", d2 != "deny" and doc2 and doc2.get("exit") == 0,
@@ -1485,9 +1486,10 @@ def test_audit():
                            ("anchor", "docker compose -p aux up -d", "YAML anchor"),
                            ("flow", "docker compose -p aux up -d", "flow mapping"),
                            ("flowseq", "docker compose -p aux up -d", "flow collection"),
-                           ("envsel", "docker compose -p aux up -d", "provider service"),
-                           ("envfile", "docker compose --env-file alt.env -p aux up -d", "provider service"),
-                           ("envrt", "docker compose -p aux up -d", "only known at run time"),
+                           # since the advisor review of 8fd2039 any COMPOSE_FILE line is refused (name -f)
+                           ("envsel", "docker compose -p aux up -d", "sets COMPOSE_FILE"),
+                           ("envfile", "docker compose --env-file alt.env -p aux up -d", "sets COMPOSE_FILE"),
+                           ("envrt", "docker compose -p aux up -d", "sets COMPOSE_FILE"),
                            ("parent/sub", "docker compose -p aux up -d", "provider service")):
         d, why = E.pretool(os.path.join(p, sub), "Bash", {"command": cmd})
         record(G, "advisor point 2: %s: %r is refused (%s)" % (sub, cmd, want), d == "deny" and want in why, why)
@@ -1776,6 +1778,9 @@ sys.path.insert(0, HERE)
 import review  # noqa: E402  (the 0.11 review's seven points, fixture half)
 for _g, _f in review.GROUPS.items():
     GROUPS[_g] = [lambda _f=_f, _g=_g: _f(lambda g, n, ok, ev="": record(g, n, ok, ev), E)]
+import dockerguard  # noqa: E402  (the advisor review of 8fd2039: drill isolation, the Docker allowlist)
+for _g, _f in dockerguard.GROUPS.items():
+    GROUPS[_g] = [lambda _f=_f: _f(sys.modules[__name__])]
 
 
 def main():

@@ -123,20 +123,6 @@ def _compose_args(argv):
     return files, env_files, sub, argv[i + 1:]
 
 
-def _plain_compose_file(p):
-    """Files a plain (unencrypted) COMPOSE_FILE line in an env file names."""
-    out = []
-    try:
-        with open(p, encoding="utf-8", errors="replace") as f:
-            for ln in f:
-                m = re.match(r"^\s*(?:export\s+)?COMPOSE_FILE\s*=\s*['\"]?([^'\"#\n]+)", ln)
-                if m and not m.group(1).startswith("encrypted:"):
-                    out += [x.strip() for x in re.split(r"[:;,]", m.group(1)) if x.strip()]
-    except OSError:
-        pass
-    return out
-
-
 def _load(root, rel):
     """0.11 advisor review, point 2: the same strict reader as the guards (destroy.load_compose): a Compose file
     whose anchors, merge keys, tags or flow mappings the gate does not model cannot be pinned, because the files it
@@ -215,71 +201,46 @@ def compute(root, spec, strict=True):
                 if os.path.isfile(os.path.join(root, n)):
                     compose_files.append(n)
                     break
+    from . import composewalk, destroy
+    for rel in ([".env"] if os.path.isfile(os.path.join(root, ".env")) else []) + env_files:
+        hit = destroy.compose_file_setting(os.path.join(root, rel))
+        if hit:  # 0.11 advisor review of 8fd2039: never parsed, always refused
+            raise PinError("%s sets %s (line %d), which chooses Compose files the pin would have to guess; remove it "
+                           "and name the files with -f in the stack's commands" % (rel, hit[1], hit[0]))
     if os.path.isfile(os.path.join(root, ".env")):
         add(".env", "the project directory's .env (interpolation, COMPOSE_*)")
-        for f in _plain_compose_file(os.path.join(root, ".env")):
-            rel = _inside(root, root, f, "COMPOSE_FILE in .env")
-            if rel not in compose_files:
-                compose_files.append(rel)
     for rel in env_files:
         add(rel, "a dotenvx env file")
-        for f in _plain_compose_file(os.path.join(root, rel)):
-            r2 = _inside(root, root, f, "COMPOSE_FILE in %s" % rel)
-            if r2 not in compose_files:
-                compose_files.append(r2)
     if not compose_files:
         raise PinError("no Compose file found for the stack (compose.yaml or docker-compose.yml in the product root)")
-    queue = list(compose_files)
-    for rel in compose_files:
-        add(rel, "a Compose file")
+    # 0.11 advisor review of 8fd2039: the shared walker reads every Compose file, included and extended ones, with
+    # the guards' allowlist; host paths must stay inside the product (the pin covers only those)
+    try:
+        # .env.keys in the product is the worker's own refusal at start, with its own advice (save a second
+        # copy first): the pin does not pre-empt it
+        model = composewalk.walk([os.path.join(root, r) for r in compose_files], [root], inside="the product",
+                                 keys=False)
+    except composewalk.Refused as e:
+        raise PinError(str(e)) from None
+    for path, _doc, why in model.files:
+        add(os.path.relpath(path, root), why)
+    for ab, what, kind, _w, path in model.refs:
+        if kind in ("env_file", "file", "bind"):
+            add(os.path.relpath(ab, root), "%s (%s)" % (what, os.path.relpath(path, root)))
+    if any(spec.get(r) for r in ("backup", "restore", "verify")):
+        shared = composewalk.shared_storage(model)
+        if shared:
+            raise PinError("the restore drill starts a scratch copy of this stack (<project>-drill) and restores the "
+                           "backup into it, then removes it with its volumes; this stack would share storage or a "
+                           "container with the live one, so the drill could overwrite or delete the live data: %s"
+                           % "; ".join(shared))
     builds, services_all = [], {}
-    seen = set()
-    while queue:
-        rel = queue.pop(0)
-        if rel in seen:
-            continue
-        seen.add(rel)
-        if not os.path.isfile(os.path.join(root, rel)):
-            continue
-        doc = _load(root, rel)
-        base = os.path.dirname(os.path.join(root, rel))
-        for inc in _paths(doc.get("include")):
-            r2 = _inside(root, base, inc, "%s include" % rel)
-            add(r2, "included by %s" % rel)
-            queue.append(r2)
-        for inc in doc.get("include") or [] if isinstance(doc.get("include"), list) else []:
-            if isinstance(inc, dict):
-                for ef in _paths(inc.get("env_file")):
-                    add(_inside(root, base, ef, "%s include env_file" % rel), "an env_file of %s" % rel)
-        for top in ("configs", "secrets"):
-            for name, s in (doc.get(top) or {}).items() if isinstance(doc.get(top), dict) else []:
-                if isinstance(s, dict) and s.get("file"):
-                    add(_inside(root, base, str(s["file"]), "%s %s %s" % (rel, top, name)),
-                        "%s %s of %s" % (top[:-1], name, rel))
+    for _path, doc, _why in model.files:
         svcs = doc.get("services") if isinstance(doc.get("services"), dict) else {}
         for name, svc in svcs.items():
             if not isinstance(svc, dict):
                 continue
             services_all.setdefault(name, {}).update(svc)
-            ext = svc.get("extends")
-            if isinstance(ext, dict) and ext.get("file"):
-                r2 = _inside(root, base, str(ext["file"]), "service %s extends" % name)
-                add(r2, "extended by service %s" % name)
-                queue.append(r2)
-            for ef in _paths(svc.get("env_file")):
-                add(_inside(root, base, ef, "service %s env_file" % name), "env_file of service %s" % name)
-            for lf in _paths(svc.get("labels_file")):
-                add(_inside(root, base, lf, "service %s labels_file" % name), "labels_file of service %s" % name)
-            for v in svc.get("volumes") or []:
-                if isinstance(v, dict):
-                    typ, src = str(v.get("type") or ""), str(v.get("source") or "")
-                else:
-                    sv = str(v)
-                    src = sv.split(":", 1)[0] if ":" in sv else ""
-                    typ = "bind" if src.startswith(("/", ".", "~", "$")) else "volume"
-                if typ == "bind" and src:
-                    r2 = _inside(root, base, src, "service %s bind mount" % name)
-                    add(r2, "bind-mounted into service %s" % name)
             if svc.get("build") is not None:
                 why = _build_reaches_env(svc["build"], doc.get("secrets"))
                 if why:
@@ -331,6 +292,17 @@ def compute(root, spec, strict=True):
     head = subprocess.run([state.GIT, "-C", root, "rev-parse", "HEAD"], capture_output=True, text=True,
                           timeout=20).stdout.strip() or None
     return {"files": files, "commit": head}
+
+
+def isolation(root, spec):
+    """The drill's own check of the files (0.11 advisor review of 8fd2039): the reason the scratch project would
+    share storage or a container with the live one, or None. The same rule ADOPT applies to a stack with backup
+    roles; a stack adopted before it is caught here."""
+    try:
+        compute(root, dict(spec, backup=spec.get("backup") or ["docker", "compose", "exec"]), strict=False)
+    except PinError as e:
+        return str(e)
+    return None
 
 
 def _tracked(root, rel):
