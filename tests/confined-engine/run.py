@@ -4,6 +4,10 @@
     /usr/bin/python3 tests/confined-engine/run.py                  # every group
     /usr/bin/python3 tests/confined-engine/run.py --only rel082    # only these groups (comma-separated names)
 
+Each group, gate run, image build and image pull says START when it begins (some are quiet for minutes: an image build
+may take up to limits.build.wall_s of gate/config/confinement.yaml, 15 minutes). A whole run normally takes 30 to 45
+minutes, and has taken 60.
+
 Every run's output is also written to ~/.cache/moadix-engine-suite/last-run.log (replaced on each run), so a
 failing check's evidence can be read after the terminal is gone. With --only, the static safeguard and the two
 cleanup checks still run; the summary names the groups it ran.
@@ -80,6 +84,7 @@ sys.path.insert(0, REPO)
 sys.path.insert(0, os.path.join(REPO, "tests", "lib"))
 
 import env_leak  # noqa: E402
+import groups  # noqa: E402  (START lines, and a crash in one group is that group's FAIL)
 import no_prune  # noqa: E402
 from gate import confined  # noqa: E402  (the repository's runner and configuration, never a fixture copy)
 
@@ -97,6 +102,7 @@ class Tee:
 
     def write(self, s):
         self.stream.write(s)
+        self.stream.flush()  # a pipe or a file would otherwise hold it back until 8 KB are full
         self.f.write(s)
         self.f.flush()
 
@@ -558,6 +564,7 @@ def test_smoke(_node):
         try:
             run_id = rid()
             SMOKE_RUNS.append(run_id)
+            groups.start("  smoke: %s, phase %s%s" % (gate, label, ", " + variant if variant else ""))
             f, n, _data, _dest = check_exec.run_gate(root, st, gate, label, run_id=run_id)
             err = ""
         except (confined.Refused, confined.Unavailable) as e:
@@ -603,6 +610,7 @@ def run_logged(check_exec, root, gate, label):
     st = {"current_phase": label, "feature": None, "mode": "greenfield"}
     run_id = rid()
     SMOKE_RUNS.append(run_id)
+    groups.start("  gate run: %s, phase %s, on %s" % (gate, label, os.path.basename(root)))
     try:
         f, n, data, _dest = check_exec.run_gate(root, st, gate, label, run_id=run_id)
         err = ""
@@ -948,6 +956,7 @@ def test_rel082(_node):
     cache, scan = cs.trivy_prepare(out)
     targets = cs.built_targets(root, {})
     notes = []
+    groups.start("  build and scan the tiny image, first run")
     findings, unfixed, files = cs.scan_built(root, out, cache, scan, {}, targets, notes, run_id=run_id)
     paths = {n: p for n, p, _i in files}
     rec = json.load(open(paths["trivy-built.json"])) if "trivy-built.json" in paths else {}
@@ -997,6 +1006,7 @@ def test_rel082(_node):
     run2 = rid()
     SMOKE_RUNS.append(run2)
     notes2 = []
+    groups.start("  build and scan the tiny image, second run")
     _f2, _u2, files2 = cs.scan_built(root, out2, cache, scan, {}, targets, notes2, run_id=run2)
     paths2 = {n: p for n, p, _i in files2}
     built2 = ((json.load(open(paths2["trivy-built.json"])) if "trivy-built.json" in paths2 else {}).get("built")
@@ -1061,6 +1071,7 @@ def build083(check_exec, dockerfile, tools):
     r = confined.Run(run_id, tools)
     tag = "moadix/%s-app:%s" % (run_id, run_id)
     err, log = None, ""
+    groups.start("  build: %s" % " ".join(dockerfile.split())[:70])
     try:
         check_exec.build_image(r, tools, export, tmp, "app", ".", "Dockerfile", tag)
     except (confined.Refused, confined.Unavailable) as e:
@@ -1133,17 +1144,29 @@ TOTAL = 1 + sum(n for _g, n in PLAN.values()) + 2  # the static check, the group
 def run_group(t, a):
     group, planned = PLAN[t.__name__]
     start = len(RESULTS)
-    try:
-        t(*a)
-    except Exception as e:
-        import traceback
-        record(group, "the group crashed (%s); the rest of it did not run" % type(e).__name__, False,
-               "%s: %s\n%s" % (type(e).__name__, e, traceback.format_exc()[-1500:]))
+    ok, _ = groups.run(record, group, t, *a)
+    if not ok:
         done = len(RESULTS) - start
         for i in range(done, planned):
             record(group, "check %d of %d did not run (the group crashed)" % (i + 1, planned), False, "")
     if len(RESULTS) - start != planned and not [x for x in RESULTS[start:] if not x[2]]:
         record(group, "the group recorded %d checks, expected %d" % (len(RESULTS) - start, planned), False, "")
+
+
+def cleanup(own_img, before):
+    left = built_images()
+    if left:
+        print("images built by the live smoke runs, labelled moadix.run=%s*, left in place (nothing here removes an "
+              "image): %s" % (PREFIX, ", ".join(i[:19] for i in left)))
+    cs, vols, nets = inventory()
+    mine = [c["name"] for c in cs if ours(c["run"])] + [v for v in vols if ours((v.split("\t") + [""])[1])] + \
+           [n for n in nets if ours((n.split("\t") + ["", ""])[2])]
+    record("cleanup", "nothing this suite created is left (containers, volumes, networks)", not mine, mine)
+    diff = difference(before, snapshot(own_img))
+    record("cleanup", "every container, volume, network and image that is not the suite's is exactly as before "
+                      "(%s)" % ", ".join("%d %s" % (len(v), k) for k, v in before.items()), not diff, "")
+    for d in diff:
+        print("      DIFFERENCE %s" % d)
 
 
 def only_groups(argv):
@@ -1187,6 +1210,7 @@ def main():
               "inspected): %s" % ", ".join(stopped))
     node, py = confined.image("node"), confined.image("python")
     for img in [confined.image(x) for x in NEEDED] + [ALPINE]:
+        groups.start("pull %s" % img.split("@")[0])
         p = docker(["pull", "-q", img], timeout=900)
         if p.returncode != 0:
             print("REFUSED: pulling %s failed: %s" % (img, p.stderr.strip()[:300]))
@@ -1213,20 +1237,7 @@ def main():
                  (test_rel081, (node,)), (test_rel082, (node,)), (test_rel083, (node,))):
         if only is None or PLAN[t.__name__][0] in only:
             run_group(t, a)
-    left = built_images()
-    if left:
-        print("images built by the live smoke runs, labelled moadix.run=%s*, left in place (nothing here removes an "
-              "image): %s" % (PREFIX, ", ".join(i[:19] for i in left)))
-    cs, vols, nets = inventory()
-    mine = [c["name"] for c in cs if ours(c["run"])] + [v for v in vols if ours((v.split("\t") + [""])[1])] + \
-           [n for n in nets if ours((n.split("\t") + ["", ""])[2])]
-    record("cleanup", "nothing this suite created is left (containers, volumes, networks)", not mine, mine)
-    after = snapshot(own_img)
-    diff = difference(before, after)
-    record("cleanup", "every container, volume, network and image that is not the suite's is exactly as before "
-                      "(%s)" % ", ".join("%d %s" % (len(v), k) for k, v in before.items()), not diff, "")
-    for d in diff:
-        print("      DIFFERENCE %s" % d)
+    groups.run(record, "cleanup", cleanup, own_img, before)
     n = len(RESULTS)
     bad = [r for r in RESULTS if not r[2]]
     for g, name, _ok in bad:

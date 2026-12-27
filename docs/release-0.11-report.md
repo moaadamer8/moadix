@@ -383,6 +383,28 @@ The review's own nine cases are tests too (the `review` checks in `hardening`, e
 
 **Tests.** dockerguard ran standalone (355 checks passed) before this round's rule on network isolation; the `review` checks and the changes for points 2, 4, 5 and 9 have never run. No suite has run since, and nothing is committed: a nested `sandbox-exec` is refused in Claude Code's sandbox, and its egress goes through a loopback proxy whose allowlist cannot be checked, so no suite can be shown to run without a route to fetch or install. gate2 also needs `uvx` (ruff, mypy, shellcheck), and none of those tools is installed locally. The suites are for the operator to run in Terminal.
 
+## The Terminal run of 6ebbeed: what it found
+
+The operator ran `--terminal --keep-going` on 6ebbeed (2026-12-27). rel083 and rel081 passed; corpus, render, dryrun and tools failed; the engine suite was stopped by the operator while it built an image, with every check before that passed.
+
+**Four product bugs.**
+- **The phase 9 scan could not start.** `secscan.clone` ran `git clone --no-local`, for which git starts `/bin/sh -c git-upload-pack`, and `gate/safegit.py` allows no shell. The profile is unchanged. The gate now writes `git bundle create <file> HEAD`, clones the bundle, and deletes it afterwards, on failure too; git starts only its own programs for that. The checks on HEAD and on the state folder are the same.
+- **A value followed by a newline passed validation.** `$` matches before a final newline. Every validator in `managed/render_policy.py`, and those of `gate/composewalk.py`, `gate/destroy.py` and `gate/stack.py`, now use `fullmatch`. Patterns whose match means "refuse" are left as they were.
+- **A fresh dry run stopped in step 2 without a word.** The signer's test build changed into the pin file's folder, which does not exist yet. The path is now built as text. `install.sh` also always says why it stopped: the step, the line and the exit code, when the command that failed did not.
+- **A fresh 0.11 install, or a first signer key, would have stopped in step 4b.** The code that prints the ledger key's fingerprint split the PEM on spaces, so the word `PUBLIC` of its header became part of the base64. Nobody had reached that step: found by running the dry run on stand-ins (below).
+
+**Every git command the gate runs** is now listed in `tests/lib/gitcmds.py`: 29 subcommands, 78 forms. rel0110 (`gitcmds`) reads the gate's code for subcommands the list lacks, and runs each form under git's own trace: none starts anything but git. The corpus (`safegit`) runs the same list under the real profile. Only the local clone started a shell. The gate runs no fetch, push, pull, submodule or remote clone. By configuration only, git would start a clean, smudge or process filter (git-lfs), a textconv or external diff, or a merge driver; the profile denies those.
+
+**The tests.**
+- An exception in one group of the corpus, the dry run, the tool suite or the engine suite is a FAIL of that group, and the others still run (`tests/lib/groups.py`).
+- The corpus's "unconfined" git controls run in a process that never imports the gate.
+- The corpus expects `ERR stack-secret-not-served` for a stack key outside the sandbox too, from the signer and from a copy, and proves the stored value with `secret-match`.
+- The dry run expected six steps and five doctor checks; 0.11 has step 4b and the signer check. Its approval would also have written a ledger bundle of the toy product to the operator's iCloud Drive; the stand-in gate now writes to the scratch folder.
+- rel0110 (`dryrun-standin`) runs the whole dry run on stand-ins for the Keychain, code signing and the two C programs (`tests/lib/standin.py`), so an outdated expectation shows in Claude Code's sandbox, not in the next Terminal run.
+- Each group, gate run, build and image pull says START. `run-all.sh` names each suite as it starts, and every minute says how long each running suite has run and what it is doing.
+
+**Times**, from earlier logs: render 2 s, dryrun 35 s, corpus 7 min, tools 1 to 1.5 min, rel083 and rel081 about 1.5 min together, the engine suite 29 to 43 min (once 59). The longest one image build may take is 15 minutes (`limits.build.wall_s`).
+
 ## Test runs
 
 The operator's testing rule (2026-12-26): one full fixture run per release, on the final commit; `--changed` during work; `--terminal` in Terminal for what the sandbox cannot run, refused without a passing fixture run for the same commit. Built in 0.11: `tests/run-all.sh --changed` (`tests/suites.map`, `tests/lib/runall.py`), the record (`~/.cache/moadix-run-all/record`), `--terminal`'s refusal, `--jobs` (default 4), the engine skip. Tested by rel096 (groups `changed`, `record`, `jobs`, `engine`).

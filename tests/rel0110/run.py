@@ -23,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -1580,6 +1581,43 @@ def test_safegit():
     record(G, "the hook's own git calls go through it (STATUS ran %d git commands confined, and still answers)" % len(
         runs), runs and all(r[0] == "-p" and "(deny process-exec)" in r[1] for r in runs) and "INTEGRITY OK" in ctx,
         (runs[:2], ctx[:200]))
+    scan_clone(G)
+
+
+def scan_clone(G):
+    """The Terminal run of 6ebbeed: `git clone --no-local` starts /bin/sh -c git-upload-pack, which safegit denies,
+    so every phase 9 scan failed. The clone goes through a bundle, and git starts nothing but git."""
+    import gitcmds
+    from gate import secscan
+    p = product("sgclone")
+    head = subprocess.run(["/usr/bin/git", "-C", p, "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    d = tempfile.mkdtemp(prefix="scan-", dir=E.base)
+    dest, trace = os.path.join(d, "repo"), os.path.join(d, "trace")
+
+    def go(h):
+        os.environ["GIT_TRACE2_EVENT"] = trace
+        try:
+            secscan.clone(p, h, dest)
+            return None
+        except Exception as e:  # noqa: BLE001
+            return e
+        finally:
+            os.environ.pop("GIT_TRACE2_EVENT", None)
+    with open(os.path.join(d, "repo.bundle"), "w") as f:
+        f.write("left by a killed scan\n")
+    err = go(head)
+    kids = gitcmds.children(trace)
+    record(G, "the scan's clone starts nothing but git, and nothing through a shell (git's own trace)",
+           err is None and kids and not gitcmds.not_git(kids), (err, kids))
+    at = subprocess.run(["/usr/bin/git", "-C", dest, "rev-parse", "HEAD"], capture_output=True, text=True)
+    files = os.listdir(dest) if os.path.isdir(dest) else []
+    record(G, "the scan's clone is at the asked commit, has the product's files and no gate state",
+           at.stdout.strip() == head and len(files) > 1 and "." + "sdlc" not in files, (at, files))
+    record(G, "the scan's bundle is deleted after the clone, one left by a killed scan too",
+           sorted(os.listdir(d)) == ["repo", "trace"], os.listdir(d))
+    err = go("0" * 40)
+    record(G, "a failed clone raises with git's reason and leaves no bundle", err is not None and
+           not [x for x in os.listdir(d) if "bundle" in x] and "0000" in str(err), (err, os.listdir(d)))
 
 
 def test_secret():
@@ -1780,6 +1818,9 @@ for _g, _f in review.GROUPS.items():
     GROUPS[_g] = [lambda _f=_f, _g=_g: _f(lambda g, n, ok, ev="": record(g, n, ok, ev), E)]
 import dockerguard  # noqa: E402  (the advisor review of 8fd2039: drill isolation, the Docker allowlist)
 for _g, _f in dockerguard.GROUPS.items():
+    GROUPS[_g] = [lambda _f=_f: _f(sys.modules[__name__])]
+import terminalrun  # noqa: E402  (the Terminal run of 6ebbeed)
+for _g, _f in terminalrun.GROUPS.items():
     GROUPS[_g] = [lambda _f=_f: _f(sys.modules[__name__])]
 
 

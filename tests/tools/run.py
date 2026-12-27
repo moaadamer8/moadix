@@ -33,6 +33,7 @@ sys.path.insert(0, os.path.join(REPO, "tests", "lib"))
 sys.path.insert(0, REPO)
 
 import fixtures  # noqa: E402
+import groups  # noqa: E402
 
 TOOLS = os.path.expanduser("~/.cache/moadix-tools")
 E = fixtures.Env("v5").build()
@@ -67,6 +68,16 @@ def record(group, name, ok, evidence=""):
 def skip(group, name, why):
     SKIPPED.append((group, name, why))
     print("SKIP  [%s] %s\n      %s" % (group, name, why))
+
+
+def pin(name):
+    import toolrun
+    return str(toolrun.pins()[name]["version"])
+
+
+def ncalls(calls):
+    """How many times the claude stub ran: none when it never wrote its log."""
+    return len(open(calls).read().splitlines()) if os.path.exists(calls) else 0
 
 
 def git(p, *args):
@@ -559,7 +570,7 @@ def test_claude_security():
     record("claude-security", "the Stop hook never starts a scan (a scan costs tokens; only request-review does)",
            not os.path.exists(calls) and not os.path.exists(os.path.join(p, ".sdlc", "cache", "verify", "9",
                                                                            "claude-security", "scan.lock")),
-           "claude calls: %d" % (len(open(calls).read().splitlines()) if os.path.exists(calls) else 0))
+           "claude calls: %d" % ncalls(calls))
     d, why, _u = request_review(p)
     res = wait_scan(p)
     log = [json.loads(l) for l in open(calls).read().splitlines()] if os.path.exists(calls) else []
@@ -578,7 +589,7 @@ def test_claude_security():
     request_review(p)
     time.sleep(1.0)
     record("claude-security", "one scan per commit: request-review again at the same HEAD starts nothing",
-           len(open(calls).read().splitlines()) == 1, "claude calls: %d" % len(open(calls).read().splitlines()))
+           ncalls(calls) == 1, "claude calls: %d" % ncalls(calls))
     # planted: a high finding and an unconfirmed LOW one
     E.write(p, "src/b.js", BAD_JS)
     E.commit(p, "more code")
@@ -629,10 +640,10 @@ def test_claude_security():
     record("claude-security", "the builder cannot write into a scan clone (it could forge the SARIF)",
            d == "deny" and "scan directory" in why, why[:200])
     p0 = gated("cs-p7", "cs-p7", "7", {"src/a.js": CLEAN_JS})
-    n = len(open(calls).read().splitlines())
+    n = ncalls(calls)
     request_review(p0, "7")
     time.sleep(1.0)
-    record("claude-security", "outside phase 9, request-review starts no scan", len(open(calls).read().splitlines()) == n,
+    record("claude-security", "outside phase 9, request-review starts no scan", ncalls(calls) == n,
            "claude calls unchanged at %d" % n)
     d1, w1, _ = pretool(p, "Skill", {"skill": "claude-security:claude-security"})
     d2, w2, _ = pretool(p, "Skill", {"skill": "security-guidance:security-guidance"})
@@ -800,8 +811,8 @@ def test_playwright_mcp():
     sys.path.insert(0, os.path.join(E.home))
     from gate import verify
     withheld = sorted(n for n in names if verify.WITHHELD.search(n))
-    record("playwright-mcp", "the pinned Playwright MCP 0.0.83 lists %d tools; exactly the network/script tools match "
-           "the withheld pattern" % len(names),
+    record("playwright-mcp", "the pinned Playwright MCP %s lists %d tools; exactly the network/script tools match "
+           "the withheld pattern" % (pin("playwright-mcp"), len(names)),
            withheld == ["browser_evaluate", "browser_network_request", "browser_network_requests",
                         "browser_run_code_unsafe"] and "browser_start_tracing" in names and "browser_start_video" in names,
            "withheld: %s" % withheld)
@@ -812,9 +823,9 @@ def test_playwright_mcp():
            "%d tools listed" % len(listed))
     pj = json.load(open(os.path.join(REPO, ".claude-plugin", "plugin.json")))
     pw = pj["mcpServers"]["playwright"]["args"]
-    record("playwright-mcp", "plugin.json pins the server (tools/playwright-mcp-0.0.87), storage-state, loopback origins, "
-           "and saves to the live verifier's evidence folder",
-           "playwright-mcp-0.0.87" in pw[0] and "--storage-state" in pw and "--isolated" in pw and
+    record("playwright-mcp", "plugin.json pins the server (tools/playwright-mcp-%s), storage-state, loopback origins, "
+           "and saves to the live verifier's evidence folder" % pin("playwright-mcp"),
+           "playwright-mcp-%s/" % pin("playwright-mcp") in pw[0] and "--storage-state" in pw and "--isolated" in pw and
            pw[pw.index("--output-dir") + 1] == ".sdlc/cache/verify/10a/live-verifier/evidence/playwright" and
            all("127.0.0.1" in o or "localhost" in o or "[::1]" in o for o in pw[pw.index("--allowed-origins") + 1].split(";")),
            " ".join(pw[1:])[:240])
@@ -835,7 +846,7 @@ def gh_spec(p, **kw):
                      {"name": "old", "head_sha": "f" * 40, "status": "completed", "conclusion": "failure"}],
             "alerts": [{"number": 3, "rule": {"id": "js/xss", "security_severity_level": "medium"}}]}
     spec.update(kw)
-    d = os.path.join(E.home, "tools", "github-mcp-server-2.3.0")
+    d = os.path.join(E.home, "tools", "github-mcp-server-" + pin("github-mcp-server"))
     with open(os.path.join(d, "spec.json"), "w") as f:
         json.dump(spec, f)
 
@@ -852,11 +863,12 @@ def test_release():
     p = release_product("rel-clean")
     gh_spec(p)
     rc, out = check(p, "check_release", env=tok)
-    calls = [json.loads(l) for l in open(os.path.join(E.home, "tools", "github-mcp-server-2.3.0", "calls.log")).read().splitlines()]
+    logp = os.path.join(E.home, "tools", "github-mcp-server-" + pin("github-mcp-server"), "calls.log")
+    calls = [json.loads(l) for l in open(logp).read().splitlines()] if os.path.exists(logp) else []
     record("release", "clean: release-please PR merged by a human, CI green for HEAD, no high alert -> pass",
            rc == 0, fails_line(out) if rc else " ".join(l.strip() for l in out.splitlines() if "release PR" in l))
     record("release", "the gate started the GitHub MCP server with --read-only (it is the MCP client)",
-           calls and calls[-1]["argv"][:2] == ["stdio", "--read-only"] and calls[-1]["token"], json.dumps(calls[-1])[:160])
+           calls and calls[-1]["argv"][:2] == ["stdio", "--read-only"] and calls[-1]["token"], json.dumps(calls[-1:])[:160])
     gh_spec(p, pr={"number": 7, "merged": True, "merge_commit_sha": head(p), "head": {"ref": "release-please--branches--main"},
                    "merged_by": {"login": "release-bot[bot]", "type": "Bot"}})
     rc, out = check(p, "check_release", env=tok)
@@ -885,7 +897,7 @@ def test_release():
     rc, out = check(p2, "check_release", env=tok)
     record("release", "planted: release-please-action pinned by tag (movable) fails", rc == 1 and "pin it to a full commit SHA" in out,
            fails_line(out))
-    real = os.path.join(TOOLS, "github-mcp-server-2.3.0", "github-mcp-server")
+    real = os.path.join(TOOLS, "github-mcp-server-" + pin("github-mcp-server"), "github-mcp-server")
     h = os.path.join(E.base, "tmp", "ghhome")
     os.makedirs(h, exist_ok=True)
     import check_release
@@ -901,7 +913,8 @@ def test_release():
             c.close()
     ro_writes = [n for n in lists["ro"] if check_release.WRITE_TOOL.search(n)]
     rw_writes = [n for n in lists["rw"] if check_release.WRITE_TOOL.search(n)]
-    record("release", "the REAL pinned github-mcp-server 2.0.3 with --read-only lists no write tool (%d tools)" % len(lists["ro"]),
+    record("release", "the REAL pinned github-mcp-server %s with --read-only lists no write tool (%d tools)" % (
+        pin("github-mcp-server"), len(lists["ro"])),
            not ro_writes and "list_code_scanning_alerts" in lists["ro"] and "actions_list" in lists["ro"], str(ro_writes))
     record("release", "negative control: without --read-only it lists write tools, and the gate's check catches them",
            "merge_pull_request" in rw_writes and "push_files" in rw_writes, "%d write tools: %s" % (len(rw_writes), rw_writes[:5]))
@@ -933,6 +946,9 @@ def test_waivers(p9):
     out = waive(p, "code-reviewer.Z9")
     record("waivers", "WAIVE of a verifier finding that is not in the evidence is refused", "has no finding Z9" in out,
            out[:200])
+    if p9 is None:
+        record("waivers", "WAIVE of Claude Security findings: not run, the claude-security group crashed", False, "")
+        return
     out = waive(p9, "SF-2")
     record("waivers", "WAIVE of a finding the phase-9 report rates `unknown` is refused when no current scan result "
            "can say more (increment 6: unconfirmed findings with a result are waivable; tests/inc6 triage)",
@@ -955,20 +971,15 @@ def test_worker():
 def main():
     install_tools()
     t0 = time.time()
-    test_pins()
-    test_redocly()
-    test_dotenvx()
-    test_gitleaks()
-    test_osv()
-    test_trivy()
-    test_semgrep()
-    test_k6()
-    p9 = test_claude_security()
-    test_live()
-    test_playwright_mcp()
-    test_release()
-    test_waivers(p9)
-    test_worker()
+    p9 = None
+    for name, fn in (("pins", test_pins), ("redocly", test_redocly), ("dotenvx", test_dotenvx),
+                     ("gitleaks", test_gitleaks), ("osv", test_osv), ("trivy", test_trivy), ("semgrep", test_semgrep),
+                     ("k6", test_k6), ("claude-security", test_claude_security), ("live", test_live),
+                     ("playwright-mcp", test_playwright_mcp), ("release", test_release),
+                     ("waivers", lambda: test_waivers(p9)), ("worker", test_worker)):
+        _ok, got = groups.run(record, name, fn)
+        if name == "claude-security":
+            p9 = got
     viol = E.violations()
     record("guard", "no test touched a real product, a real container engine or the user's files", not viol,
            json.dumps(viol[:3]))

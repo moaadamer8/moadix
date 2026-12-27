@@ -270,7 +270,7 @@ def validate(doc, root=None, st=None):
         if k not in doc:
             raise SpecError("stack.%s is missing" % k)
     project = str(doc.get("project") or "")
-    if not PROJECT.match(project):
+    if not PROJECT.fullmatch(project):
         raise SpecError("stack.project %r is not a Compose project name (lower-case letters, digits, - and _)" %
                         project)
     if project == "moadix" or project.startswith(("moadix-", "moadix_")) or project.endswith(("-test", "_test")):
@@ -298,17 +298,17 @@ def validate(doc, root=None, st=None):
     if not isinstance(s, dict) or set(s) != {"env", "keychain"}:
         raise SpecError("stack.secrets[0] must have exactly env: and keychain:")
     env, svc = str(s.get("env") or ""), str(s.get("keychain") or "")
-    if not DOTENV_KEY.match(env):
+    if not DOTENV_KEY.fullmatch(env):
         raise SpecError("stack.secrets[0].env %r: the only secret is the dotenvx private key (DOTENV_PRIVATE_KEY or "
                         "DOTENV_PRIVATE_KEY_<ENV>); the passwords stay encrypted in the env file" % env)
-    if not SERVICE.match(svc):
+    if not SERVICE.fullmatch(svc):
         raise SpecError("stack.secrets[0].keychain %r is not a plain Keychain service name" % svc)
     if not any(spec[r][0] == "dotenvx" for r in ("start", "stop", "status") if r in spec):
         raise SpecError("stack.secrets names the dotenvx key, but no command runs dotenvx")
     spec["secrets"] = [{"env": env, "keychain": svc}]
     ready = doc.get("ready")
     if ready is not None:
-        if not isinstance(ready, str) or not READY.match(ready):
+        if not isinstance(ready, str) or not READY.fullmatch(ready):
             raise SpecError("stack.ready %r must be an http URL on this machine (localhost or 127.0.0.1)" % (ready,))
         spec["ready"] = ready
     if root is not None:

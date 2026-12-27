@@ -27,8 +27,8 @@ def check(name, ok, evidence):
     print("%s  %s\n      %s" % ("PASS" if ok else "FAIL", name, evidence))
 
 
-def render(repo, tpl=TPL, extra=()):
-    return subprocess.run(["/usr/bin/python3", "-I", RENDER, tpl, "/cc", "/cc/moadix", PIN, repo] + list(extra),
+def render(repo, tpl=TPL, extra=(), pin=PIN):
+    return subprocess.run(["/usr/bin/python3", "-I", RENDER, tpl, "/cc", "/cc/moadix", pin, repo] + list(extra),
                           capture_output=True, text=True)
 
 
@@ -146,6 +146,8 @@ def main():
                      ({"version": 1, "extra_network_hosts": ["*.com"]}, "plain host"),
                      ({"version": 1, "extra_network_hosts": ["*.googleapis"]}, "plain host"),
                      ({"version": 1, "protected_firebase_projects": ["Prod Project"]}, "Firebase project ids"),
+                     ({"version": 1, "extra_network_hosts": ["api.example.com\n"]}, "plain host"),
+                     ({"version": 1, "protected_firebase_projects": ["prod-proj-1\n"]}, "Firebase project ids"),
                      ({"version": 1, "allowUnsandboxedCommands": True}, "may not set"),
                      ({"extra_network_hosts": []}, "version")):
         with open(ov, "w") as f:
@@ -251,6 +253,12 @@ def main():
     for bad in ("0" * 39, "g" * 40, "0" * 40 + "\n"):
         r = render("none", extra=["--checker-cdhash", bad])
         check("a malformed checker cdhash is refused (%r)" % bad[:6], r.returncode != 0 and "cdhash" in r.stderr,
+              r.stderr.strip()[:100])
+    # the Terminal run of 6ebbeed: $ also matches before a final newline, so every value is matched whole
+    for what, r in (("bad pin", render("none", pin=PIN + "\n")), ("bad repo", render("someone/moadix\n")),
+                    ("bad signer pin", render("none", extra=["--sigpub", PIN + "\n"])),
+                    ("bad ledger backup folder", render("none", extra=["--ledger-backup-dir", "/x\n"]))):
+        check("a value followed by a newline is refused (%s)" % what, r.returncode != 0 and what in r.stderr,
               r.stderr.strip()[:100])
     inst = open(os.path.join(REPO, "managed", "install.sh")).read()
     check("install.sh renders the installed checker's cdhash, and the dry run's signer pins its checker",

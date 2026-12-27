@@ -11,12 +11,17 @@ Checks: install works; the installed gate refuses APPROVE 0 without the incremen
 records a real approval once the product meets it; an update
 keeps the secrets; uninstall leaves root/ and the keychain exactly as before;
 a second uninstall is harmless; the dry-run flag refuses system paths.
+
+Each stage says when it starts, and a crash in one is a FAIL of that stage: the later ones (the uninstall among them)
+still run. The installed gate copy is no fixture, so its ledger bundles would go to the operator's iCloud Drive: the
+stand-in copy is pointed at BASE/ledger-backups instead.
 """
 import base64
 import hashlib
 import hmac
 import json
 import os
+import re
 import shutil
 import struct
 import subprocess
@@ -29,10 +34,11 @@ ROOT = os.path.join(BASE, "root")
 CC = os.path.join(ROOT, "ClaudeCode")
 KC = os.path.join(BASE, "kc", "standin.keychain-db")  # not "login.*": that name was added to the user search list
 PROD = os.path.join(BASE, "products", "toy")
+BACKUPS = os.path.join(BASE, "ledger-backups")
 RESULTS = []
 sys.path.insert(0, os.path.join(REPO, "tests", "lib"))
 import contract_fixture  # noqa: E402  (the suites' increment 7 contract fixture: COVERAGE, DISCOVERY, gap critic)
-
+import groups  # noqa: E402
 
 
 def _tools_yaml():
@@ -47,8 +53,30 @@ def sh(cmd, **kw):
 
 
 def check(name, ok, evidence):
-    RESULTS.append(ok)
-    print("%s  %s\n      %s" % ("PASS" if ok else "FAIL", name, evidence.replace("\n", "\n      ")))
+    RESULTS.append(bool(ok))
+    text = evidence if isinstance(evidence, str) else repr(evidence)
+    print("%s  %s\n      %s" % ("PASS" if ok else "FAIL", name, "\n      ".join(text.split("\n"))))
+
+
+def stage(name, fn):
+    """A crash is a FAIL of this stage, and the next one still runs."""
+    return groups.run(lambda g, n, ok, ev: check("[%s] %s" % (g, n), ok, ev), name, fn)
+
+
+def backups_here():
+    """Point the stand-in's installed gate at BASE/ledger-backups (every install puts the real file back). True when
+    the gate then says so itself: the operator's own settings.yaml, if it names a folder, wins over this default."""
+    p = os.path.join(CC, "moadix", "gate", "ledgerbackup.py")
+    with open(p) as f:
+        text = f.read()
+    with open(p, "w") as f:
+        f.write(re.sub(r'(?m)^DEFAULT_DIR = ".*"$', lambda m: "DEFAULT_DIR = %s" % json.dumps(BACKUPS), text))
+    r = sh(["/usr/bin/python3", "-I", p, "--dir"])
+    return r.stdout.strip() == BACKUPS, r.stdout + r.stderr
+
+
+def cdhash(text):
+    return [l for l in text.splitlines() if l.startswith("CDHash=")]
 
 
 def tree(path):
@@ -138,18 +166,42 @@ def main():
         assert sh(["security"] + c).returncode == 0, c
     before = snapshot()
     print("BEFORE: root/ has %d entries; keychain items: %s\n" % (len(before["root"]), before["keychain"]))
+    st = {}  # what a stage leaves for the later ones: the shown key, the policy
+    stage("install", lambda: fresh_install(st))
+    stage("gate", lambda: installed_gate(st))
+    stage("update", update)
+    stage("versions", lambda: versions(st))
+    stage("uninstall", lambda: uninstall(before))
+    if os.path.exists(KC):
+        sh(["security", "delete-keychain", KC])
+    end = sh(["security", "list-keychains", "-d", "user"]).stdout
+    check("user keychain search list identical to before the test began (stand-in keychain deleted)",
+          end == search_list_at_start, end.strip())
+    print("\n%d checks, %d passed" % (len(RESULTS), sum(RESULTS)))
+    return 0 if all(RESULTS) else 1
 
+
+def fresh_install(st):
     r = sh(["bash", os.path.join(REPO, "managed", "install.sh"), "--dry-run", "/Library/Application Support/ClaudeCode", KC])
     check("install.sh --dry-run refuses a system path", r.returncode != 0 and "must not point at a system path" in r.stderr,
-          r.stderr.strip().splitlines()[-2] if r.stderr.strip() else "")
+          r.stderr.strip()[-300:])
 
     r = sh(["bash", os.path.join(REPO, "managed", "install.sh"), "--dry-run", CC, KC], input="\n")
     out = r.stdout + r.stderr
-    key = next((l.split(":", 1)[1].strip() for l in out.splitlines() if "Secret key:" in l), "")
+    key = st["key"] = next((l.split(":", 1)[1].strip() for l in out.splitlines() if "Secret key:" in l), "")
     steps = [l for l in out.splitlines() if l.startswith("== ") or l.startswith("installed gate") or l.startswith("checker:")]
-    check("install (fresh) exits 0 and runs all six steps", r.returncode == 0 and len([s for s in steps if s.startswith("== ")]) == 6,
-          "\n".join(steps + ["rc=%d" % r.returncode]))
-    pol = json.load(open(os.path.join(CC, "managed-settings.json")))
+    numbers = [s.split()[1] for s in steps if s.startswith("== ")]
+    check("install (fresh) exits 0 and runs all six steps, and 4b (0.11: the ledger signer's key)",
+          r.returncode == 0 and numbers == ["1/6", "2/6", "3/6", "4/6", "4b/6", "5/6", "6/6"] and len(key) >= 16,
+          "\n".join(steps + ["rc=%d" % r.returncode] + ([] if r.returncode == 0 else [r.stderr.strip()[-600:]])))
+    pem = sh([os.path.join(CC, "moadix", "bin", "moadix-signer"), "pubkey"]).stdout
+    der = base64.b64decode("".join(l for l in pem.splitlines() if not l.startswith("-----")))
+    h = hashlib.sha256(der).hexdigest()[:20]  # as gate/ledgersig.fingerprint, which RESTORE-LEDGER checks against
+    fp = "-".join(h[i:i + 4] for i in range(0, 20, 4))
+    check("0.11: the fingerprint the installer shows for the password manager is the signing key's",
+          len(der) == 91 and "Ledger signing key fingerprint:   %s\n" % fp in out, "%d bytes, %s; shown: %s" % (
+              len(der), fp, [l for l in out.splitlines() if "fingerprint:" in l]))
+    pol = st["pol"] = json.load(open(os.path.join(CC, "managed-settings.json")))
     cmd = pol["hooks"]["PreToolUse"][0]["hooks"][0]
     check("policy: hooks run the installed gate copy, fail closed, with a timeout",
           cmd["command"] == "/usr/bin/python3 -I '%s/moadix/gate/hook.py' pretool" % CC and cmd["onFailure"] == "block" and cmd["timeout"] == 15,
@@ -182,7 +234,14 @@ def main():
     check("installed gate copy matches the repo's gate/ (%d files, with the 7b-7d configs, locks and exec scripts)" % len(rels),
           same, "missing: %s; files: %s" % (missing, sorted(os.listdir(os.path.join(CC, "moadix", "gate")))))
 
+
+def installed_gate(st):
     # The installed gate works end to end with the code the operator would scan.
+    key, pol = st["key"], st["pol"]
+    ok, ev = backups_here()
+    check("0.11: the stand-in gate's ledger bundles go to the scratch folder, never to the operator's own", ok, ev)
+    if not ok:
+        return  # an approval below would write a bundle of the toy product into the operator's folder
     os.makedirs(PROD)
     sh(["git", "-C", PROD, "init", "-q"])
     sh(["/usr/bin/python3", os.path.join(CC, "moadix", "gate", "sdlc_init.py"), PROD, "toy"])
@@ -214,6 +273,9 @@ def main():
         time.sleep(1)
     o = hook("prompt", {"prompt": "APPROVE 0 %s" % totp(key), "cwd": PROD})
     check("installed gate: 'APPROVE 0 <code from the shown key>' is recorded", "APPROVE 0 recorded (ledger seq 1)" in o, o[:200])
+    made = sorted(os.listdir(BACKUPS)) if os.path.isdir(BACKUPS) else []
+    check("0.11: the recorded line made a ledger bundle, in the scratch folder",
+          any(x.startswith("toy-seq1-") for x in made), made)
     o = hook("pretool", {"tool_name": "Edit", "tool_input": {"file_path": ".sdlc/phase.yaml", "old_string": "a", "new_string": "b"}, "cwd": PROD})
     check("installed gate: Edit of .sdlc/phase.yaml is denied", '"deny"' in o, o[:160])
 
@@ -224,13 +286,15 @@ def main():
     check("real-mode canary probes: positive control and sandbox probe pass the hook, the .sdlc probe is denied",
           got == ["allow", "allow", "deny"], "decisions: %s" % got)
 
-    cd1 = sh(["codesign", "-dvvv", os.path.join(CC, "moadix", "bin", "moadix-checker")]).stderr
+
+def update():
+    cd1 =sh(["codesign", "-dvvv", os.path.join(CC, "moadix", "bin", "moadix-checker")]).stderr
     r = sh(["bash", os.path.join(REPO, "managed", "install.sh"), "--dry-run", CC, KC])
     cd2 = sh(["codesign", "-dvvv", os.path.join(CC, "moadix", "bin", "moadix-checker")]).stderr
     o = hook("prompt", {"prompt": "STATUS", "cwd": PROD})
     check("install again = update: exits 0, keeps the secrets (STATUS still clean, same checker cdhash)",
           r.returncode == 0 and "MOADIX is updated" in r.stdout and "INTEGRITY OK" in o
-          and [l for l in cd1.splitlines() if l.startswith("CDHash")] == [l for l in cd2.splitlines() if l.startswith("CDHash")],
+          and cdhash(cd1) and cdhash(cd1) == cdhash(cd2),
           "rc=%d; %s; STATUS: %s" % (r.returncode, "updated" if "MOADIX is updated" in r.stdout else r.stdout[-200:], o[60:140]))
     # advisor review, point 3: the update kept the installed signer (same source and flags), so no rotation
     rec1 = open(os.path.join(CC, "moadix", "install-record")).read()
@@ -256,11 +320,13 @@ def main():
           0 < inst.find("The signer changed in this version") < inst.find("3/6 Installing") and
           "secret-put $s $a" in inst and "delete-generic-password -s $s -a $a" in inst and
           "Continue with the install? [y/N]" in inst and 'SIGNER_REUSE == 1 ]] || put 0755' in inst, "")
+    # xcrun's own complaint inside a sandbox (tests/rel0110, dryrun-standin); never seen in Terminal
+    err = "\n".join(l for l in r.stderr.splitlines() if "couldn't create cache file" not in l).strip()
     last = [l for l in r.stdout.splitlines() if l.strip()][-1:] or [""]
     check("increment 6 (ruling 4): a successful update's LAST line is exactly 'MOADIX is updated.', and it "
           "prints nothing on stderr (no 'Permission denied' from the cleanup)",
-          last == ["MOADIX is updated."] and "Permission denied" not in r.stderr and not r.stderr.strip(),
-          "last line %r; stderr %r" % (last[0], r.stderr.strip()[-200:]))
+          last == ["MOADIX is updated."] and "Permission denied" not in r.stderr and not err,
+          "last line %r; stderr %r" % (last[0], err[-200:]))
 
     # 0.9.13 (A4 section 9): the install-record names the version and the checker's CDHash; the verified-versions
     # list is written only after the corpus passed, and the gate then records nothing on an unverified version
@@ -270,6 +336,10 @@ def main():
           "\nversion=" in rec and "\nchecker_cdhash=" in rec and
           [l.split("=", 1)[1] for l in cd2.splitlines() if l.startswith("CDHash=")] ==
           [l.split("=", 1)[1] for l in rec.splitlines() if l.startswith("checker_cdhash=")], rec)
+
+
+def versions(st):
+    key = st["key"]
     vlist = os.path.join(CC, "moadix", "verified-versions.json")
     r = sh(["bash", os.path.join(REPO, "managed", "install.sh"), "--dry-run", CC, KC],
            env=dict(os.environ, MOADIX_TEST_CORPUS="/usr/bin/false"))
@@ -288,14 +358,17 @@ def main():
     check("0.9.13: STATUS still answers and says the version is not verified", "INTEGRITY OK" in o and
           "NOT verified" in o, o[-300:])
     r = sh(["/usr/bin/python3", os.path.join(CC, "moadix", "gate", "doctor.py"), os.path.join(CC, "moadix")])
-    check("0.9.13: the doctor prints one line per check and a summary", r.stdout.count("\n") >= 6 and
-          "doctor: 5 checks" in r.stdout, r.stdout[-600:])
+    check("0.9.13: the doctor prints one line per check (0.11: the ledger signer too) and a summary",
+          r.stdout.count("\n") >= 7 and "doctor: 6 checks" in r.stdout and
+          "OK   ledger signer: valid, key pinned" in r.stdout, r.stdout[-900:])
 
+
+def uninstall(before):
     mid = kc_items()
     r = sh(["bash", os.path.join(REPO, "managed", "uninstall.sh"), "--dry-run", CC, KC])
     check("uninstall exits 0", r.returncode == 0,
           "\n".join(l for l in r.stdout.splitlines() if l.strip()) + "\nkeychain items while installed: %d" % len(mid))
-    shutil.rmtree(os.path.dirname(PROD))  # the product repo is user data; the uninstaller keeps it by design
+    shutil.rmtree(os.path.dirname(PROD), ignore_errors=True)  # the product repo is user data; the uninstaller keeps it by design
     after = snapshot()
     check("after uninstall: stand-in root/ exactly as before", after["root"] == before["root"],
           "before %d entries, after %d entries: %s" % (len(before["root"]), len(after["root"]), sorted(after["root"]) or "empty"))
@@ -305,12 +378,6 @@ def main():
     r = sh(["bash", os.path.join(REPO, "managed", "uninstall.sh"), "--dry-run", CC, KC])
     check("second uninstall is harmless (exits 0, changes nothing)", r.returncode == 0 and snapshot() == after,
           " / ".join(l for l in r.stdout.splitlines() if l and not l.startswith("==")))
-    sh(["security", "delete-keychain", KC])
-    end = sh(["security", "list-keychains", "-d", "user"]).stdout
-    check("user keychain search list identical to before the test began (stand-in keychain deleted)",
-          end == search_list_at_start, end.strip())
-    print("\n%d checks, %d passed" % (len(RESULTS), sum(RESULTS)))
-    return 0 if all(RESULTS) else 1
 
 
 if __name__ == "__main__":

@@ -68,8 +68,25 @@ POLICY="$CC_DIR/managed-settings.json"
 CHECKER="$MOADIX_HOME/bin/moadix-checker"
 SIGNER="$MOADIX_HOME/bin/moadix-signer"   # 0.11 (item 4): countersigns ledger lines with a P-256 key
 
-say()  { printf '\n== %s\n' "$*"; }
-fail() { printf '\nMOADIX SETUP FAILED: %s\nNothing further was changed. MOADIX refuses to run until this is fixed.\n' "$*" >&2; exit 1; }
+STEP="starting"; TOLD=0; DONE=0; FAILED_AT=""
+say()  { STEP="$*"; printf '\n== %s\n' "$*"; }
+fail() { TOLD=1; printf '\nMOADIX SETUP FAILED: %s\nNothing further was changed. MOADIX refuses to run until this is fixed.\n' "$*" >&2; exit 1; }
+# set -e stops at the first command that fails, and some say nothing. The exit trap then names the step, the line and
+# the exit code. A run that succeeds sets DONE and prints nothing more. (An unbound variable reaches bash 3.2's exit
+# trap as exit 0, so an end that is not DONE is never reported as a success.)
+cleanup() { return 0; }   # step 2 replaces it, once there is something to clean up
+ended() {   # <exit code>
+  local rc="$1"
+  if [[ $DONE == 0 && $TOLD == 0 ]]; then
+    printf '\nMOADIX SETUP FAILED: stopped in step "%s"%s, exit code %s (what the command itself printed, if anything, is above).\nNothing further was changed. MOADIX refuses to run until this is fixed.\n' \
+      "$STEP" "${FAILED_AT:+, at managed/install.sh line $FAILED_AT}" "$rc" >&2
+  fi
+  cleanup
+  if [[ $DONE == 0 && $rc == 0 ]]; then exit 1; fi
+  return 0
+}
+trap 'FAILED_AT=$LINENO' ERR
+trap 'ended $?' EXIT
 
 if [[ $MODE == real ]]; then
   SUDO=(sudo); OWN=(-o root -g wheel)
@@ -171,7 +188,7 @@ elif [[ $MODE == dry && -z "${MOADIX_TEST_CORPUS:-}" ]]; then
 else
   run_corpus
 fi
-if [[ $MODE == dry && -n "${MOADIX_TEST_STOP_AFTER_STEP1:-}" ]]; then echo "(dry run: stopped after step 1 on Claude Code $ver)"; exit 0; fi
+if [[ $MODE == dry && -n "${MOADIX_TEST_STOP_AFTER_STEP1:-}" ]]; then echo "(dry run: stopped after step 1 on Claude Code $ver)"; DONE=1; exit 0; fi
 if defaults read "/Library/Managed Preferences/com.anthropic.claudecode" >/dev/null 2>&1 \
    || defaults read "/Library/Managed Preferences/$USER/com.anthropic.claudecode" >/dev/null 2>&1 \
    || grep -qi anthropic <<<"$(profiles list 2>/dev/null)"; then
@@ -199,13 +216,12 @@ drop_rootwork() {
   rootwork=""
 }
 cleanup() { drop_rootwork; rm -rf "$work" 2>/dev/null; [[ -n "$canary" ]] && rm -rf "$canary" 2>/dev/null; return 0; }
-trap cleanup EXIT
 if [[ $MODE == real ]]; then
-  "$HERE/checker/build.sh" "$work/moadix-checker"
-  "$HERE/checker/build.sh" "$work/moadix-signer"
+  "$HERE/checker/build.sh" "$work/moadix-checker" || fail "the checker could not be built (output above)"
+  "$HERE/checker/build.sh" "$work/moadix-signer" || fail "the signer could not be built (output above)"
 else
-  "$HERE/checker/build.sh" "$work/moadix-checker" --test "$TEST_KC" "$POLICY"
-  "$HERE/checker/build.sh" "$work/moadix-signer" --test "$TEST_KC" "$POLICY" "$CHECKER"
+  "$HERE/checker/build.sh" "$work/moadix-checker" --test "$TEST_KC" "$POLICY" || fail "the checker could not be built (output above)"
+  "$HERE/checker/build.sh" "$work/moadix-signer" --test "$TEST_KC" "$POLICY" "$CHECKER" || fail "the signer could not be built (output above)"
 fi
 cdhash() { codesign -dvvv "$1" 2>&1 | sed -n 's/^CDHash=//p'; }
 # 0.11 advisor review, point 3: a program is "changed" when its source or build flags changed (build.sh's build-id),
@@ -370,7 +386,7 @@ if [[ -z "$sigpin" ]]; then
   sigpin="$(sed -nE 's/^OK pin=([0-9a-f]{32})$/\1/p' <<<"$sout")"
   [[ -n "$sigpin" ]] || fail "unexpected signer output"
   sed -n '/BEGIN PUBLIC KEY/,/END PUBLIC KEY/p' <<<"$sout" > "$work/ledger-sig.pem"
-  fp="$(/usr/bin/python3 -I -c 'import base64,hashlib,sys; b="".join(l for l in open(sys.argv[1]).read().split() if "-" not in l); h=hashlib.sha256(base64.b64decode(b)).hexdigest()[:20]; print("-".join(h[i:i+4] for i in range(0,20,4)))' "$work/ledger-sig.pem")"
+  fp="$(/usr/bin/python3 -I -c 'import base64,hashlib,sys; b="".join(l for l in open(sys.argv[1]).read().splitlines() if "-" not in l); h=hashlib.sha256(base64.b64decode(b)).hexdigest()[:20]; print("-".join(h[i:i+4] for i in range(0,20,4)))' "$work/ledger-sig.pem")"
   echo
   echo "Ledger signing key fingerprint:   $fp"
   echo "Save it now in your password manager, next to the MOADIX entry. After losing this Mac, restoring a ledger"

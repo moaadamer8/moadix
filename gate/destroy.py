@@ -967,7 +967,7 @@ def _caps(vals, what):
 
 def _secopts(vals, what):
     for v in vals:
-        if not re.match(r"^no-new-privileges(?:[:=]true)?$", v):
+        if not re.fullmatch(r"no-new-privileges(?:[:=]true)?", v):
             raise DockerRefused("%s --security-opt %s: only no-new-privileges is allowed" % (what, v))
 
 
@@ -982,7 +982,7 @@ def _bind(spec, ccwd, root, live, what):
     if src.startswith(("/", ".", "~", "$")):
         _host(src, ccwd, root, "the bind mount %s" % spec)
         return
-    if not VOLUME_NAME.match(src):
+    if not VOLUME_NAME.fullmatch(src):
         raise DockerRefused("%s: %r is neither a host path nor a volume name Docker accepts (%s)" % (
             what, src, VOLUME_NAME.pattern))
     if live:

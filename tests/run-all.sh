@@ -20,7 +20,9 @@
 # Before the first suite runs it checks what the chosen suites need and stops with one line naming what is
 # missing: the Terminal-only suites cannot run inside Claude Code's sandbox (nested sandbox-exec, the Keychain),
 # and the real-engine suite needs Docker running with no other container. By default it stops at the first
-# failing suite. Every suite's output goes to its own log and to one run log, under
+# failing suite. It prints START as a suite starts, and every minute, for each suite still running, how long it has run,
+# when it last printed and what its last START, PASS or FAIL line says (on the screen only): the real-engine suite is
+# quiet for minutes while it builds an image. Every suite's output goes to its own log and to one run log, under
 # ~/.cache/moadix-run-all/<UTC time>-<pid>/ (`latest` points at the newest); the suites' own logs (the engine suite's
 # ~/.cache/moadix-engine-suite/last-run.log) are kept where they are. The last line is the one summary:
 #   run-all: <n> suites, <n> passed, <n> failed, <n> not run; <checks> checks; <s> s; log <dir>
@@ -251,7 +253,8 @@ fi
 run_one() {  # run_one name cmd
   # run each part of the command with the pinned python (fetch_tools && tools/run.py is two parts)
   local line s0 rc
-  line=$(printf '%s' "$2" | sed "s#HOME/#$HOME/#g; s#\\([A-Za-z0-9_./-]*\\.py\\)#\"$PY\" \\1#g")
+  # (-u: a suite's log shows each line as it is printed, not when 8 KB are full)
+  line=$(printf '%s' "$2" | sed "s#HOME/#$HOME/#g; s#\\([A-Za-z0-9_./-]*\\.py\\)#\"$PY\" -u \\1#g")
   s0=$(date +%s)
   (cd "$ROOT" && eval "$line") </dev/null >"$LOG/$1.log" 2>&1
   rc=$?
@@ -275,6 +278,27 @@ report_one() {  # report_one name: its PASS or FAIL line; suites run together re
     if [ "$name" = engine ]; then say "          the engine suite's whole output: $HOME/.cache/moadix-engine-suite/last-run.log"; fi
   fi
 }
+begin() { date +%s >"$LOG/$1.start"; say "  START $1"; }
+beat() {  # beat <run-all's pid>: what each running suite is doing; ends with run-all, and holds no pipe while it waits
+  local f n now quiet what
+  while sleep "$BEAT" </dev/null >/dev/null 2>&1; do
+    kill -0 "$1" 2>/dev/null || exit 0
+    now=$(date +%s)
+    for f in "$LOG"/*.start; do
+      n=$(basename "$f" .start)
+      if [ ! -f "$f" ] || [ -f "$LOG/$n.rc" ]; then continue; fi
+      quiet=$(( now - $(stat -f %m "$LOG/$n.log" 2>/dev/null || echo "$now") ))
+      what=$(grep -aE '^(START|PASS|FAIL|SKIP|== )' "$LOG/$n.log" 2>/dev/null | tail -1 | cut -c1-120)
+      printf '  ....  %-16s still working after %d min %d s (last output %d s ago): %s\n' "$n" \
+        $(( (now - $(cat "$f")) / 60 )) $(( (now - $(cat "$f")) % 60 )) "$quiet" "${what:-nothing printed yet}"
+    done
+  done
+}
+BEAT="${MOADIX_RUN_ALL_BEAT:-60}"
+beat $$ </dev/null &
+BEATPID=$!
+unbeat() { [ -n "$BEATPID" ] || return 0; kill "$BEATPID" 2>/dev/null; wait "$BEATPID" 2>/dev/null; BEATPID=""; }
+trap unbeat EXIT
 RUNNING=""
 reap() {  # report the suites that have finished
   local n still=""
@@ -300,17 +324,18 @@ while IFS='|' read -r name kind cmd; do
   if alone "$name" "$kind"; then
     drain
     if [ "$bad" -gt 0 ] && [ "$KEEP" = 0 ]; then break; fi
-    ran=$((ran + 1)); run_one "$name" "$cmd"; report_one "$name"
+    ran=$((ran + 1)); begin "$name"; run_one "$name" "$cmd"; report_one "$name"
   else
     while [ "$(count)" -ge "$JOBS" ]; do reap; [ "$(count)" -ge "$JOBS" ] && sleep 0.2; done
     if [ "$bad" -gt 0 ] && [ "$KEEP" = 0 ]; then break; fi
-    ran=$((ran + 1)); run_one "$name" "$cmd" &
+    ran=$((ran + 1)); begin "$name"; run_one "$name" "$cmd" &
     RUNNING="$RUNNING $name"
   fi
 done <<EOF
 $PLAN
 EOF
 drain  # a suite already started finishes, even after a failure
+unbeat
 
 notrun=$((total - ran))
 # the record (tests/lib/runall.py), before the summary so that stays the last line: a run that passed, started on a

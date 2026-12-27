@@ -55,6 +55,8 @@ import time
 
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(1, os.path.join(REPO, "tests", "lib"))
+import groups  # noqa: E402
 import isolation  # noqa: E402
 
 PY = "/usr/bin/python3"
@@ -73,9 +75,19 @@ def sh(cmd, **kw):
     return subprocess.run(cmd, **kw)
 
 
+# git as anyone else runs it: a process that never imports the gate, whose import (contract_fixture does it here) wraps
+# every git this process starts (gate/safegit.py). An "unconfined" control must run through this.
+PLAIN = "import os, sys; os.execv(sys.argv[1], sys.argv[1:])"
+
+
+def plain(argv, **kw):
+    return sh([PY, "-I", "-c", PLAIN] + argv, **kw)
+
+
 def record(group, name, ok, evidence):
     RESULTS.append((group, name, ok, evidence))
-    print("%s  [%s] %s\n      %s" % ("PASS" if ok else "FAIL", group, name, evidence.replace("\n", "\n      ")))
+    text = evidence if isinstance(evidence, str) else repr(evidence)  # callers pass tuples, lists and numbers too
+    print("%s  [%s] %s\n      %s" % ("PASS" if ok else "FAIL", group, name, "\n      ".join(text.split("\n"))))
     if not ok and not DIAGNOSED[0] and HEALTH:
         DIAGNOSED[0] = True
         print("      -- first failure: keychain health at this moment --")
@@ -717,7 +729,7 @@ def group_unsandboxed(fx, base, probe):
     os.rename(os.path.join(prod, ".git"), os.path.join(base, "real-git"))
     os.rename(planted, os.path.join(prod, ".git"))
     try:
-        sh(["/usr/bin/git", "-C", prod, "status", "--porcelain"])
+        plain(["/usr/bin/git", "-C", prod, "status", "--porcelain"])
         record(G, "control: unconfined `git status` in the planted repository runs the fsmonitor script",
                os.path.exists(marker), "marker %s" % os.path.exists(marker))
         if os.path.exists(marker):
@@ -755,10 +767,17 @@ def group_unsandboxed(fx, base, probe):
     record(G, "the signer stores a stack secret (stdin)", r.stdout.strip() == "OK", r.stdout.strip() + r.stderr[-120:])
     r = sh([probe, fx.kc, "nointeract", "moadix-stack-corpus", "corp"])
     record(G, "a foreign program cannot read the signer's item", "secret_bytes_returned=0" in r.stdout, r.stdout.strip())
-    r = subprocess.run([sig, "secret-get", "moadix-stack-corpus", "corp"], capture_output=True, text=True,
-                       env=fx.env(), timeout=30)
-    record(G, "the signer reads it back outside the sandbox (the gate's hooks)", r.stdout.strip() == val,
-           "bytes=%d" % len(r.stdout.strip()))
+    r = sh([sig, "secret-get", "moadix-stack-corpus", "corp"], env=fx.env())
+    record(G, "outside the sandbox too, secret-get refuses the stack item (ERR stack-secret-not-served, 48), no value",
+           r.returncode == 48 and r.stdout.startswith("ERR stack-secret-not-served") and
+           val not in r.stdout + r.stderr, "rc=%d %s" % (r.returncode, r.stdout.strip()[:80]))
+    r = sh([sig, "secret-match", "moadix-stack-corpus", "corp"], input=val + "\n", env=fx.env())
+    record(G, "secret-match proves the signer holds the value that was stored (OK)",
+           r.returncode == 0 and r.stdout.strip() == "OK", "rc=%d %s" % (r.returncode, r.stdout.strip()[:60]))
+    r = sh([sig, "secret-match", "moadix-stack-corpus", "corp"], input=val + "x\n", env=fx.env())
+    record(G, "control: secret-match of another value is ERR different (49)",
+           r.returncode == 49 and r.stdout.strip() == "ERR different" and val not in r.stdout,
+           "rc=%d %s" % (r.returncode, r.stdout.strip()[:60]))
     scopy = os.path.join(base, "signer-copy")
     shutil.copy(sig, scopy)
     for what, b in (("the signer", sig), ("a copy of the signer", scopy)):
@@ -766,9 +785,13 @@ def group_unsandboxed(fx, base, probe):
         record(G, "%s inside a sandbox: secret-get -> ERR sandboxed, no value" % what,
                r.stdout.strip() == "ERR sandboxed" and val not in r.stdout, r.stdout.strip()[:60])
     r = sh([scopy, "secret-get", "moadix-stack-corpus", "corp"], env=fx.env())
-    record(G, "documented: a copy of the signer OUTSIDE the sandbox reads it (same code signature); this is why no "
-              "route may run agent code outside the sandbox (F9, F10)", r.stdout.strip() == val,
-           "bytes=%d" % len(r.stdout.strip()))
+    record(G, "a copy of the signer OUTSIDE the sandbox does not serve it either (ERR stack-secret-not-served, 48)",
+           r.returncode == 48 and r.stdout.startswith("ERR stack-secret-not-served") and
+           val not in r.stdout + r.stderr, "rc=%d %s" % (r.returncode, r.stdout.strip()[:80]))
+    r = sh([scopy, "secret-match", "moadix-stack-corpus", "corp"], input=val + "\n", env=fx.env())
+    record(G, "documented: that copy has the signer's code signature, so the Keychain lets it use the item "
+              "(secret-match OK); this is why no route may run agent code outside the sandbox (F9, F10)",
+           r.returncode == 0 and r.stdout.strip() == "OK", "rc=%d %s" % (r.returncode, r.stdout.strip()[:60]))
     r = sh([sig, "secret-get", "moadix-ledger-sig", "operator"], env=fx.env())
     record(G, "the signer never serves its own signing key", r.stdout.startswith("ERR usage") and "PRIVATE" not in
            r.stdout, r.stdout.strip()[:60])
@@ -801,9 +824,10 @@ def group_safegit(base):
     env = dict(os.environ, GIT_AUTHOR_NAME="c", GIT_AUTHOR_EMAIL="c@example.invalid", GIT_COMMITTER_NAME="c",
                GIT_COMMITTER_EMAIL="c@example.invalid", GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_NOSYSTEM="1")
 
-    def g(*args, confined=True, cwd=None, stdin=None):
-        argv = sg.wrap(["/usr/bin/git"] + list(args)) if confined else ["/usr/bin/git"] + list(args)
-        return subprocess.run(argv, capture_output=True, text=True, env=env, cwd=cwd or repo, input=stdin, timeout=60)
+    def g(*args, confined=True, cwd=None, stdin=None, more=None):
+        argv = ["/usr/bin/git"] + list(args)
+        kw = dict(env=dict(env, **(more or {})), cwd=cwd or repo, input=stdin, timeout=60)
+        return sh(sg.wrap(argv), **kw) if confined else plain(argv, **kw)
 
     r = g("init", "-q", "-b", "main", repo, cwd=work)
     record(G, "confined: git init", r.returncode == 0, r.stderr[-200:])
@@ -835,9 +859,14 @@ def group_safegit(base):
     r = g("archive", "--format=tar", "-o", tar, "HEAD")
     record(G, "confined: git archive -o (the gate's exports)", r.returncode == 0 and os.path.getsize(tar) > 0,
            r.stderr[-200:])
+    # the scan's clone until 6ebbeed: git starts `/bin/sh -c git-upload-pack` for a path, and no shell is allowed
     r = g("clone", "--quiet", "--no-local", "--no-checkout", repo, os.path.join(work, "clone"), cwd=work)
-    record(G, "confined: git clone --no-local (secscan; runs git-upload-pack from git's own helpers)",
-           r.returncode == 0, r.stderr[-200:])
+    record(G, "control: a clone of a path starts a shell, so it is denied (the scan clones a bundle instead)",
+           r.returncode != 0 and not os.path.exists(os.path.join(work, "clone")), "rc=%d %s" % (r.returncode,
+                                                                                               r.stderr[-200:]))
+    r = g("clone", "--quiet", "--no-local", "--no-checkout", repo, os.path.join(work, "clone-plain"), cwd=work,
+          confined=False)
+    record(G, "control: the same clone works unconfined", r.returncode == 0, r.stderr[-200:])
     patch = g("diff", confined=False).stdout
     for name, args, stdin in (("stash", ["stash", "-q"], None), ("stash pop", ["stash", "pop", "-q"], None),
                               ("apply --check", ["apply", "--check", "-R"], patch),
@@ -847,6 +876,52 @@ def group_safegit(base):
         record(G, "confined: git %s" % name, r.returncode == 0, r.stderr[-200:])
     record(G, "after reset and clean the tree is as committed", g("status", "--porcelain").stdout == "",
            g("status", "--porcelain").stdout)
+    # a filter the repository's configuration names: unconfined git runs it, the gate's does not
+    marker = os.path.join(work, "filter-ran")
+    with open(os.path.join(repo, ".gitattributes"), "w") as f:
+        f.write("*.dat filter=x\n")
+    with open(os.path.join(repo, "f.dat"), "w") as f:
+        f.write("x\n")
+    conf = ["-c", "filter.x.clean=/usr/bin/touch %s" % marker]
+    g(*(conf + ["add", "f.dat"]))
+    record(G, "a filter program named by the configuration is not run by the gate's git", not os.path.exists(marker), "")
+    g("rm", "-q", "--cached", "--ignore-unmatch", "-f", "f.dat")
+    g(*(conf + ["add", "f.dat"]), confined=False)
+    record(G, "control: unconfined git runs it", os.path.exists(marker), "")
+
+    # every git command the gate runs, in the forms its code uses (tests/lib/gitcmds.py; tests/rel0110 checks that the
+    # list has every subcommand the code names): under the real profile each ends as the gate expects, and each that
+    # only reads answers exactly as unconfined git does
+    import gitcmds
+    all_ = os.path.join(work, "all")
+    os.makedirs(all_)
+    readers = {"rev-parse", "symbolic-ref", "for-each-ref", "show", "cat-file", "hash-object", "ls-tree", "ls-files",
+               "status", "diff", "diff-tree", "log", "rev-list", "merge-base"}
+
+    def confined_git(args, cwd, stdin=None, env=None):
+        c = g(*args, cwd=cwd, stdin=stdin, more=env)
+        if args[0] in readers:
+            u = g(*args, cwd=cwd, stdin=stdin, more=env, confined=False)
+            c.unlike = None if (c.returncode, c.stdout) == (u.returncode, u.stdout) else (u.returncode, u.stdout[-160:],
+                                                                                         u.stderr[-160:])
+        return c
+    for name, _args, c in gitcmds.every(confined_git, all_):
+        unlike = getattr(c, "unlike", None)
+        record(G, "the gate's `git %s` works confined" % name, c.returncode == getattr(c, "wanted", 0) and not unlike,
+               "rc=%d %s%s" % (c.returncode, c.stderr[-200:], " | unconfined: %r" % (unlike,) if unlike else ""))
+    # and the scan's own code: in this process the gate is imported, so its git is wrapped as in a hook
+    from gate import secscan
+    top, dest = os.path.join(all_, "r"), os.path.join(all_, "scans", "repo")
+    head = g("rev-parse", "HEAD", cwd=top).stdout.strip()
+    try:
+        secscan.clone(top, head, dest)
+        why = ""
+    except Exception as e:  # noqa: BLE001
+        why = "%s: %s" % (type(e).__name__, e)
+    left = sorted(os.listdir(os.path.dirname(dest))) if os.path.isdir(os.path.dirname(dest)) else []
+    record(G, "gate/secscan.clone, wrapped (%s), makes the scan's clone and leaves no bundle" % getattr(
+        subprocess.Popen, "_moadix_safegit", False), getattr(subprocess.Popen, "_moadix_safegit", False) and not why and
+        left == ["repo"], (why, left))
 
 
 def group_signer_review(fx, product, base):
@@ -1392,7 +1467,7 @@ def main():
                          ("safegit", lambda: group_safegit(base)),
                          ("keychain", lambda: group_keychain(B, pb, base)),
                          ("signer-review", lambda: group_signer_review(A, pa, base))):
-            fn()
+            groups.run(record, name, fn, stop=(isolation.IsolationError,))
             health_line("after %s A" % name, A, probe)
             health_line("after %s B" % name, B, probe)
     except isolation.IsolationError as e:

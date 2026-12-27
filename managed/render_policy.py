@@ -82,6 +82,7 @@ def sub(v, m):
     return v
 
 
+# every validator uses fullmatch: with match, $ also accepts the value followed by a newline
 HOST = re.compile(r"^(?:\*\.)?(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$")
 PROJECT = re.compile(r"^[a-z][a-z0-9-]{4,28}[a-z0-9]$")
 OVERLAY_KEYS = {"version", "protected_firebase_projects", "extra_network_hosts"}
@@ -101,13 +102,13 @@ def load_overlay(path):
         sys.exit("overlay %s has keys it may not set: %s (allowed: %s)" % (path, ", ".join(extra),
                                                                          ", ".join(sorted(OVERLAY_KEYS))))
     projects, hosts = doc.get("protected_firebase_projects") or [], doc.get("extra_network_hosts") or []
-    if not isinstance(projects, list) or not all(isinstance(x, str) and PROJECT.match(x) for x in projects):
+    if not isinstance(projects, list) or not all(isinstance(x, str) and PROJECT.fullmatch(x) for x in projects):
         sys.exit("overlay: protected_firebase_projects must be a list of Firebase project ids (plain strings)")
     for h in hosts:
-        if not isinstance(h, str) or not HOST.match(h):
+        if not isinstance(h, str) or not HOST.fullmatch(h):
             sys.exit("overlay: extra_network_hosts entry %r is not a plain host name (no scheme, path, port or "
                      "Markdown link; a leading *. is allowed)" % (h,))
-        if re.match(r"^\*\.[^.]+$", h) or h.count(".") < 1:
+        if re.fullmatch(r"\*\.[^.]+", h) or h.count(".") < 1:
             sys.exit("overlay: %r would allow a whole top-level domain" % h)
     return {"projects": sorted(set(projects)), "hosts": list(dict.fromkeys(hosts))}
 
@@ -142,14 +143,14 @@ def main():
         k = args.index("--sigpub")
         sigpub = args[k + 1]
         del args[k:k + 2]
-        if not re.match(r"^[0-9a-f]{32}$", sigpub):
+        if not re.fullmatch(r"[0-9a-f]{32}", sigpub):
             sys.exit("bad signer pin")
     cdhash = None
     if "--checker-cdhash" in args:  # 0.11 review, point 1: the signer runs only the checker with this cdhash
         k = args.index("--checker-cdhash")
         cdhash = args[k + 1].lower()
         del args[k:k + 2]
-        if not re.match(r"^[0-9a-f]{40}$", cdhash):
+        if not re.fullmatch(r"[0-9a-f]{40}", cdhash):
             sys.exit("bad checker cdhash")
     if "--ledger-backup-dir" in args:  # 0.11 (item 4): no sandboxed command writes there
         k = args.index("--ledger-backup-dir")
@@ -158,9 +159,9 @@ def main():
         if not backup_dir.startswith("/") or "\n" in backup_dir:
             sys.exit("bad ledger backup folder")
     tpl, cc_dir, home, pin, repo = args[0:5]
-    if not re.match(r"^[0-9a-f]{32}$", pin):
+    if not re.fullmatch(r"[0-9a-f]{32}", pin):
         sys.exit("bad pin")
-    if repo != "none" and not re.match(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$", repo):
+    if repo != "none" and not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repo):
         sys.exit("bad repo")
     d = json.load(open(tpl))
     if repo == "none":

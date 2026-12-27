@@ -180,6 +180,45 @@ def test_run():
            rc == 0 and "1 passed" in last(out) and "may sleep" in out, out)
 
 
+def test_progress():
+    """0.11 (the Terminal run of 6ebbeed): the engine suite built an image for minutes, run-all printed nothing, and
+    the operator stopped it. run-all names each suite as it starts, and says every minute what each one is doing."""
+    G = "progress"
+    root = fake_root({"q": (1, 0), "z": (1, 0)})
+    with open(os.path.join(root, "tests", "q", "run.py"), "w") as f:
+        f.write("import time\nprint('START 12:00:00  [g] build the app image')\ntime.sleep(4.5)\n"
+                "print('\\n1 checks, 1 passed, 0 failed')\n")  # no flush: run-all runs the suites unbuffered
+    plan = plan_of("q|fixture|tests/q/run.py", "z|fixture|tests/z/run.py")
+    t = time.time()
+    rc, out = run(["--jobs", "1"], root, plan, {"MOADIX_RUN_ALL_BEAT": "1"})
+    took = time.time() - t
+    lines = out.splitlines()
+    at = [i for i, ln in enumerate(lines) if ln.startswith("  START ")]
+    record(G, "each suite is named as it starts, before its result", [lines[i].split()[1] for i in at] == ["q", "z"] and
+           at[0] < next((i for i, ln in enumerate(lines) if ln.startswith("  PASS  q")), -1) < at[1], out)
+    beats = [ln for ln in lines if "still working" in ln]
+    record(G, "while a suite is quiet run-all says it is still working, for how long, and on what", len(beats) >= 2 and
+           all(ln.split()[1] == "q" and "[g] build the app image" in ln for ln in beats), out)
+    log = last(out).rsplit("log ", 1)[-1].strip()
+    record(G, "those lines go to the screen only, not to the run log",
+           beats and "still working" not in open(os.path.join(log, "run.log")).read(), log)
+    record(G, "the summary is still the last line, and nothing holds the run open after it",
+           rc == 0 and last(out).startswith("run-all: 2 suites, 2 passed") and took < 15, (took, out))
+    env = dict(os.environ, MOADIX_RUN_ALL_LOGS=os.path.join(BASE, "logs"), MOADIX_RUN_ALL_ROOT=root,
+               MOADIX_RUN_ALL_SUITES=plan, MOADIX_RUN_ALL_BEAT="1")
+    p = subprocess.Popen(["/bin/bash", SCRIPT], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=env)
+    time.sleep(1.5)
+    p.terminate()
+    try:
+        text = p.communicate(timeout=20)[0]
+        ended = True
+    except subprocess.TimeoutExpired:
+        p.kill()
+        text, ended = "", False
+    record(G, "a run that is stopped leaves nothing behind that keeps printing", ended and
+           text.count("still working") <= 6, text[-600:])
+
+
 # ------------------------------------------------------------------ preconditions
 def stub_docker(info_rc, containers):
     p = os.path.join(tempfile.mkdtemp(dir=BASE), "docker")
@@ -518,6 +557,7 @@ def main():
     try:
         test_plan()
         test_run()
+        test_progress()
         test_pre()
         test_changed()
         test_record()

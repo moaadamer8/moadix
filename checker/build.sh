@@ -23,7 +23,9 @@ if [[ "${1:-}" == "--test" ]]; then
   defs=(-DMOADIX_TEST "-DMOADIX_KEYCHAIN=\"$2\"" "-DMOADIX_PINFILE=\"$3\"")
   if [[ "$prog" == moadix-signer ]]; then
     chk="${4:-$(cd "$(dirname "$out")" && pwd)/moadix-checker}"
-    defs+=("-DMOADIX_CHECKER=\"$chk\"" "-DMOADIX_OWNER_UID=$(id -u)" "-DMOADIX_OPSTATE=\"$(cd "$(dirname "$3")" && pwd)/opstate\"")
+    # by its text: on a fresh dry run the pin file's folder does not exist yet, and a later build must get the same flag
+    pindir="$(dirname "$3")"; [[ "$pindir" == /* ]] || pindir="$PWD/$pindir"
+    defs+=("-DMOADIX_CHECKER=\"$chk\"" "-DMOADIX_OWNER_UID=$(id -u)" "-DMOADIX_OPSTATE=\"$pindir/opstate\"")
     if [[ -n "${MOADIX_TEST_DOCKER:-}" ]]; then defs+=("-DMOADIX_DOCKER=\"$MOADIX_TEST_DOCKER\""); fi
   fi
 fi

@@ -89,8 +89,8 @@ def scan_base():
     return os.path.join(os.path.expanduser("~"), "Library", "Caches", "moadix", "claude-security")
 
 
-def _git(root, *args, check=True):
-    p = subprocess.run([state.GIT, "-C", root] + list(args), capture_output=True, text=True, timeout=120)
+def _git(root, *args, check=True, timeout=120):
+    p = subprocess.run([state.GIT, "-C", root] + list(args), capture_output=True, text=True, timeout=timeout)
     if check and p.returncode != 0:
         raise RuntimeError("git %s: %s" % (" ".join(args[:2]), p.stderr.strip()[:200]))
     return p.stdout.strip()
@@ -196,11 +196,22 @@ def schedule(root, st):
 
 # ---------------------------------------------------------------- worker
 def clone(root, head, dest):
+    """A clone of the product at head in dest, without .sdlc/. It goes through a bundle file beside dest: a clone of a
+    path starts `/bin/sh -c git-upload-pack`, which gate/safegit.py denies (no shell, ever); a bundle starts only git.
+    The bundle holds the product's whole history, so it is deleted whatever happens."""
     if os.path.exists(dest):
         shutil.rmtree(dest)
-    os.makedirs(os.path.dirname(dest), exist_ok=True)
-    subprocess.run([state.GIT, "clone", "--quiet", "--no-local", "--no-checkout", root, dest], check=True,
-                   capture_output=True, timeout=600)
+    scans = os.path.dirname(dest)
+    os.makedirs(scans, exist_ok=True)
+    bundle = dest + ".bundle"
+    try:
+        with contextlib.suppress(FileNotFoundError):  # a killed scan's
+            os.unlink(bundle)
+        _git(root, "bundle", "create", "--quiet", bundle, "HEAD", timeout=600)
+        _git(scans, "clone", "--quiet", "--no-checkout", bundle, dest, timeout=600)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(bundle)
     _git(dest, "sparse-checkout", "set", "--no-cone", "/*", "!/.sdlc/")
     _git(dest, "checkout", "--quiet", "--detach", head)
     if _git(dest, "rev-parse", "HEAD") != head:

@@ -363,7 +363,7 @@ def _service(svc, where, ref, queue, rel):
         if cap not in DEFAULT_CAPS:
             raise Refused("%s adds the capability %s; only Docker's default capabilities may be added" % (where, c))
     for o in svc.get("security_opt") or []:
-        if not re.match(r"^no-new-privileges(?:[:=]true)?$", str(o)):
+        if not re.fullmatch(r"no-new-privileges(?:[:=]true)?", str(o)):
             raise Refused("%s sets security_opt %r; only no-new-privileges is allowed" % (where, o))
     nm = str(svc.get("network_mode") or "")
     if nm and nm not in ("none", "bridge") and not nm.startswith("service:"):
@@ -464,7 +464,7 @@ def _mount(v, where, ref):
             if not src:
                 raise Refused("%s: a bind mount without a source" % where)
             ref(src, "%s bind mount %s" % (sv, src), "bind", writable=not read_only(v.get("read_only")))
-        elif typ == "volume" and src is not None and not VOLUME_NAME.match(str(src)):
+        elif typ == "volume" and src is not None and not VOLUME_NAME.fullmatch(str(src)):
             raise Refused("%s: the volume source %r is not a volume name" % (where, src))
         return
     s = str(v)
@@ -477,7 +477,7 @@ def _mount(v, where, ref):
     if src.startswith(("/", ".", "~", "$")):
         modes = [x.strip() for x in parts[2].split(",")] if len(parts) > 2 else []
         ref(src, "%s bind mount %s" % (sv, src), "bind", writable=not ("ro" in modes and "rw" not in modes))
-    elif not VOLUME_NAME.match(src):
+    elif not VOLUME_NAME.fullmatch(src):
         raise Refused("%s: the volume source %r is neither a host path nor a volume name Compose accepts; write a "
                       "path that starts with ./ or a plain volume name" % (where, src))
 
