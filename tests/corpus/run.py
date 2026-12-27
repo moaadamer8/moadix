@@ -845,11 +845,12 @@ def group_safegit(base):
         f.write("three\n")
     with open(os.path.join(repo, "junk.tmp"), "w") as f:
         f.write("x")
+    # blame names a commit: it stamps the working tree's uncommitted lines with the current second
     reads = [["status", "--porcelain"], ["diff"], ["diff", "--stat", "HEAD"], ["log", "--oneline", "--all"],
              ["show", "--stat", "HEAD"], ["ls-tree", "-r", "HEAD"], ["ls-files"], ["cat-file", "-p", "HEAD"],
              ["rev-parse", "HEAD", "--show-toplevel"], ["merge-base", "main", "side"], ["rev-list", "--count", "side"],
              ["for-each-ref"], ["describe", "--tags"], ["name-rev", "HEAD"], ["symbolic-ref", "HEAD"],
-             ["grep", "-n", "two"], ["blame", "a.txt"], ["config", "--get", "core.bare"], ["notes", "list"],
+             ["grep", "-n", "two"], ["blame", "HEAD", "--", "a.txt"], ["config", "--get", "core.bare"], ["notes", "list"],
              ["remote", "-v"], ["write-tree"], ["hash-object", "a.txt"], ["check-ignore", "-v", "--no-index", "x"]]
     for args in reads:
         c, u = g(*args), g(*args, confined=False)
