@@ -276,7 +276,7 @@ def test_install():
            stat.S_IXUSR)
     dr = read("tests/install/dryrun.py")
     record(G, "the dry-run suite (Terminal-only) checks the corpus, the list, the refusal and the doctor",
-           all(k in dr for k in ("MOADIX_TEST_CORPUS", "could not tell which Claude Code version", "doctor: 5 checks")))
+           all(k in dr for k in ("MOADIX_TEST_CORPUS", "could not tell which Claude Code version", "doctor: 6 checks")))
 
 
 def test_docs():
