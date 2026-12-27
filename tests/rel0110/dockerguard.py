@@ -751,6 +751,22 @@ def test_hardening(R):
                 "docker run --rm -v \"x$PWD\":/h alpine true", "docker run --rm -w \"$PWD\" alpine true",
                 "docker run --rm --mount type=bind,src=/tmp,dst=$PWD alpine true"):
         layers("2 ($PWD not at the start, not alone, or resolving outside)", cmd)
+    # advisor review of 435c401: a leading $PWD reached forbidden() unreplaced, so a folder holding a dotenvx key
+    # passed when named through $PWD (a fixture product hk with env/.env.keys; no command here runs)
+    hk = R.product("hk", "7", files={"src/a.ts": "x\n", "tests/a.test.ts": "x\n", "env/local.env": "A=1\n"})
+    with open(os.path.join(hk, "env", ".env.keys"), "w") as f:
+        f.write("DOTENV_PRIVATE_KEY_LOCAL=fixture-not-a-key\n")
+    layers("pwd-keys control: the plain form was already refused", "docker run -v ./env:/e x", cwd=hk)
+    for cmd in ('docker run -v "$PWD/env":/e x', 'docker run -v "${PWD}/env":/e x', 'docker run -v "$(pwd)/env":/e x',
+                'docker run -v "`pwd`/env":/e x', 'docker run -v "$PWD":/e x', 'docker run -v "$PWD/":/e x',
+                "docker run --mount type=bind,src=$PWD/env,dst=/e x",
+                "docker run --mount type=bind,source=${PWD},dst=/e x",
+                'docker run --env-file "$PWD/env/.env.keys" x', 'docker run --label-file "$PWD/env/.env.keys" x',
+                'docker create -v "$PWD/env":/e x'):
+        layers("pwd-keys", cmd, cwd=hk)
+    for cmd in ('docker run --rm -v "$PWD/tests":/t x', 'docker run --rm -v "$PWD/src":/s x',
+                "docker run --rm --mount type=bind,src=$PWD/src,dst=/s x"):
+        layers("pwd-keys", cmd, cwd=hk, want=False)
     # 3. buildx b
     layers("3", "docker buildx b %s/.ssh" % OUT)
     layers("3", "docker buildx b -t x .", want=False)

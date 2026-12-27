@@ -264,7 +264,7 @@ def _allowed_roots(root, cwd):
 
 def _host_path_reason(src, ccwd, root, what):
     """The refusal for a host path the Docker command writes or exposes, or None."""
-    src = re.sub(r"^(?:\$PWD|\$\{PWD\}|\$\(pwd\)|`pwd`)", ".", src)
+    src = PWD_START.sub(".", src)
     if SOCKET.search(src):
         return "%s gives the container the Docker socket (%s): a container with the socket controls every " \
                "container and volume on this Mac, past the hook" % (what, src)
@@ -915,7 +915,9 @@ def _csv_kv(v, what):
 
 def _host(src, ccwd, root, what):
     """DockerRefused for a host path Docker reads or writes outside the product and temp, or the gate's own
-    folders and key files."""
+    folders and key files. A leading $PWD, ${PWD}, $(pwd) or `pwd` is replaced once, here, so the root check and
+    forbidden() see the same path (advisor review of 435c401: forbidden() was given the raw "$PWD/env")."""
+    src = PWD_START.sub(".", src)
     why = _host_path_reason(src, ccwd, root, what)
     if why:
         raise DockerRefused(why)
