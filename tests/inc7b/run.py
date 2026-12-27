@@ -115,13 +115,15 @@ ADR = ("# ADR-001: Rename /notes to /memos\n\n- Status: accepted\n\n## Context\n
 
 def test_api():
     G = "api-tools"
+    import toolrun
+    PINNED = {k: v["version"] for k, v in toolrun.pins().items()}  # the versions the pins name, not a copy here
     p = product("api", {"sdlc/05-lld/api.yaml": SPEC, "db/migrations/001.sql": CLEAN_SQL}, PG)
     rc, out = check(p, "check_api_tools")
     record(G, "control: an OWASP-clean spec, no release yet, squawk-clean Postgres migration -> passes (real vacuum, "
               "squawk)", rc == 0 and "no release yet" in out and "squawk: 1 migration file(s), 0 violation(s)" in out,
            short(out, 700))
     record(G, "the gate records the evidence with the three tool versions", "evidence .sdlc/evidence/5/api-tools-" in out and
-           "vacuum 0.36.1" in out and "oasdiff 1.35.0" in out and "squawk 2.71.0" in out, short(out, 300))
+           all("%s %s" % (t, PINNED[t]) in out for t in ("vacuum", "oasdiff", "squawk")), short(out, 300))
     change(p, {"sdlc/05-lld/api.yaml": SPEC.replace('        "429": {$ref: "#/components/responses/TooMany"}\n', "")})
     rc, out = check(p, "check_api_tools")
     record(G, "planted: the 429 response removed -> vacuum's OWASP rule fails the phase", rc == 1 and

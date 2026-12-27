@@ -17,8 +17,19 @@ contexts and Dockerfiles, additional contexts, env files, label files, secrets a
 extends files, develop.watch paths) must be inside the given roots, and is never the gate's operator state, its
 ledger backups, or a .env.keys file or a directory that holds one. A named file that does not exist is refused.
 
+0.11 advisor review of df537df:
+  - a relative path is checked against both the file's own folder and the project directory (the first file's
+    folder, --project-directory, or an include's project_directory): Compose resolves the paths of every -f file
+    against the project directory, so a second file's ../x is not where it looks;
+  - a runtime variable (${X}, $X; $$ is a literal $) in a value the gate interprets (privileged, namespaces,
+    capabilities, volumes and networks, mount types and read_only, short volume specs) is refused: the gate cannot
+    check a value it only learns at run time;
+  - a list key written as one string (volumes: /x:/y) is refused instead of read character by character;
+  - read_only counts only when it is true; "false", no or a variable is a writable mount.
+
 walk(paths, roots) returns a Model, or raises Refused with the refusal text.
 """
+import csv
 import os
 import re
 
@@ -122,7 +133,7 @@ def host_path(src, base, roots, what, inside="the product or the temp directorie
     if SOCKET.search(src):
         raise Refused("%s %r gives a container the Docker socket, which controls every container and volume on "
                       "this Mac" % (what, src))
-    s = re.sub(r"^(?:\$PWD|\$\{PWD\})(?=/|$)", ".", src)
+    s = src  # advisor review of df537df: no variable at all, $PWD included (Compose reads it from its environment)
     if re.search(r"[$`]", s):
         raise Refused("%s %r is only known at run time; Docker runs outside the sandbox, so name it literally" % (
             what, src))
@@ -176,16 +187,69 @@ def _false(v):
     return v is False or v is None
 
 
-def walk(paths, roots, inside="the product or the temp directories", why="a Compose file", keys=True):
+def runtime(v):
+    """True when Compose would interpolate a variable in v ($$ is a literal $)."""
+    return isinstance(v, str) and bool(re.search(r"[$`]", v.replace("$$", "")))
+
+
+def _literal(v, where, what):
+    if runtime(v):
+        raise Refused("%s: %s %r is only known at run time (a variable); the gate checks the value it reads, so write "
+                      "it literally" % (where, what, v))
+    return v
+
+
+def _list(svc, key, where):
+    v = svc.get(key)
+    if v is None:
+        return []
+    if not isinstance(v, list):
+        raise Refused("%s: %s is %r, not a list; write it as a YAML list" % (where, key, v))
+    for x in v:
+        if isinstance(x, str):
+            _literal(x, where, key)  # any $ or backtick, $PWD included (Compose takes it from its environment)
+    return v
+
+
+def read_only(v):
+    """A long-syntax mount's read_only: only true (or the string "true") is read-only."""
+    return v is True or (isinstance(v, str) and v.strip().lower() == "true")
+
+
+def csv_kv(v, where):
+    """Compose and Docker read cache_from/cache_to entries as CSV with keys in any case."""
+    try:
+        rows = list(csv.reader([v], strict=True))
+    except csv.Error as e:
+        raise Refused("%s: %r is not a list Docker reads the same way (%s)" % (where, v, e)) from None
+    out = {}
+    for field in (rows[0] if rows else []):
+        k, _eq, val = field.partition("=")
+        k = k.strip().lower()
+        if k in out:
+            raise Refused("%s: %r names %s twice" % (where, v, k))
+        out[k] = val
+    return out
+
+
+VOLUME_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
+
+
+def walk(paths, roots, inside="the product or the temp directories", why="a Compose file", keys=True,
+         project_dir=None):
     """The Model of the Compose files `paths` (absolute), or Refused. roots: the real directories host paths may
-    reach."""
+    reach. project_dir: --project-directory (absolute), else the first file's folder."""
     from .destroy import compose_refusal, load_compose
     roots = [os.path.realpath(r) for r in roots]
     m = Model()
-    queue = [(p, why) for p in paths]
+    if project_dir is not None:
+        host_path(project_dir, "/", roots, "the project directory", inside, keys=False)
+    pdir = os.path.realpath(project_dir) if project_dir else (os.path.dirname(os.path.realpath(paths[0])) if paths
+                                                              else None)
+    queue = [(p, why, pdir) for p in paths]
     seen = set()
     while queue:
-        path, how = queue.pop(0)
+        path, how, fpdir = queue.pop(0)
         real = os.path.realpath(path)
         if real in seen:
             continue
@@ -203,27 +267,37 @@ def walk(paths, roots, inside="the product or the temp directories", why="a Comp
         _keys(doc, TOP_KEYS, rel)
         m.files.append((real, doc, how))
 
-        def ref(p, what, kind, writable=False, b=base, rel=rel, real=real):
+        def ref(p, what, kind, writable=False, b=base, rel=rel, real=real, pd=fpdir):
+            # checked from the file's folder and from the project directory: Compose uses one or the other
+            # depending on how the file was reached, and both must be safe
             ab = host_path(str(p), b, roots, "%s: %s" % (rel, what), inside, keys)
             m.refs.append((ab, what, kind, writable, real))
+            if pd and pd != b and not os.path.isabs(os.path.expanduser(str(p))):
+                alt = host_path(str(p), pd, roots, "%s: %s (from the project directory %s)" % (rel, what, pd),
+                                inside, keys)
+                if alt != ab:
+                    m.refs.append((alt, what, kind, writable, real))
             return ab
+        ref.pd = fpdir
 
         inc = doc.get("include")
         for item in (inc if isinstance(inc, list) else ([] if inc is None else [inc])):
             if isinstance(item, dict):
                 _keys(item, INCLUDE_KEYS, "%s include" % rel)
                 pd = item.get("project_directory")
+                ipd = None
                 if pd is not None:
-                    ref(pd, "include project_directory", "dir")
+                    ipd = ref(pd, "include project_directory", "dir")
                 for ef in _strs(item.get("env_file")):
                     ref(ef, "include env_file %s" % ef, "env_file")
                 incs = _strs(item.get("path"))
             else:
-                incs = _strs(item)
+                incs, ipd = _strs(item), None
             for p in incs:
                 if REMOTE.match(p):
                     raise Refused("%s includes %s, which is remote; the gate checks only files on this Mac" % (rel, p))
-                queue.append((ref(p, "include %s" % p, "compose"), "included by %s" % rel))
+                ip = ref(p, "include %s" % p, "compose")
+                queue.append((ip, "included by %s" % rel, ipd or os.path.dirname(ip)))
         for top, allowed in (("volumes", VOLUME_KEYS), ("networks", NETWORK_KEYS), ("secrets", SECRET_KEYS),
                              ("configs", CONFIG_KEYS)):
             v = doc.get(top)
@@ -237,6 +311,10 @@ def walk(paths, roots, inside="the product or the temp directories", why="a Comp
                 if not isinstance(spec, dict):
                     raise Refused("%s: %s %s is not a mapping" % (rel, top, name))
                 _keys(spec, allowed, "%s %s %s" % (rel, top, name))
+                for k in ("name", "external", "driver", "internal"):
+                    _literal(spec.get(k), "%s %s %s" % (rel, top, name), k)
+                if isinstance(spec.get("external"), dict):
+                    _literal(spec["external"].get("name"), "%s %s %s" % (rel, top, name), "external name")
                 if top == "volumes" and spec.get("driver") not in (None, "local"):
                     raise Refused("%s: volume %s uses the driver %r; only the local driver without options is "
                                   "allowed" % (rel, name, spec.get("driver")))
@@ -263,6 +341,19 @@ def walk(paths, roots, inside="the product or the temp directories", why="a Comp
 
 
 def _service(svc, where, ref, queue, rel):
+    for k in ("privileged", "network_mode", "ipc", "pid", "container_name", "read_only", "isolation"):
+        _literal(svc.get(k), where, k)
+    for k in ("cap_add", "security_opt", "volumes_from", "volumes", "links", "group_add", "tmpfs"):
+        if k == "tmpfs" and isinstance(svc.get(k), str):
+            _literal(svc[k], where, k)
+            continue
+        _list(svc, k, where)
+    nets = svc.get("networks")
+    if isinstance(nets, (list, dict)):
+        for n in nets:
+            _literal(n, where, "networks")
+    elif nets is not None:
+        raise Refused("%s: networks is %r, neither a list nor a mapping" % (where, nets))
     if not _false(svc.get("privileged")):
         raise Refused("%s asks for privileged: %r; only privileged: false is allowed (a privileged container owns "
                       "the Docker VM)" % (where, svc.get("privileged")))
@@ -294,7 +385,8 @@ def _service(svc, where, ref, queue, rel):
             f = str(ext["file"])
             if REMOTE.match(f):
                 raise Refused("%s extends %s, which is remote" % (where, f))
-            queue.append((ref(f, "extends file %s" % f, "compose"), "extended by %s" % where))
+            # the extended file's paths are checked from its own folder and from this file's project directory
+            queue.append((ref(f, "extends file %s" % f, "compose"), "extended by %s" % where, ref.pd))
     for ef in _strs(svc.get("env_file")):
         ref(ef, "%s env_file %s" % (where.split(" ", 1)[1], ef), "env_file")
     for lf in _strs(svc.get("label_file")):
@@ -335,19 +427,32 @@ def _build(b, where, ref):
         v = str(v)
         if not URL_CONTEXT.match(v):
             ref(v, "%s build additional context %s" % (sv, k), "context")
-    for key, field in (("cache_from", "src"), ("cache_to", "dest")):
-        for c in b.get(key) or []:
+    _literal(b.get("network"), where, "build network")
+    for key in ("cache_from", "cache_to"):
+        v = b.get(key)
+        if v is not None and not isinstance(v, list):
+            raise Refused("%s: build %s is %r, not a list" % (where, key, v))
+        for c in v or []:
             c = str(c)
-            if "type=local" in c:
-                mm = re.search(r"(?:^|,)%s=([^,]+)" % field, c)
-                if mm:
-                    ref(mm.group(1), "%s build %s" % (sv, key), "dir", writable=key == "cache_to")
+            _literal(c, where, "build %s" % key)
+            if "=" not in c:
+                continue  # an image reference
+            kv = csv_kv(c, "%s build %s" % (where, key))
+            for field in ("src", "dest"):
+                if kv.get(field):
+                    ref(kv[field], "%s build %s" % (sv, key), "dir", writable=key == "cache_to")
 
 
 def _mount(v, where, ref):
     sv = where.split(" ", 1)[1]
     if isinstance(v, dict):
         _keys(v, MOUNT_KEYS, "%s volume" % where)
+        for k in ("type", "source", "read_only"):
+            _literal(v.get(k), where, "volume %s" % k)
+        for sub in MOUNT_SUB:
+            if isinstance(v.get(sub), dict):
+                for k, x in v[sub].items():
+                    _literal(x, where, "volume %s.%s" % (sub, k))
         typ = str(v.get("type") or "")
         if typ not in ("bind", "volume", "tmpfs"):
             raise Refused("%s: a mount of type %r; only bind, volume and tmpfs are allowed" % (where, typ))
@@ -358,7 +463,9 @@ def _mount(v, where, ref):
         if typ == "bind":
             if not src:
                 raise Refused("%s: a bind mount without a source" % where)
-            ref(src, "%s bind mount %s" % (sv, src), "bind", writable=not v.get("read_only"))
+            ref(src, "%s bind mount %s" % (sv, src), "bind", writable=not read_only(v.get("read_only")))
+        elif typ == "volume" and src is not None and not VOLUME_NAME.match(str(src)):
+            raise Refused("%s: the volume source %r is not a volume name" % (where, src))
         return
     s = str(v)
     if "\\" in s:
@@ -368,8 +475,11 @@ def _mount(v, where, ref):
         return  # an anonymous volume
     src = parts[0]
     if src.startswith(("/", ".", "~", "$")):
-        mode = parts[2] if len(parts) > 2 else ""
-        ref(src, "%s bind mount %s" % (sv, src), "bind", writable="ro" not in mode.split(","))
+        modes = [x.strip() for x in parts[2].split(",")] if len(parts) > 2 else []
+        ref(src, "%s bind mount %s" % (sv, src), "bind", writable=not ("ro" in modes and "rw" not in modes))
+    elif not VOLUME_NAME.match(src):
+        raise Refused("%s: the volume source %r is neither a host path nor a volume name Compose accepts; write a "
+                      "path that starts with ./ or a plain volume name" % (where, src))
 
 
 # ---------------------------------------------------------------- what the restore drill needs (point A)
@@ -396,6 +506,10 @@ def shared_storage(m):
         if svc.get("container_name"):
             out.append("%s: service %s has container_name %s, so the scratch container would take the live "
                        "container's name; remove container_name" % (f, name, svc["container_name"]))
+        if str(svc.get("network_mode") or "") == "bridge":
+            out.append("%s: service %s sets network_mode: bridge, Docker's default network, which other containers "
+                       "(a live stack's too) can share; remove it so the service joins the scratch project's own "
+                       "network" % (f, name))
         for key in ("network_mode", "pid", "ipc"):
             val = str(svc.get(key) or "")
             if val.startswith("container:") or val == "host":

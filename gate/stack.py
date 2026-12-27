@@ -169,6 +169,10 @@ def _compose(argv, what, project, role):
     if i >= len(argv):
         raise SpecError("%s: no Compose subcommand" % what)
     sub, rest = argv[i], argv[i + 1:]
+    from . import destroy  # advisor review of df537df: Compose also reads -f, -p and --env-file after the subcommand
+    late = destroy.late_compose_globals(sub, rest)
+    if late:
+        raise SpecError("%s: %s" % (what, late))
     if role in BACKUP_ROLES and sub in ("exec", "run"):
         opts = []
         for a in rest:

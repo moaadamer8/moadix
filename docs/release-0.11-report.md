@@ -51,6 +51,7 @@ The copy found two defects, both now fixed (red 6df3ac0, fix 3551cd0):
 ## For 0.12
 
 - **Close the Compose window** (see Limits). Give Compose the checked bytes, as the signer already does for dotenvx: copy every pinned Compose file into a private folder of the run after the pin check, and pass the copies with `-f` and `--project-directory`. Compose can still read files those name (`include:`, `env_file:`, `build:` contexts), so each of those needs the same copy or a refusal. To be designed, with its own red tests.
+- **Check the resolved Compose model, not the raw files.** Since the review of df537df, the walker refuses what it cannot be sure about: variables in the values it interprets, paths that differ from the file's folder and the project directory, quoted or one-string lists. That is a stricter copy of Compose's own resolution, and it will drift as Compose changes. For 0.12: resolve the model the way Compose does (`docker compose config --no-interpolate` and an interpolated pass, or compose-go's loader, run confined with no network and no access to the secrets), and check the result. Interpolation, project-relative paths, profiles, `include`, `extends` and merges would then be seen as Compose sees them. Keep the raw-file walker as a first layer, and refuse when the two disagree. To be designed with the Compose window above, since both need the same checked copy of the files.
 
 ## F8: what protects the checker and the signer when the name check is bypassed
 
@@ -356,6 +357,29 @@ My own cases:
 - seven rel0110 checks asserted the old wording of refusals that still happen. Three needed code: the stack pin pre-empted the worker's `.env.keys` advice, and `build.ssh` is again named as the SSH agent. The rest were assertions updated to "sets COMPOSE_FILE".
 
 The rerun passed gate2, rel0110, mainguard, rel0917 and rel0100 (1660 checks). inc7b still fails only on the tool versions that are not yet in the test cache.
+
+## The advisor review of df537df: robustness (not committed; suites not run)
+
+The drill isolation, the shared walker and the allowlists were accepted. The review named gaps in seven areas. Each case below was a red test first, in the new `hardening` group of `tests/rel0110/dockerguard.py` (plus drill cases in `isolation`). The red run had 55 of 87 checks failing; 42 of those commands got through the whole hook, or were pinned at ADOPT.
+
+- **Project-relative paths.** Compose resolves the relative paths of every `-f` file against the project directory (the first file's folder, or `--project-directory`), and an include's paths against its `project_directory`. The walker checked them only from each file's own folder. Now each relative path is checked from both, extended files included, and `--project-directory` itself must be an allowed host path.
+- **Runtime variables.** A variable in a value the gate interprets is refused, in Compose files (privileged, network_mode, ipc, pid, container_name, cap_add, security_opt, volumes_from, short volume specs, mount type, source and read_only, volume and network names, external, driver, build network and cache) and in Docker flags (`--network $N`, `--privileged=$P`, `--ipc=$I`, `compose exec --privileged=$P`). A `--privileged` value counts as false only when it is literally false (`--privileged=yes` was read as false).
+- **Subcommand and option parsing.** Compose's global options are parsed strictly (attached `-fX`/`-pX`; an unknown option is refused). Compose also reads `-f`, `-p`, `--env-file`, `--project-directory` and `--profile` after the subcommand, so they are refused there (except `logs -f` and `run -p`, which are local). `stack.py` refuses the same in the adopted commands. `docker buildx b` is read as build, and an option before a group's subcommand is refused.
+- **Quoted option lists.** `--mount`, `--output`, `--secret`, `--cache-from` and `--cache-to` are read as CSV with keys in any case, as Docker reads them, and the same goes for Compose's cache entries. A short volume source that is neither a path nor a plain volume name is refused, and so is a list key written as one string.
+- **BOM.** A BOM or another invisible format character before `COMPOSE_FILE` in an env file no longer hides it. A Compose file may start with a BOM, as YAML allows, but an invisible character anywhere else is refused.
+- **read_only.** Only `true` (or the string "true") is read-only. "false", no and variables count as writable, and a short mode is read-only only with `ro` and without `rw`.
+- **Live-stack networks.** The hook now asks Docker for the networks too. `run`/`create --network`, `network connect`, `disconnect` and `rm` on a live stack's network (by name, ID, ID prefix, label, or a live container on it) are refused, and so is `network prune` while a stack is adopted. Compose files that name a live network are refused. For the drill, `network_mode: bridge` is refused when the stack is pinned, and at run time a scratch container on Docker's shared bridge or host network stops the drill before the restore.
+
+The review's own nine cases are tests too (the `review` checks in `hardening`, each showing which layer refuses: destroy.py, mainguard or the hook). Added for them:
+- **Point 2.** Any variable or command substitution among Docker's flags, or in the image or service name, is refused (`docker run $X alpine`, `-v $X`, `-e A=$B`), as is any `$` or backtick in a Compose volume entry. In Compose files that includes `$PWD`, which Compose takes from its environment; the walker used to read it as the file's folder. A leading `$PWD` in a Docker flag stays allowed: it is the command's own folder, which the hook knows (gate2's and corpus's `-v "$PWD/tests":/t` controls).
+- **Point 4.** Every Compose subcommand the guard allows has a flag list. `config -o` and `export -o` must name an allowed host path. `config --lock-image-digests`, `build --builder`, `--ssh` and `--secret` are refused with their reason. A subcommand's own `-f` or `-p` (`logs -f`, `rm -f`, `version -f`, `commit -p`, `run -p`) is not mistaken for the global one.
+- **Point 5.** `save` and `export` go through the shared parser (`save -qo /x` is refused: `-q` is not a save flag).
+- **Point 9.** `--network host` and `container:<a live container>` are checked before the network name.
+- **Point 1.** Extended files are checked from their own folder (as Compose resolves them) and also from the project directory. That is stricter than Compose, and does no harm.
+
+**Fixtures.** The project-relative cases link to the fixture's own operator-state folder (`<fixture base>/opstate`, refused by rule). A check asserts that it lies inside the disposable fixture base and outside the real home before those cases run. Earlier runs linked to `/Users/x`; nothing was written there, and the path does not exist.
+
+**Tests.** dockerguard ran standalone (355 checks passed) before this round's rule on network isolation; the `review` checks and the changes for points 2, 4, 5 and 9 have never run. No suite has run since, and nothing is committed: a nested `sandbox-exec` is refused in Claude Code's sandbox, and its egress goes through a loopback proxy whose allowlist cannot be checked, so no suite can be shown to run without a route to fetch or install. gate2 also needs `uvx` (ruff, mypy, shellcheck), and none of those tools is installed locally. The suites are for the operator to run in Terminal.
 
 ## Test runs
 

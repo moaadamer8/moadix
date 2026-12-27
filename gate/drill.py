@@ -257,6 +257,14 @@ def scratch_shares(root, spec, env, project):
                                                    lu[5:].startswith(src.rstrip("/") + "/")):
                         out.append("%s binds %s, which overlaps the live container %s's %s" % (
                             name, src, lname, lu[5:]))
+        # advisor review of df537df: Docker's shared default networks are never the scratch project's own; any
+        # container on this Mac, a live one included (now or after a restart), can be on them
+        hc_mode = str((c.get("HostConfig") or {}).get("NetworkMode") or "")
+        shared_net = sorted({n for n in ((c.get("NetworkSettings") or {}).get("Networks") or {}) if n in
+                             ("bridge", "host")} | ({hc_mode} if hc_mode in ("bridge", "default", "host") else set()))
+        for n in shared_net:
+            out.append("%s is on Docker's shared %s network, which is not the scratch project's own; a live "
+                       "container can reach it there" % (name, n))
         for j in sorted(joined):
             if j == "host" or j in ids or any(i.startswith(j) for i in ids if i):
                 out.append("%s joins %s's namespace or volumes" % (name, ids.get(j, j)))

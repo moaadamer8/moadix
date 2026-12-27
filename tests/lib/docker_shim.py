@@ -7,7 +7,7 @@ projects that are not fixtures, records a guard violation (the suite fails):
   * `-p/--project-name` (or COMPOSE_PROJECT_NAME) must start with "moadixfx";
   * every `-f/--file` must be inside the fixture base.
 Behaviour for fixture projects, driven by files next to this shim:
-  ps/volume ls --format   print ps.tsv / volumes.tsv (exit 1 when docker-down exists)
+  ps/volume ls/network ls --format   print ps.tsv / volumes.tsv / networks.tsv (exit 1 when docker-down exists)
   stop          exit 0, or exit 1 when fail-stop exists
   anything else print counts.json[last argv] (an integer), or exit 1
 """
@@ -93,11 +93,11 @@ def main():
         every = [c for p in _projects() for c in _containers(p)]
         print(json.dumps([c for c in every if c["Id"] in ids]))
         return 0
-    if (argv[:1] == ["ps"] or argv[:2] == ["volume", "ls"]) and "--format" in argv:
+    if (argv[:1] == ["ps"] or argv[:2] in (["volume", "ls"], ["network", "ls"])) and "--format" in argv:
         if os.path.exists(os.path.join(HERE, "docker-down")):
             print("Cannot connect to the Docker daemon (shim: docker-down)", file=sys.stderr)
             return 1
-        name = "ps.tsv" if argv[0] == "ps" else "volumes.tsv"
+        name = "ps.tsv" if argv[0] == "ps" else ("volumes.tsv" if argv[0] == "volume" else "networks.tsv")
         try:
             with open(os.path.join(HERE, name)) as f:
                 sys.stdout.write(f.read())

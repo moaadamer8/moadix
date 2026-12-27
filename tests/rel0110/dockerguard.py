@@ -482,9 +482,308 @@ def test_isolation(R):
     d, why, doc = R.run_stack(p, "drill")
     record(G, "with separate containers (the shim's default answer) the drill still passes",
            doc and doc.get("exit") == 0, (why, doc))
+    # advisor review of df537df: the live stack's networks at run time (shim answers only, no engine)
+    import hashlib
+    live_net = hashlib.sha256((P + "net").encode()).hexdigest()  # the shim's live container's NetworkID
+    own = [{"Type": "volume", "Name": P + "-drill_dbdata", "Destination": "/d", "RW": True}]
+    for what, mode, nets, want in (
+            ("on Docker's default bridge network", "bridge", {"bridge": {"NetworkID": "b0" * 32}}, "bridge"),
+            ("on the live network under another name (same NetworkID)", P + "-drill_default",
+             {P + "-drill_default": {"NetworkID": live_net}}, live_net),
+            ("on the host network", "host", {"host": {"NetworkID": "h0" * 32}}, "host")):
+        scratch = {P + "-drill": [{"Id": "f1" * 32, "Name": "/%s-drill-db-1" % P,
+                                   "Config": {"Labels": {"com.docker.compose.project": P + "-drill"}},
+                                   "Mounts": own, "HostConfig": {"NetworkMode": mode},
+                                   "NetworkSettings": {"Networks": nets}}]}
+        with open(os.path.join(E.shim, "inspect.json"), "w") as f:
+            json.dump(scratch, f)
+        n0 = len(open(log).read().splitlines()) if os.path.exists(log) else 0
+        try:
+            d, why, doc = R.run_stack(p, "drill")
+        finally:
+            os.unlink(os.path.join(E.shim, "inspect.json"))
+        calls = [json.loads(x)["argv"] for x in open(log).read().splitlines()[n0:]] if os.path.exists(log) else []
+        restored = [c for c in calls if "pg_restore" in " ".join(c)]
+        record(G, "live network at run time: a scratch container %s stops the drill before the restore" % what,
+               doc and doc.get("exit") != 0 and want in str(doc.get("error")) and not restored, (why, doc, restored))
+    record(G, "... the live data is still untouched", os.path.exists(live) and R.MARKER in open(live).read(), "")
 
 
-GROUPS = {"isolation": test_isolation, "allowlist": test_allowlist}
+# ---------------------------------------------------------------- the advisor review of df537df: robustness
+BOM = "\ufeff"
+
+
+def test_hardening(R):
+    G = "hardening"
+    record = R.record
+    R.keychain({"moadix-stack/hdfx": R.SECRET})
+    p, P, out = R.stack_product("hd")
+    record(G, "fixture: a stack is adopted (hd)", R.recorded(out), out)
+    LN = P + "_default"
+    R.labels([("ab11" + "7" * 60, P + "-db-1", P), ("cd22" + "8" * 60, "moadixfx-h-test-app-1", "moadixfx-h-test")],
+             [(P + "_dbdata", P)])
+    with open(os.path.join(R.E.shim, "networks.tsv"), "w") as f:
+        f.write("%s\t%s\t%s\nmoadixfx-h-test_default\t%s\tmoadixfx-h-test\nshopnet\t%s\t%s\n" % (
+            LN, "a1" * 32, P, "b2" * 32, "c3" * 32, P))  # name, ID, project label
+    h = R.product("h", "7", files={"src/a.ts": "x\n", "compose.yaml": SVC, "init/01.sql": "x\n"})
+
+    def files(d, fs):
+        for rel, text in fs.items():
+            full = os.path.join(h, d, rel)
+            os.makedirs(os.path.dirname(full), exist_ok=True)
+            with open(full, "w") as f:
+                f.write(text)
+
+    def both(name, cmd, cwd=None, want=True):
+        cwd = cwd or h
+        m, (d, why) = module(cwd, cmd), R.bash(cwd, cmd)
+        if want:
+            record(G, "%s: refused by destroy.py and by the hook: %s" % (name, cmd), m is not None and d == "deny",
+                   "module: %s | hook: %s" % (m, why or "(allowed)"))
+        else:
+            record(G, "%s: still allowed: %s" % (name, cmd), m is None and d != "deny",
+                   "module: %s | hook: %s" % (m, why))
+
+    def walker_all(name, d, extra_args="", want=True, project_files=("compose.yaml",)):
+        cmd = "docker compose -p moadixfx-h-test %s%s up -d" % (
+            "".join("-f %s/%s " % (d, f) for f in project_files), extra_args)
+        m, g, (hd, hwhy) = module(h, cmd), guard(h, cmd), R.bash(h, cmd)
+        s = pin(os.path.join(h, d), list(project_files), "moadixfx-h") if not extra_args else "n/a"
+        if want:
+            record(G, "%s: destroy, mainguard, the hook%s refuse" % (name, "" if extra_args else " and stackpin"),
+                   m is not None and g is not None and hd == "deny" and s is not None,
+                   "destroy: %s | mainguard: %s | hook: %s | stackpin: %s" % (m, g, hwhy, s))
+        else:
+            record(G, "%s: still allowed by destroy, mainguard, the hook%s" % (name, "" if extra_args else
+                                                                               " and stackpin"),
+                   m is None and g is None and hd != "deny" and s in (None, "n/a"),
+                   "destroy: %s | mainguard: %s | hook: %s | stackpin: %s" % (m, g, hwhy, s))
+
+    # 1. project-relative paths: Compose resolves a relative path in every -f file (and an extended or included
+    # file) against the project directory, not the file's own folder
+    # The links' target is the fixture's own operator-state folder (<fixture base>/opstate, refused by every check
+    # even inside the temp roots), so no path outside the disposable fixture is involved. Nothing is written there.
+    import pwd
+    import tempfile
+    tgt = os.path.realpath(os.path.join(R.E.base, "opstate"))
+    fbase = os.path.realpath(R.E.base)
+    real_home = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    temps = {os.path.realpath(tempfile.gettempdir()), "/private/tmp"}
+    iso = (tgt.startswith(fbase + "/") and fbase.startswith(tuple(t.rstrip("/") + "/" for t in temps)) and
+           not fbase.startswith(real_home + "/") and os.path.basename(fbase).startswith("moadix-r0110-") and
+           os.path.realpath(h).startswith(fbase + "/"))
+    record(G, "isolation: the project-relative targets are inside the disposable fixture (%s), not the real home" %
+           tgt, iso, "fixture base %s, real home %s, temp roots %s" % (fbase, real_home, sorted(temps)))
+    if not iso:
+        return
+    # pr1/out links to that folder: ./out is harmless from a/b, refused from the project directory
+    files("pr1", {"compose.yaml": SVC, "a/b/over.yaml": "services:\n  app:\n    volumes:\n      - ./out:/d\n"})
+    os.symlink(tgt, os.path.join(h, "pr1", "out"))
+    walker_all("project-relative: a second -f file's ./out resolves from the project directory (the fixture's "
+               "operator state)",
+               "pr1", project_files=("compose.yaml", "a/b/over.yaml"))
+    files("pr2", {"compose.yaml": SVC + "    volumes:\n      - ./data:/d\n"})
+    both("project-relative: --project-directory outside the product (the fixture's operator state) moves ./data there",
+         "docker compose -p moadixfx-h-test --project-directory %s -f pr2/compose.yaml up -d" % tgt)
+    files("pr3", {"compose.yaml": "include:\n  - path: sub/inc.yaml\n    project_directory: deep/er\n" + SVC,
+                  "sub/inc.yaml": "services:\n  i:\n    image: alpine@%s\n    volumes:\n      - ./out:/x\n" % DIG,
+                  "deep/er/.keep": ""})
+    os.symlink(tgt, os.path.join(h, "pr3", "deep", "er", "out"))
+    walker_all("project-relative: an include's paths also resolve from its project_directory", "pr3")
+    files("pr4", {"compose.yaml": SVC + "    volumes:\n      - ./data:/d\n"})
+    walker_all("project-relative control: ./data in the first file stays inside", "pr4", want=False)
+    # 2. runtime variables in the values the gate interprets
+    for k, (what, text) in enumerate([
+            ("volumes_from: ${X}", SVC + "    volumes_from:\n      - ${X}\n"),
+            ("privileged: ${P:-false}", SVC + "    privileged: ${P:-false}\n"),
+            ("network_mode: service:${S}", SVC + "    network_mode: service:${S}\n"),
+            ("a volume name: ${N}", SVC + "    volumes:\n      - d:/d\nvolumes:\n  d:\n    name: ${N}\n"),
+            ("a long mount type: ${T}", SVC + "    volumes:\n      - type: ${T}\n        source: d\n        target: /d\n"
+                                           "volumes:\n  d:\n"),
+            ("a named volume ${V}x in short syntax", SVC + "    volumes:\n      - x${V}:/d\n"),
+            ("cap_add: [${C}]", SVC + "    cap_add:\n      - ${C}\n"),
+            ("a network name: ${N}", SVC + "networks:\n  default:\n    name: ${N}\n")]):
+        files("rt%d" % k, {"compose.yaml": text})
+        walker_all("runtime variable: %s" % what, "rt%d" % k)
+    files("rtc", {"compose.yaml": SVC + "    environment:\n      A: ${A:-1}\n"})
+    walker_all("runtime variable control: environment values may interpolate", "rtc", want=False)
+    for cmd in ("docker run --network $NET alpine", "docker run --privileged=$P alpine",
+                "docker run --privileged=yes alpine", "docker run --ipc=$I alpine", "docker run --cap-add $C alpine",
+                "docker compose -p moadixfx-h-test exec --privileged=$P app sh"):
+        both("runtime variable", cmd)
+    # 3. subcommand and option parsing
+    files("hid", {"evil.yaml": SVC + "    privileged: true\n"})
+    for cmd in ("docker buildx b %s/.ssh" % OUT, "docker buildx --builder remote build .",
+                "docker compose -p moadixfx-h-test -fhid/evil.yaml up -d",
+                "docker compose -p moadixfx-h-test -f=hid/evil.yaml up -d",
+                "docker compose -p moadixfx-h-test up -d -f hid/evil.yaml",
+                "docker compose -p moadixfx-h-test up -d --file=hid/evil.yaml",
+                "docker compose -p moadixfx-h-test down -v -p %s" % P,
+                "docker compose -p moadixfx-h-test stop --project-name %s" % P,
+                "docker compose -p moadixfx-h-test ps -p%s" % P,
+                "docker compose -p moadixfx-h-test up --env-file %s/.env" % OUT,
+                "docker compose --frobnicate -p moadixfx-h-test up -d",
+                "docker compose -pmoadixfx-h-test -f %s/compose.yaml up -d" % OUT):
+        both("parsing", cmd)
+    for cmd in ("docker compose -p moadixfx-h-test logs -f app", "docker compose -p moadixfx-h-test logs -ft app",
+                "docker compose -p moadixfx-h-test run --rm -p 8080:80 app true",
+                "docker compose -pmoadixfx-h-test up -d", "docker compose --dry-run -p moadixfx-h-test up -d",
+                "docker buildx b -t x ."):
+        both("parsing control", cmd, want=False)
+    from gate import stack
+    for what, start in (("-f after up", "up -d --build --wait -f evil.yaml"), ("-p after up", "up -d -p other"),
+                        ("--env-file after up", "up -d --env-file other.env")):
+        argv = ["docker", "compose", "-p", "moadixfx-h"] + start.split()
+        try:
+            stack._compose(argv, "stack.start", "moadixfx-h", "start")
+            got = None
+        except stack.SpecError as e:
+            got = str(e)
+        record(G, "parsing: the stack spec refuses a Compose global option after the subcommand (%s)" % what,
+               got is not None, got)
+    # 4. quoted option lists (Docker reads --mount, --output, --secret and --cache-* as CSV, keys in any case)
+    for cmd in ("docker build --output 'type=local,\"dest=%s\"' ." % OUT,
+                "docker build --secret 'id=k,\"src=%s/.aws/credentials\"' ." % OUT,
+                "docker build --secret id=k,SRC=%s/.aws/credentials ." % OUT,
+                "docker build --cache-to 'type=local,\"dest=%s\"' ." % OUT,
+                "docker build --cache-from 'type=local,\"src=%s\"' ." % OUT,
+                "docker run --mount 'type=bind,\"src=%s\",dst=/h' alpine" % OUT,
+                "docker run --mount 'type=volume,\"volume-opt=device=%s\",dst=/d' alpine" % OUT,
+                "docker run --mount 'TYPE=bind,SRC=%s,DST=/h' alpine" % OUT,
+                "docker run -v '\"%s\":/h' alpine" % OUT):
+        both("quoted option list", cmd)
+    for cmd in ("docker build --output type=local,dest=./out .", "docker build --secret id=npm,src=./.npmrc .",
+                "docker run --mount 'type=bind,\"src=./api/src\",dst=/s' alpine"):
+        both("quoted option list control", cmd, want=False)
+    files("q1", {"compose.yaml": SVC + "    volumes:\n      - '\"%s\":/h'\n" % OUT})
+    walker_all("quoted option list: a quoted Compose volume source", "q1")
+    files("q2", {"compose.yaml": SVC + "    volumes: %s:/h\n" % OUT})
+    walker_all("list type: volumes written as one string", "q2")
+    files("q3", {"compose.yaml": SVC + "    cap_add: SYS_ADMIN\n"})
+    walker_all("list type: cap_add written as one string", "q3")
+    # 5. BOM
+    for k, (what, envtext) in enumerate([("a BOM before COMPOSE_FILE in .env", BOM + "COMPOSE_FILE=hid.yaml\n"),
+                                         ("a BOM and spaces before COMPOSE_FILE", BOM + "  COMPOSE_FILE: hid.yaml\n")]):
+        files("bom%d" % k, {"compose.yaml": SVC, "hid.yaml": SVC + "    privileged: true\n", ".env": envtext})
+        d = os.path.join(h, "bom%d" % k)
+        both("BOM: %s" % what, "docker compose -p moadixfx-h-test up -d", cwd=d)
+        s = pin(d, [], "moadixfx-h")
+        record(G, "BOM: %s: the stack pin refuses too" % what, s is not None and "COMPOSE_FILE" in s, s)
+    files("bomc", {"compose.yaml": BOM + SVC + "    privileged: true\n"})
+    walker_all("BOM: a Compose file that starts with a BOM is still read and checked", "bomc")
+    files("bomok", {"compose.yaml": BOM + SVC})
+    walker_all("BOM control: a plain Compose file that starts with a BOM is read", "bomok", want=False)
+    files("bomk", {"compose.yaml": SVC + "    " + BOM + "privileged: true\n"})
+    walker_all("BOM: one inside a key", "bomk")
+    # 6. read-only values (the drill's isolation)
+    base = "services:\n  db:\n    image: postgres@%s\n    volumes:\n" % DIG
+    for k, (what, vol) in enumerate([
+            ('read_only: "false"', "      - type: bind\n        source: ./data\n        target: /d\n"
+                                   "        read_only: \"false\"\n"),
+            ("read_only: no", "      - type: bind\n        source: ./data\n        target: /d\n        read_only: no\n"),
+            ("read_only: ${RO}", "      - type: bind\n        source: ./data\n        target: /d\n"
+                                 "        read_only: ${RO}\n"),
+            ("short syntax :rw,ro", "      - ./data:/d:rw,ro\n"),
+            ("short syntax :z (no ro)", "      - ./data:/d:z\n"),
+            ("network_mode: bridge (the default bridge is shared)", "      - ./init:/i:ro\n    network_mode: bridge\n")]):
+        files("ro%d" % k, {"compose.yaml": base + vol, "init/01.sql": "x\n"})
+        s = pin(os.path.join(h, "ro%d" % k), ["compose.yaml"], "moadixfx-h", backup=True)
+        record(G, "read-only and isolation: a stack with backup roles and %s is refused" % what, s is not None, s)
+    for k, (what, vol) in enumerate([("read_only: true", "      - type: bind\n        source: ./init\n        target: /i\n"
+                                                         "        read_only: true\n"),
+                                     ('read_only: "true"', "      - type: bind\n        source: ./init\n"
+                                                           "        target: /i\n        read_only: \"true\"\n"),
+                                     ("short syntax :ro,z", "      - ./init:/i:ro,z\n")]):
+        files("rok%d" % k, {"compose.yaml": base + vol, "init/01.sql": "x\n"})
+        s = pin(os.path.join(h, "rok%d" % k), ["compose.yaml"], "moadixfx-h", backup=True)
+        record(G, "read-only control: %s counts as read-only" % what, s is None, s)
+    # 7. the live stack's networks
+    for cmd in ("docker run --rm --network %s alpine true" % LN, "docker run --rm --net=%s alpine true" % LN,
+                "docker run --rm --network shopnet alpine true", "docker create --network %s alpine" % LN,
+                "docker network connect %s moadixfx-h-test-app-1" % LN,
+                "docker network connect moadixfx-h-test_default %s-db-1" % P,
+                "docker network disconnect %s %s-db-1" % (LN, P), "docker network rm %s" % LN,
+                "docker network prune -f", "docker compose -p moadixfx-h-test run --rm app true"):
+        if "compose" in cmd:
+            continue
+        both("live network", cmd)
+    files("ln1", {"compose.yaml": SVC + "networks:\n  default:\n    name: %s\n" % LN})
+    both("live network: a Compose file that names the live network (mainguard knows no live set)",
+         "docker compose -p moadixfx-h-test -f ln1/compose.yaml up -d")
+    files("ln2", {"compose.yaml": SVC + "networks:\n  default:\n    external: true\n    name: shopnet\n"})
+    both("live network: a Compose file that joins a live fixed-name network as external",
+         "docker compose -p moadixfx-h-test -f ln2/compose.yaml up -d")
+    for cmd in ("docker network connect %s moadixfx-h-test-app-1" % ("c3" * 6), "docker run --network=c3c3c3 alpine"):
+        both("live network: by ID prefix", cmd)
+    # ------------------------------------------------ the advisor review of df537df: its own nine cases
+    def layers(name, cmd, cwd=None, want=True):
+        cwd = cwd or h
+        m, g, (hd, hwhy) = module(cwd, cmd), guard(cwd, cmd), R.bash(cwd, cmd)
+        if want:
+            record(G, "review %s: refused (destroy: %s, mainguard: %s, hook: %s): %s" % (
+                name, "yes" if m else "no", "yes" if g else "no", "yes" if hd == "deny" else "no", cmd),
+                (m is not None or g is not None) and hd == "deny", "destroy: %s | mainguard: %s | hook: %s" % (m, g, hwhy))
+        else:
+            record(G, "review %s control: still allowed: %s" % (name, cmd), m is None and g is None and hd != "deny",
+                   "destroy: %s | mainguard: %s | hook: %s" % (m, g, hwhy))
+
+    # 1. --project-directory . with a deep file: ../opstate is the fixture's operator state from the project
+    # directory (h), and h/a/b/opstate (inside) from the file's own folder
+    files("a/b/c", {"c.yaml": SVC + "    volumes:\n      - ../opstate:/x\n"})
+    record(G, "review 1: the target ../opstate from the project directory is the fixture's own operator state",
+           os.path.realpath(os.path.join(h, "..", "opstate")) == tgt, tgt)
+    layers("1 (project directory)", "docker compose -p moadixfx-h-test --project-directory . -f a/b/c/c.yaml up -d")
+    layers("1 (first file's folder)", "docker compose -p moadixfx-h-test -f a/b/c/c.yaml up -d", want=False)
+    # 2. values known only at run time
+    for k, vol in enumerate(("${X}", "`x`", "${X:-/d}", "$X")):
+        files("rv%d" % k, {"compose.yaml": SVC + "    volumes:\n      - \"%s\"\n" % vol})
+        walker_all("review 2: a short volume that is just %s" % vol, "rv%d" % k)
+    for cmd in ("docker run -v $X alpine", "docker run $X alpine", "docker run -e A=$B alpine",
+                "docker run --mount type=bind,src=$X,dst=/d alpine", "docker run --name `id -u` alpine",
+                "docker create $X alpine", "docker compose -p moadixfx-h-test run --rm $S true"):
+        layers("2", cmd)
+    for cmd in ("docker run --rm -v \"$PWD/tests\":/t alpine ls /t", "docker run --rm alpine echo $HOME",
+                "docker run --rm --mount type=bind,src=$PWD/tests,dst=/t alpine ls /t",
+                "docker run --rm -v \"${PWD}/tests\":/w alpine ls /w"):
+        layers("2 ($PWD approved: start of the path, typed alone)", cmd, want=False)
+    for cmd in ("true && docker run --rm -v \"$PWD/tests\":/t alpine ls /t",
+                "docker run --rm -v /tmp:\"$PWD\" alpine true", "docker run --rm -v \"$PWD/../../../../..\":/h alpine true",
+                "docker run --rm -v \"x$PWD\":/h alpine true", "docker run --rm -w \"$PWD\" alpine true",
+                "docker run --rm --mount type=bind,src=/tmp,dst=$PWD alpine true"):
+        layers("2 ($PWD not at the start, not alone, or resolving outside)", cmd)
+    # 3. buildx b
+    layers("3", "docker buildx b %s/.ssh" % OUT)
+    layers("3", "docker buildx b -t x .", want=False)
+    # 4. every Compose subcommand's flags
+    for cmd in ("config -o %s/m.yaml" % OUT, "config --output=%s/m.yaml" % OUT, "config --lock-image-digests",
+                "export -o %s/c.tar app" % OUT, "commit --frobnicate app", "build --builder remote",
+                "build --ssh default", "build --secret id=k", "up -d --frobnicate", "logs --output x app",
+                "pull --policy $P"):
+        layers("4", "docker compose -p moadixfx-h-test " + cmd)
+    for cmd in ("config -q", "config -o ./model.yaml", "build --no-cache", "logs -f app", "rm -f app",
+                "version --short", "up -d --build --wait", "ps --status running --services", "down --remove-orphans",
+                "commit -p app"):
+        layers("4", "docker compose -p moadixfx-h-test " + cmd, want=False)
+    # 5. save and export through the shared parser
+    for cmd in ("docker save -qo %s/f alpine" % OUT, "docker save -o%s/f alpine" % OUT,
+                "docker save --output=%s/f alpine" % OUT, "docker image save -o %s/f alpine" % OUT,
+                "docker container export -o %s/f c1" % OUT, "docker export --output %s/f c1" % OUT):
+        layers("5", cmd)
+    layers("5", "docker save -o ./alpine.tar alpine", want=False)
+    # 6. CSV lists (the shell removes these quotes; the single-quoted forms are above)
+    layers("6", "docker build --output type=local,\"dest=%s\" ." % OUT)
+    # 9. joining a live stack's network or container
+    for cmd in ("docker run --network container:%s-db-1 alpine" % P, "docker run --net=container:ab117 alpine",
+                "docker run --network host alpine", "docker run --network %s alpine" % LN,
+                "docker network connect %s moadixfx-h-test-app-1" % LN):
+        layers("9", cmd)
+    layers("9", "docker run --network container:moadixfx-h-test-app-1 alpine", want=False)
+    for cmd in ("docker run --rm --network moadixfx-h-test_default alpine true",
+                "docker network create moadixfx-h-test_extra", "docker network ls"):
+        both("live network control", cmd, want=False)
+
+
+GROUPS = {"isolation": test_isolation, "allowlist": test_allowlist, "hardening": test_hardening}
 
 if __name__ == "__main__":
     HERE = os.path.dirname(os.path.realpath(__file__))

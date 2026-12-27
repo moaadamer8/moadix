@@ -29,10 +29,12 @@ cannot answer, every destructive command is refused: the hook cannot tell a live
 
 check(a, cwd, cmd) returns the refusal or None. It never raises (the hook treats an error as a refusal anyway).
 """
+import csv
 import os
 import re
 import subprocess
 import tempfile
+import unicodedata
 
 from . import livestacks
 
@@ -42,7 +44,11 @@ COMPOSE_DESTROY = {"down", "rm", "stop", "kill", "up", "create", "run", "restart
                    "scale", "watch"}
 COMPOSE_CREATES = {"up", "create", "run", "start", "restart", "watch", "scale"}
 CONTAINER_DESTROY = {"rm", "kill", "stop", "restart", "update", "rename", "pause", "unpause", "start"}
-PRUNE = {"system", "volume", "container"}
+NETWORK_FLAGS = {"connect": {"--alias": "v", "--driver-opt": "v", "--gw-priority": "v", "--ip": "v", "--ip6": "v",
+                             "--link": "v", "--link-local-ip": "v", "--help": "b"},
+                 "disconnect": {"--force": "b", "--help": "b"}, "rm": {"--force": "b", "--help": "b"}}
+NETWORK_SHORT = {"f": "--force"}
+PRUNE = {"system", "volume", "container", "network"}
 DOCKER_GLOBAL_VALUE = {"-H", "--host", "--context", "-c", "--config", "-l", "--log-level", "--tlscacert",
                        "--tlscert", "--tlskey"}
 COMPOSE_GLOBAL_VALUE = {"-p", "--project-name", "-f", "--file", "--profile", "--env-file", "--project-directory",
@@ -64,8 +70,10 @@ class _Docker(object):
         self.projects = projects
         self.asked = False
         self.down = None
-        self.containers = []  # (id, [names], project label)
+        self.containers = []  # (id, [names], project label, [networks])
         self.volumes = []  # (name, project label)
+        self.networks = None  # [(name, id, project label)], asked only when a command names a network
+        self.cwd = "/"
 
     def ask(self):
         if self.asked:
@@ -81,7 +89,8 @@ class _Docker(object):
             os.makedirs(cwd, mode=0o700, exist_ok=True)
         except OSError:
             cwd = "/"
-        fmt_c = "{{.ID}}\t{{.Names}}\t{{.Label \"%s\"}}" % LABEL
+        self.cwd = cwd
+        fmt_c = "{{.ID}}\t{{.Names}}\t{{.Label \"%s\"}}\t{{.Networks}}" % LABEL
         fmt_v = "{{.Name}}\t{{.Label \"%s\"}}" % LABEL
         try:
             c = subprocess.run([exe, "ps", "-a", "--no-trunc", "--format", fmt_c], capture_output=True, text=True,
@@ -98,7 +107,9 @@ class _Docker(object):
             parts = ln.split("\t")
             if len(parts) >= 2 and parts[0]:
                 self.containers.append((parts[0].strip(), [n.strip().lstrip("/") for n in parts[1].split(",")],
-                                        (parts[2] if len(parts) > 2 else "").strip()))
+                                        (parts[2] if len(parts) > 2 else "").strip(),
+                                        [n.strip() for n in (parts[3] if len(parts) > 3 else "").split(",")
+                                         if n.strip()]))
         for ln in v.stdout.splitlines():
             parts = ln.split("\t")
             if parts and parts[0]:
@@ -119,6 +130,43 @@ class _Docker(object):
         if live:
             return True, "%s is a prefix of the ID of the live stack %s's container %s" % (op, live[0][2],
                                                                                          live[0][1][0])
+        return False, ""
+
+    def live_network(self, op):
+        """(live?, why): a network a live stack's container is on, or one labelled with a live project. Docker
+        resolves a full ID, then a name, then an ID prefix (advisor review of df537df: the live network)."""
+        self.ask()
+        if not self.down and self.networks is None:
+            self.networks = []
+            exe = _docker_exe()
+            env = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin:" + os.path.dirname(exe or "/usr/bin/docker"),
+                   "HOME": os.path.expanduser("~")}
+            try:
+                n = subprocess.run([exe, "network", "ls", "--no-trunc", "--format",
+                                    "{{.Name}}\t{{.ID}}\t{{.Label \"%s\"}}" % LABEL], capture_output=True, text=True,
+                                   timeout=5, env=env, cwd=self.cwd, stdin=subprocess.DEVNULL)
+                if n.returncode != 0:
+                    self.down = (n.stderr or "exit %s" % n.returncode).strip()[:160]
+                else:
+                    for ln in n.stdout.splitlines():
+                        parts = ln.split("\t")
+                        if parts and parts[0]:
+                            self.networks.append((parts[0].strip(), (parts[1] if len(parts) > 1 else "").strip(),
+                                                  (parts[2] if len(parts) > 2 else "").strip()))
+            except (OSError, subprocess.SubprocessError, TypeError) as e:
+                self.down = type(e).__name__
+        if self.down:
+            return True, "Docker did not answer the hook's question (%s), so it cannot tell a live network from a " \
+                         "test one" % self.down
+        names = {op}
+        for name, nid, label in self.networks:
+            if op in (name, nid) or (re.match(r"^[0-9a-f]{3,}$", op) and nid.startswith(op)):
+                names.add(name)
+                if label in self.projects:
+                    return True, "%s belongs to the live stack %s (its label)" % (op, label)
+        for c in self.containers:
+            if c[2] in self.projects and names & set(c[3] if len(c) > 3 else []):
+                return True, "the live stack %s's container %s is on %s" % (c[2], c[1][0], op)
         return False, ""
 
     def live_volume(self, op):
@@ -173,6 +221,10 @@ class Live(object):
         return bool(self.base)
 
     def name_volume(self, op):
+        return any(rx.match(op) for rx in self.vol_rx)
+
+    def name_network(self, op):
+        """Compose names a project's networks <project>_<name>, as it names volumes."""
         return any(rx.match(op) for rx in self.vol_rx)
 
 
@@ -243,27 +295,67 @@ def _split_docker(verb, args):
     return rest, bool(rest) and rest[0] == "compose"
 
 
+COMPOSE_GLOBAL_FLAGS = {"--project-name": "v", "--file": "v", "--profile": "v", "--env-file": "v",
+                        "--project-directory": "v", "--ansi": "v", "--progress": "v", "--parallel": "v",
+                        "--dry-run": "b", "--compatibility": "b", "--all-resources": "b", "--help": "b",
+                        "--verbose": "b", "--no-ansi": "b"}
+COMPOSE_GLOBAL_SHORT = {"p": "--project-name", "f": "--file"}
+# Compose's global options are persistent: they are also read after the subcommand. Only these subcommands define
+# a short -f or -p of their own (logs -f is --follow, run -p is --publish).
+LATE_LONG = {"--file", "--project-name", "--env-file", "--project-directory", "--profile"}
+LATE_LOCAL = {"run": {"p"}}  # and every subcommand whose own flag list has -f or -p (COMPOSE_SUB_SHORT)
+
+
+def _compose_globals(argv):
+    """([(flag, value)], subcommand, its args) of `compose ...`, or ComposeUnknown for an option the gate does not
+    know (advisor review of df537df: -fX and -pX were not read, so an attached file or project went unseen)."""
+    try:
+        got, ops = _parse("docker compose", list(argv[1:]), COMPOSE_GLOBAL_FLAGS, COMPOSE_GLOBAL_SHORT,
+                          interspersed=False)
+    except DockerRefused as e:
+        raise ComposeUnknown(str(e)) from None
+    return got, (ops[0] if ops else ""), ops[1:]
+
+
+def late_compose_globals(sub, args):
+    """The reason a Compose global option comes after the subcommand, or None. Compose reads -f, -p, --env-file,
+    --project-directory and --profile there too, so `-p test down -p live` acts on the live project."""
+    for t in args:
+        if t == "--":
+            break
+        if not t.startswith("-") and sub in ("exec", "run"):
+            break  # the service, then the command run in it: Compose stops reading its options there
+        if t.startswith("--"):
+            if t.split("=", 1)[0] in LATE_LONG:
+                return ("docker compose %s %s: put Compose's global options (-f, -p, --env-file, --project-directory, "
+                        "--profile) before the subcommand; after it they are read too, and the gate checks only one "
+                        "place" % (sub, t))
+        elif t.startswith("-") and t != "-":
+            for c in t[1:]:
+                if c in "pf" and c not in LATE_LOCAL.get(sub, set()) and c not in COMPOSE_SUB_SHORT.get(sub, {}):
+                    return ("docker compose %s %s: -%s after the subcommand is Compose's global -%s (%s); put it "
+                            "before the subcommand" % (sub, t, c, c, "the project" if c == "p" else "a Compose file"))
+                if not c.isalpha():
+                    break  # an attached value (-t10)
+    return None
+
+
 def _compose_parts(argv, env):
-    """(project or None, computed?, subcommand, sub args, files, project dir) of `compose ...`."""
-    i, proj, files, pdir = 1, None, [], None
-    while i < len(argv) and argv[i].startswith("-"):
-        name, eq, val = argv[i].partition("=")
-        if name in COMPOSE_GLOBAL_VALUE:
-            if not eq and i + 1 < len(argv):
-                val = argv[i + 1]
-                i += 1
-            if name in ("-p", "--project-name"):
-                proj = val
-            elif name in ("-f", "--file"):
-                files.append(val)
-            elif name == "--project-directory":
-                pdir = val
-        i += 1
-    sub = argv[i] if i < len(argv) else ""
+    """(project or None, computed?, subcommand, sub args, files, project dir) of `compose ...`. ComposeUnknown for
+    an unknown global option."""
+    got, sub, rest = _compose_globals(argv)
+    proj, files, pdir = None, [], None
+    for n, v in got:
+        if n == "--project-name":
+            proj = str(v)
+        elif n == "--file":
+            files.append(str(v))
+        elif n == "--project-directory":
+            pdir = str(v)
     if proj is None and env.get("COMPOSE_PROJECT_NAME"):
         proj = env["COMPOSE_PROJECT_NAME"]
     computed = proj is not None and bool(re.search(r"[$`]", proj))
-    return proj, computed, sub, argv[i + 1:], files, pdir
+    return proj, computed, sub, rest, files, pdir
 
 
 DEFAULT_FILES = (("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"),
@@ -273,16 +365,11 @@ DEFAULT_FILES = (("compose.yaml", "compose.yml", "docker-compose.yaml", "docker-
 
 def _compose_env_files(argv):
     """The --env-file values of `compose ...` (they replace the project directory's .env)."""
-    out, i = [], 1
-    while i < len(argv) and argv[i].startswith("-"):
-        name, eq, val = argv[i].partition("=")
-        if name in COMPOSE_GLOBAL_VALUE and not eq and i + 1 < len(argv):
-            val = argv[i + 1]
-            i += 1
-        if name == "--env-file":
-            out.append(val)
-        i += 1
-    return out
+    try:
+        got, _sub, _rest = _compose_globals(argv)
+    except ComposeUnknown:
+        return []
+    return [str(v) for n, v in got if n == "--env-file"]
 
 
 def _env_vars(p):
@@ -314,6 +401,8 @@ def compose_file_setting(p):
     try:
         with open(p, encoding="utf-8", errors="replace") as f:
             for n, line in enumerate(f, 1):
+                # advisor review of df537df: a BOM (or another invisible format character) before the name hid it
+                line = "".join(c for c in line if unicodedata.category(c) != "Cf")
                 m = COMPOSE_SETTING.match(line)
                 if m:
                     return n, m.group(1)
@@ -504,6 +593,13 @@ def load_compose(p):
             text = f.read()
     except (OSError, UnicodeDecodeError) as e:
         return None, "%s cannot be read (%s)" % (name, e.__class__.__name__)
+    if text.startswith("\ufeff"):
+        text = text[1:]  # YAML readers skip a leading byte order mark (advisor review of df537df)
+    for n, line in enumerate(text.split("\n"), 1):
+        hid = [c for c in line if unicodedata.category(c) == "Cf"]
+        if hid:
+            return None, ("%s line %d holds an invisible character (U+%04X), so what Compose reads is not what the "
+                          "file shows" % (name, n, ord(hid[0])))
     bad = _unmodelled(text)
     if bad:
         return None, "%s line %d uses %s, which the gate's Compose reader does not model" % (name, bad[0], bad[1])
@@ -524,15 +620,24 @@ def compose_refusal(why):
             "YAML (no anchors, merge keys, tags or flow mappings)" % why)
 
 
-def _compose_file_reason(paths, ccwd, root, live, proj, services=True):
+def _compose_file_reason(paths, ccwd, root, live, proj, services=True, pdir=None):
     """Refusal for the Compose files a command of a project that is not live would use, or None. 0.11 advisor review
     of 8fd2039: the shared walker (gate/composewalk.py) checks every file, included and extended ones too, against
     the allowlist; then the live set: a volume that is a live stack's (by name, or external)."""
     from . import composewalk
     try:
-        m = composewalk.walk(paths, _allowed_roots(root, ccwd))
+        m = composewalk.walk(paths, _allowed_roots(root, ccwd), project_dir=pdir)
     except composewalk.Refused as e:
         return str(e)
+    for path, key, spec in m.top("networks"):
+        name = str(spec.get("name") or (key if spec.get("external") else ""))
+        ext = spec.get("external")
+        if isinstance(ext, dict) and ext.get("name"):
+            name = str(ext["name"])
+        if name and live and name not in ("bridge", "none", "default") and (
+                live.name_network(name) or live.docker.live_network(name)[0]):
+            return ("%s declares the live network %s (network %s); project %s's containers would reach the live "
+                    "stack's database there" % (os.path.relpath(path, ccwd or "/"), name, key, proj or "(unnamed)"))
     for path, key, spec in m.top("volumes"):
         name = str(spec.get("name") or (key if spec.get("external") else ""))
         ext = spec.get("external")
@@ -595,6 +700,8 @@ LOAD_FLAGS = {"--input": "v", "--quiet": "b", "--platform": "v", "--help": "b"}
 LOAD_SHORT = {"i": "--input", "q": "--quiet"}
 IMPORT_FLAGS = {"--change": "v", "--message": "v", "--platform": "v", "--help": "b"}
 IMPORT_SHORT = {"c": "--change", "m": "--message"}
+SAVE_FLAGS = {"--output": "v", "--platform": "v", "--help": "b"}
+EXPORT_FLAGS = {"--output": "v", "--help": "b"}
 COMPOSE_RUN_FLAGS = {
     "--build": "b", "--detach": "b", "--interactive": "b", "--tty": "b", "--no-TTY": "b", "--no-deps": "b",
     "--rm": "b", "--service-ports": "b", "--use-aliases": "b", "--quiet": "b", "--quiet-pull": "b",
@@ -610,11 +717,79 @@ COMPOSE_EXEC_SHORT = {"d": "--detach", "i": "--interactive", "t": "--tty", "T": 
                       "u": "--user", "w": "--workdir"}
 COMPOSE_CP_FLAGS = {"--archive": "b", "--follow-link": "b", "--all": "b", "--help": "b", "--index": "v"}
 COMPOSE_CP_SHORT = {"a": "--archive", "L": "--follow-link"}
+# advisor review of df537df (point 4): every Compose subcommand the guard allows has a flag list; a flag that is not
+# listed is refused. R: refused with the reason given.
+_H = {"--help": "b"}
+COMPOSE_SUB_FLAGS = {
+    "up": dict(_H, **{"--detach": "b", "--build": "b", "--no-build": "b", "--wait": "b", "--wait-timeout": "v",
+                      "--force-recreate": "b", "--no-recreate": "b", "--no-deps": "b", "--remove-orphans": "b",
+                      "--abort-on-container-exit": "b", "--abort-on-container-failure": "b", "--exit-code-from": "v",
+                      "--attach": "v", "--attach-dependencies": "b", "--no-attach": "v", "--no-color": "b",
+                      "--no-log-prefix": "b", "--no-start": "b", "--pull": "v", "--quiet-pull": "b",
+                      "--quiet-build": "b", "--renew-anon-volumes": "b", "--scale": "v", "--timeout": "v",
+                      "--timestamps": "b", "--always-recreate-deps": "b", "--menu": "b", "--watch": "b", "--yes": "b"}),
+    "down": dict(_H, **{"--remove-orphans": "b", "--rmi": "v", "--timeout": "v", "--volumes": "b"}),
+    "ps": dict(_H, **{"--all": "b", "--filter": "v", "--format": "v", "--no-trunc": "b", "--orphans": "b",
+                      "--quiet": "b", "--services": "b", "--status": "v"}),
+    "logs": dict(_H, **{"--follow": "b", "--index": "v", "--no-color": "b", "--no-log-prefix": "b", "--since": "v",
+                        "--tail": "v", "--timestamps": "b", "--until": "v"}),
+    "build": dict(_H, **{"--build-arg": "v", "--check": "b", "--memory": "v", "--no-cache": "b", "--print": "b",
+                         "--provenance": "v", "--pull": "b", "--push": "b", "--quiet": "b", "--sbom": "v",
+                         "--with-dependencies": "b", "--builder": "R", "--ssh": "R", "--secret": "R"}),
+    "config": dict(_H, **{"--environment": "b", "--format": "v", "--hash": "v", "--images": "b", "--models": "b",
+                          "--networks": "b", "--no-consistency": "b", "--no-env-resolution": "b",
+                          "--no-interpolate": "b", "--no-normalize": "b", "--no-path-resolution": "b",
+                          "--output": "v", "--profiles": "b", "--quiet": "b", "--resolve-image-digests": "b",
+                          "--services": "b", "--variables": "b", "--volumes": "b", "--lock-image-digests": "R"}),
+    "pull": dict(_H, **{"--ignore-buildable": "b", "--ignore-pull-failures": "b", "--include-deps": "b",
+                        "--policy": "v", "--quiet": "b"}),
+    "push": dict(_H, **{"--ignore-push-failures": "b", "--include-deps": "b", "--quiet": "b"}),
+    "stop": dict(_H, **{"--timeout": "v"}),
+    "start": dict(_H, **{"--wait": "b", "--wait-timeout": "v"}),
+    "restart": dict(_H, **{"--no-deps": "b", "--timeout": "v"}),
+    "images": dict(_H, **{"--format": "v", "--quiet": "b"}),
+    "top": dict(_H),
+    "port": dict(_H, **{"--index": "v", "--protocol": "v"}),
+    "ls": dict(_H, **{"--all": "b", "--filter": "v", "--format": "v", "--quiet": "b"}),
+    "version": dict(_H, **{"--format": "v", "--short": "b"}),
+    "create": dict(_H, **{"--build": "b", "--force-recreate": "b", "--no-build": "b", "--no-recreate": "b",
+                          "--pull": "v", "--quiet-pull": "b", "--remove-orphans": "b", "--scale": "v", "--yes": "b"}),
+    "rm": dict(_H, **{"--force": "b", "--stop": "b", "--volumes": "b"}),
+    "kill": dict(_H, **{"--remove-orphans": "b", "--signal": "v"}),
+    "pause": dict(_H), "unpause": dict(_H),
+    "wait": dict(_H, **{"--down-project": "b"}),
+    "events": dict(_H, **{"--json": "b", "--since": "v", "--until": "v"}),
+    "attach": dict(_H, **{"--detach-keys": "v", "--index": "v", "--no-stdin": "b", "--sig-proxy": "b"}),
+    "scale": dict(_H, **{"--no-deps": "b"}),
+    "stats": dict(_H, **{"--all": "b", "--format": "v", "--no-stream": "b", "--no-trunc": "b"}),
+    "watch": dict(_H, **{"--no-up": "b", "--prune": "b", "--quiet": "b"}),
+    "volumes": dict(_H, **{"--format": "v", "--quiet": "b"}),
+    "commit": dict(_H, **{"--author": "v", "--change": "v", "--index": "v", "--message": "v", "--pause": "b"}),
+    "export": dict(_H, **{"--index": "v", "--output": "v"}),
+}
+COMPOSE_SUB_SHORT = {
+    "up": {"d": "--detach", "t": "--timeout", "V": "--renew-anon-volumes", "w": "--watch", "y": "--yes"},
+    "down": {"t": "--timeout", "v": "--volumes"}, "ps": {"a": "--all", "q": "--quiet"},
+    "logs": {"f": "--follow", "n": "--tail", "t": "--timestamps"}, "build": {"m": "--memory", "q": "--quiet"},
+    "config": {"o": "--output", "q": "--quiet"}, "pull": {"q": "--quiet"}, "push": {"q": "--quiet"},
+    "stop": {"t": "--timeout"}, "restart": {"t": "--timeout"}, "images": {"q": "--quiet"},
+    "ls": {"a": "--all", "q": "--quiet"}, "version": {"f": "--format"}, "create": {"y": "--yes"},
+    "rm": {"f": "--force", "s": "--stop", "v": "--volumes"}, "kill": {"s": "--signal"}, "stats": {"a": "--all"},
+    "volumes": {"q": "--quiet"}, "commit": {"a": "--author", "c": "--change", "m": "--message", "p": "--pause"},
+    "export": {"o": "--output"},
+}
+COMPOSE_REFUSED_FLAG = {
+    "--builder": "selects a builder the gate does not know (a remote one builds elsewhere, with your files)",
+    "--ssh": "forwards your SSH agent into the build",
+    "--secret": "gives the build a host file the gate does not check",
+    "--lock-image-digests": "asks the registries for every image and writes the digests into the model",
+}
 MOUNT_KEYS = {"type", "source", "src", "target", "destination", "dst", "readonly", "ro", "consistency",
               "bind-propagation", "bind-recursive", "bind-nonrecursive", "volume-nocopy", "volume-subpath",
               "tmpfs-size", "tmpfs-mode"}
 DEFAULT_CAPS = {"CHOWN", "DAC_OVERRIDE", "FSETID", "FOWNER", "MKNOD", "NET_RAW", "SETGID", "SETUID", "SETFCAP",
                 "SETPCAP", "NET_BIND_SERVICE", "SYS_CHROOT", "KILL", "AUDIT_WRITE"}
+VOLUME_NAME = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 URL_CONTEXT = re.compile(r"^(?:https?://|git@|git://|github\.com/|docker-image://|oci-layout://|target:)")
 
 
@@ -673,26 +848,69 @@ def _parse(what, args, flags, short, interspersed=True):
     return got, ops
 
 
-def _flat_flags(args, names):
-    """(flag, value) of the named value flags in `-o x`, `-o=x`, `-ox` and `--output=x` forms (save, export)."""
-    out = []
-    for j, t in enumerate(args):
-        for n in names:
-            if t == n and j + 1 < len(args):
-                out.append((n, args[j + 1]))
-            elif t.startswith(n + "="):
-                out.append((n, t.split("=", 1)[1]))
-            elif len(n) == 2 and t.startswith(n) and len(t) > 2:
-                out.append((n, t[2:]))
-    return out
-
-
 def _vals(got, *names):
     return [str(v) for n, v in got if n in names]
 
 
+FALSE_LITERALS = {"0", "f", "F", "false", "FALSE", "False"}  # Go's strconv.ParseBool
+
+
 def _true(v):
-    return v is True or str(v).lower() in ("true", "1", "yes")
+    """A boolean flag's value counts as true unless it is literally false (advisor review of df537df:
+    --privileged=$P or =yes passed as false)."""
+    return not (v is False or str(v) in FALSE_LITERALS)
+
+
+PWD_FLAGS = {"--volume", "--env-file", "--label-file", "--env-from-file"}
+PWD_START = re.compile(r"^(?:\$PWD|\$\{PWD\}|\$\(pwd\)|`pwd`)(?=/|:|$)")
+_alone = [False]  # set by check(): the command line is this one docker command, run in the hook's folder
+
+
+def _pwd_start(flag, v):
+    """v with a leading $PWD read as ".", when the operator approved it (advisor review of df537df): only at the
+    start of a host path (-v's source, --mount's src, an env or label file), only when the command is typed alone,
+    and the path is then checked like any other. Otherwise v unchanged (and refused for its $)."""
+    if not _alone[0]:
+        return v
+    if flag in PWD_FLAGS:
+        return PWD_START.sub(".", v)
+    if flag == "--mount":
+        out = []
+        for f in v.split(","):
+            key, eq, val = f.partition("=")
+            out.append(key + eq + PWD_START.sub(".", val) if eq and key.strip().lower() in ("src", "source") else f)
+        return ",".join(out)
+    return v
+
+
+def _no_runtime(got, what, ops=None):
+    """Advisor review of df537df (point 2): a variable or a command substitution among Docker's flags, or in the
+    first operand (the image, or the service), is refused: unquoted, one word can become several flags at run time
+    (`docker run $X alpine`, `-v $X`)."""
+    for n, v in got:
+        if isinstance(v, str) and re.search(r"[$`]", _pwd_start(n, v)):
+            raise DockerRefused("%s %s %s is only known at run time; Docker runs outside the sandbox, so write the "
+                                "value literally" % (what, n, v))
+    if ops and re.search(r"[$`]", ops[0]):
+        raise DockerRefused("%s %s: the image (or service) is only known at run time, and a variable before it can "
+                            "become flags; write it literally" % (what, ops[0]))
+
+
+def _csv_kv(v, what):
+    """Docker reads --mount, --output, --secret and --cache-* as CSV (a field may be quoted) with keys in any case:
+    {key: value}, or DockerRefused when it is not CSV Docker would read (advisor review of df537df)."""
+    try:
+        rows = list(csv.reader([v], strict=True))
+    except csv.Error as e:
+        raise DockerRefused("%s %r is not a list Docker reads the same way (%s)" % (what, v, e)) from None
+    out = {}
+    for field in (rows[0] if rows else []):
+        k, eq, val = field.partition("=")
+        k = k.strip().lower()
+        if k in out:
+            raise DockerRefused("%s %r names %s twice" % (what, v, k))
+        out[k] = val if eq else ""
+    return out
 
 
 def _host(src, ccwd, root, what):
@@ -718,6 +936,19 @@ def _live_ctr(op, live, what):
         if rx.match(op):
             raise DockerRefused("%s the live stack's container %s. %s" % (what, op, TAIL))
     hit, why = live.docker.live_container(op)
+    if hit:
+        raise DockerRefused("%s %s: %s. %s" % (what, op, why, TAIL))
+
+
+def _live_net(op, live, what):
+    if not live or op in ("bridge", "none", "default", ""):
+        return
+    if re.search(r"[$`]", op):
+        raise DockerRefused("%s a network named only at run time (%s). %s" % (what, op, TAIL))
+    if live.name_network(op):
+        raise DockerRefused("%s the live stack's network %s: a container there reaches the live database. %s" % (
+            what, op, TAIL))
+    hit, why = live.docker.live_network(op)
     if hit:
         raise DockerRefused("%s %s: %s. %s" % (what, op, why, TAIL))
 
@@ -748,7 +979,11 @@ def _bind(spec, ccwd, root, live, what):
     src = parts[0]
     if src.startswith(("/", ".", "~", "$")):
         _host(src, ccwd, root, "the bind mount %s" % spec)
-    elif live:
+        return
+    if not VOLUME_NAME.match(src):
+        raise DockerRefused("%s: %r is neither a host path nor a volume name Docker accepts (%s)" % (
+            what, src, VOLUME_NAME.pattern))
+    if live:
         if live.name_volume(src):
             raise DockerRefused("the container would mount the live stack's volume %s" % src)
         hit, why = live.docker.live_volume(src)
@@ -758,9 +993,7 @@ def _bind(spec, ccwd, root, live, what):
 
 def _mount(spec, ccwd, root, live, what):
     kv = {}
-    for x in spec.split(","):
-        k, _eq, v = x.partition("=")
-        k = k.strip()
+    for k, v in _csv_kv(spec, "%s --mount" % what).items():
         if k not in MOUNT_KEYS:
             raise DockerRefused("%s --mount %s: the key %s is not on the gate's list (volume-opt and volume-driver "
                                 "can bind any host path), so it is refused" % (what, spec, k))
@@ -791,7 +1024,13 @@ def _ns(got, live, what):
 def _run_reason(sargs, ccwd, root, live, what="docker run"):
     """Refusal for docker run/create (or container run/create), or None."""
     try:
-        got, _ops = _parse(what, sargs, RUN_FLAGS, RUN_SHORT, interspersed=False)
+        got, ops = _parse(what, sargs, RUN_FLAGS, RUN_SHORT, interspersed=False)
+        _no_runtime(got, what, ops)
+        _ns(got, live, what)  # host and container:<live> first (advisor review of df537df, point 9)
+        for v in _vals(got, "--network", "--net"):
+            name = _csv_kv(v, "%s --network" % what).get("name", "") if "=" in v else v
+            if not name.startswith("container:"):
+                _live_net(name, live, "%s --network" % what)
         for v in _vals(got, "--privileged"):
             if _true(v):
                 raise DockerRefused("%s --privileged gives a container the Docker VM's root, past the hook" % what)
@@ -815,6 +1054,7 @@ def _run_reason(sargs, ccwd, root, live, what="docker run"):
 def _build_reason(sargs, ccwd, root, what="docker build"):
     try:
         got, ops = _parse(what, sargs, BUILD_FLAGS, BUILD_SHORT)
+        _no_runtime(got, what)
         for v in _vals(got, "--network"):
             if v not in ("default", "none"):
                 raise DockerRefused("%s --network %s: only default or none" % (what, v))
@@ -824,20 +1064,25 @@ def _build_reason(sargs, ccwd, root, what="docker build"):
         for v in _vals(got, "--metadata-file", "--iidfile"):
             _host(v, ccwd, root, "%s output to %s" % (what, v))
         for v in _vals(got, "--output"):
-            m = re.search(r"(?:^|,)dest=([^,]+)", v)
-            dest = m.group(1) if m else (v if "=" not in v else None)
+            if "=" not in v and "," not in v:
+                dest = v
+            else:
+                dest = _csv_kv(v, "%s --output" % what).get("dest")
             if dest and dest != "-":
                 _host(dest, ccwd, root, "%s output to %s" % (what, dest))
-        for flag, key in (("--cache-from", "src"), ("--cache-to", "dest")):
+        for flag in ("--cache-from", "--cache-to"):
             for v in _vals(got, flag):
-                if "type=local" in v:
-                    m = re.search(r"(?:^|,)%s=([^,]+)" % key, v)
-                    if m:
-                        _host(m.group(1), ccwd, root, "%s %s" % (what, flag))
+                if "=" not in v:
+                    continue  # an image reference
+                kv = _csv_kv(v, "%s %s" % (what, flag))
+                for key in ("src", "dest"):
+                    if kv.get(key):
+                        _host(kv[key], ccwd, root, "%s %s" % (what, flag))
         for v in _vals(got, "--secret"):
-            m = re.search(r"(?:^|,)(?:src|source)=([^,]+)", v)
-            if m:
-                _host(m.group(1), ccwd, root, "%s --secret %s" % (what, v))
+            kv = _csv_kv(v, "%s --secret" % what)
+            for key in ("src", "source"):
+                if kv.get(key):
+                    _host(kv[key], ccwd, root, "%s --secret %s" % (what, v))
         for v in _vals(got, "--build-context"):
             _n, _eq, src = v.partition("=")
             if src and not URL_CONTEXT.match(src):
@@ -865,6 +1110,8 @@ def _cp_reason(sargs, ccwd, root, live, what="docker cp", short=CP_SHORT, flags=
             raise DockerRefused("%s takes a source and a destination" % what)
         for op in ops:
             side = _ctr_side(op)
+            if side and re.search(r"[$`]", side[0]):
+                raise DockerRefused("%s %s names a container only known at run time" % (what, op))
             if side:
                 if not compose:
                     _live_ctr(side[0], live, "%s to or from" % what)
@@ -878,6 +1125,7 @@ def _cp_reason(sargs, ccwd, root, live, what="docker cp", short=CP_SHORT, flags=
 def _exec_reason(sargs, ccwd, root, live, what="docker exec"):
     try:
         got, ops = _parse(what, sargs, EXEC_FLAGS, EXEC_SHORT, interspersed=False)
+        _no_runtime(got, what, ops)
         for v in _vals(got, "--privileged"):
             if _true(v):
                 raise DockerRefused("%s --privileged gives the process the Docker VM's root" % what)
@@ -893,6 +1141,7 @@ def _exec_reason(sargs, ccwd, root, live, what="docker exec"):
 def _volume_create_reason(sargs, what="docker volume create"):
     try:
         got, _ops = _parse(what, sargs, VOLUME_CREATE_FLAGS, VOLUME_CREATE_SHORT)
+        _no_runtime(got, what)
         for v in _vals(got, "--driver"):
             if v != "local":
                 raise DockerRefused("%s --driver %s: only the local driver is allowed" % (what, v))
@@ -920,19 +1169,33 @@ def _load_import_reason(sub, sargs, ccwd, root):
 
 
 def _compose_sub_reason(sub, sargs, ccwd, root):
-    """compose run, exec and cp: their flags, as for docker run, exec and cp."""
+    """compose run, exec and cp: their flags, as for docker run, exec and cp; every other subcommand: its flag list
+    (advisor review of df537df, point 4), with -o/--output an allowed host path."""
     try:
-        if sub == "run":
-            got, _ops = _parse("docker compose run", sargs, COMPOSE_RUN_FLAGS, COMPOSE_RUN_SHORT,
+        if sub in COMPOSE_SUB_FLAGS:
+            what = "docker compose %s" % sub
+            got, _ops = _parse(what, sargs, COMPOSE_SUB_FLAGS[sub], COMPOSE_SUB_SHORT.get(sub, {}))
+            for n, v in got:
+                if COMPOSE_SUB_FLAGS[sub].get(n) == "R":
+                    raise DockerRefused("%s %s %s, so it is refused" % (what, n, COMPOSE_REFUSED_FLAG[n]))
+                if isinstance(v, str) and re.search(r"[$`]", v):
+                    raise DockerRefused("%s %s %s is only known at run time; write it literally" % (what, n, v))
+            for v in _vals(got, "--output"):
+                if v != "-":
+                    _host(v, ccwd, root, "%s output to %s" % (what, v))
+        elif sub == "run":
+            got, ops = _parse("docker compose run", sargs, COMPOSE_RUN_FLAGS, COMPOSE_RUN_SHORT,
                                interspersed=False)
+            _no_runtime(got, "docker compose run", ops)
             _caps(_vals(got, "--cap-add"), "docker compose run")
             for v in _vals(got, "--volume"):
                 _bind(v, ccwd, root, None, "docker compose run")
             for v in _vals(got, "--env-from-file"):
                 _host(v, ccwd, root, "docker compose run --env-from-file %s" % v)
         elif sub == "exec":
-            got, _ops = _parse("docker compose exec", sargs, COMPOSE_EXEC_FLAGS, COMPOSE_EXEC_SHORT,
+            got, ops = _parse("docker compose exec", sargs, COMPOSE_EXEC_FLAGS, COMPOSE_EXEC_SHORT,
                                interspersed=False)
+            _no_runtime(got, "docker compose exec", ops)
             for v in _vals(got, "--privileged"):
                 if _true(v):
                     raise DockerRefused("docker compose exec --privileged gives the process the Docker VM's root")
@@ -966,7 +1229,12 @@ def _docker_reason(rest, ccwd, root, live):
         return None
     sub, sargs = rest[0], rest[1:]
     if sub in ("container", "volume", "system", "image", "builder", "network", "buildx") and sargs:
+        if sargs[0].startswith("-") and sargs[0] not in ("--help", "-h"):
+            return ("docker %s %s: an option before the %s subcommand is refused (the gate reads the subcommand "
+                    "right after docker %s)" % (sub, sargs[0], sub, sub))
         group, sub, sargs = sub, sargs[0], sargs[1:]
+        if group == "buildx" and sub == "b":
+            sub = "build"
     else:
         group = "container" if sub in CONTAINER_DESTROY | {"run", "create", "cp", "export", "exec", "attach",
                                                           "commit"} else ""
@@ -997,13 +1265,18 @@ def _docker_reason(rest, ccwd, root, live):
     if group in ("", "image") and sub in ("load", "import"):
         return _load_import_reason(sub, sargs, ccwd, root)
     if group in ("container", "image", "") and sub in ("export", "save"):
-        for v in [str(x) for n, x in _flat_flags(sargs, ("-o", "--output"))]:
-            m = re.search(r"(?:^|,)dest=([^,]+)", v)
-            dest = m.group(1) if m else (v if "=" not in v else None)
-            if dest and dest != "-":
-                why = _host_path_reason(dest, ccwd, root, "docker %s output to %s" % (sub, dest))
-                if why:
-                    return why
+        # advisor review of df537df (point 5): the shared parser, so `save -qo /x` cannot slip past
+        try:
+            got, _ops = _parse("docker %s" % sub, sargs, SAVE_FLAGS if sub == "save" else EXPORT_FLAGS,
+                               {"o": "--output"})
+            for v in _vals(got, "--output", "--platform"):
+                if re.search(r"[$`]", v):
+                    raise DockerRefused("docker %s %s is only known at run time" % (sub, v))
+            for v in _vals(got, "--output"):
+                if v != "-":
+                    _host(v, ccwd, root, "docker %s output to %s" % (sub, v))
+        except DockerRefused as e:
+            return str(e)
         return None
     if not live:
         return None
@@ -1018,6 +1291,21 @@ def _docker_reason(rest, ccwd, root, live):
             if hit:
                 return "docker %s %s: %s. %s" % (sub, op, why, TAIL)
         return None
+    if group == "network" and sub in ("connect", "disconnect", "rm", "remove"):
+        try:
+            ops = _parse("docker network %s" % sub, sargs, NETWORK_FLAGS[sub if sub != "remove" else "rm"],
+                         NETWORK_SHORT, interspersed=True)[1]
+        except DockerRefused as e:
+            return str(e)
+        nets, ctrs = (ops[:1], ops[1:]) if sub in ("connect", "disconnect") else (ops, [])
+        try:
+            for op in nets:
+                _live_net(op, live, "docker network %s on" % sub)
+            for op in ctrs:
+                _live_ctr(op, live, "docker network %s of" % sub)
+        except DockerRefused as e:
+            return str(e)
+        return None
     if group == "volume" and sub in ("rm", "remove"):
         for op in _operands(sargs, set()):
             if re.search(r"[$`]", op):
@@ -1031,7 +1319,20 @@ def _docker_reason(rest, ccwd, root, live):
 
 
 def _compose_reason(argv, env, ccwd, root, live):
-    proj, computed, sub, sargs, files, pdir = _compose_parts(argv, env)
+    try:
+        proj, computed, sub, sargs, files, pdir = _compose_parts(argv, env)
+    except ComposeUnknown as e:
+        return "%s; the gate reads only the Compose options it knows" % e
+    late = late_compose_globals(sub, sargs)
+    if late:
+        return late
+    if pdir is not None:
+        if re.search(r"[$`]", pdir):
+            return "docker compose --project-directory %s is only known at run time. %s" % (pdir, TAIL)
+        try:
+            _host(pdir, ccwd, root, "docker compose --project-directory %s" % pdir)
+        except DockerRefused as e:
+            return str(e)
     for ef in _compose_env_files(argv):  # Compose reads them for interpolation: values reach the containers
         try:
             _host(ef, ccwd, root, "docker compose --env-file %s" % ef)
@@ -1042,7 +1343,8 @@ def _compose_reason(argv, env, ccwd, root, live):
             paths = _compose_files(files, pdir, ccwd, _compose_env_files(argv))
         except ComposeUnknown as e:
             return "docker compose %s: %s; the gate cannot tell which Compose files it would read. %s" % (sub, e, TAIL)
-        why = _compose_file_reason(paths, ccwd, root, live, proj, services=sub in COMPOSE_CREATES)
+        why = _compose_file_reason(paths, ccwd, root, live, proj, services=sub in COMPOSE_CREATES,
+                                   pdir=os.path.join(ccwd or "/", pdir) if pdir else None)
         if why:
             return why
     why = _compose_sub_reason(sub, sargs, ccwd, root)
@@ -1103,7 +1405,10 @@ def check(a, cwd, cmd=""):
             return ("this command runs code the hook cannot see into (%s) and names Docker with a live stack or a "
                     "destructive verb; write it as plain commands. %s" % (a.get("opaque_why"), TAIL))
     envs = a.get("cmd_env") or []
-    for k, (verb, args, ccwd) in enumerate(a.get("commands") or []):
+    cmds = a.get("commands") or []
+    _alone[0] = (len(cmds) == 1 and not a.get("opaque") and bool(cwd) and
+                 os.path.realpath(cmds[0][2] or "") == os.path.realpath(cwd))
+    for k, (verb, args, ccwd) in enumerate(cmds):
         if verb not in ("docker", "podman", "docker-compose"):
             continue
         env = envs[k] if k < len(envs) else {}

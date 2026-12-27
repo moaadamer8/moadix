@@ -207,14 +207,15 @@ COMPOSE_ALLOWED = {"up", "down", "ps", "logs", "build", "exec", "run", "config",
                    "wait", "events", "cp", "attach", "scale", "stats", "watch", "volumes", "commit", "export"}
 
 
-def _compose_model_reason(paths, cwd):
+def _compose_model_reason(paths, cwd, pdir=None):
     """Refusal for the Compose files (and every file they include or extend), or None. 0.11 advisor review of
     8fd2039: the shared walker (gate/composewalk.py), the same one destroy.py and the stack pin use, so the three
     cannot disagree: only known keys and values, provider services and remote includes refused, host paths inside
     the product or the temp directories."""
     from . import composewalk, destroy, state
     try:
-        composewalk.walk(paths, destroy._allowed_roots(state.find_root(cwd) if cwd else None, cwd))
+        composewalk.walk(paths, destroy._allowed_roots(state.find_root(cwd) if cwd else None, cwd),
+                         project_dir=pdir)
     except composewalk.Refused as e:
         return str(e)
     return None
@@ -914,7 +915,13 @@ class _Guard(object):
 
     def compose(self, sargs, cwd):
         from . import destroy
-        _proj, _c, csub, _rest, files, pdir = destroy._compose_parts(["compose"] + list(sargs), {})
+        try:
+            _proj, _c, csub, rest, files, pdir = destroy._compose_parts(["compose"] + list(sargs), {})
+        except destroy.ComposeUnknown as e:
+            raise Refuse("%s; the guard reads only the Compose options it knows" % e) from None
+        late = destroy.late_compose_globals(csub, rest)
+        if late:
+            raise Refuse(late)
         if csub and csub not in COMPOSE_ALLOWED:
             raise Refuse("docker compose %s is not on the allowlist (allowed: %s)" % (
                 csub, ", ".join(sorted(COMPOSE_ALLOWED))))
@@ -926,7 +933,7 @@ class _Guard(object):
             paths = destroy._compose_files(files, pdir, cwd, destroy._compose_env_files(["compose"] + list(sargs)))
         except destroy.ComposeUnknown as e:
             raise Refuse("docker compose: %s; the guard cannot tell which Compose files it would read" % e) from None
-        why = _compose_model_reason(paths, cwd)
+        why = _compose_model_reason(paths, cwd, os.path.join(cwd, pdir) if pdir else None)
         if why:
             raise Refuse(why)
 
