@@ -113,7 +113,7 @@ The question for each route: can it run code the agent wrote on this Mac, outsid
 | package scripts | no: the agent's npm runs inside the sandbox; the gate runs product code (tests, lint, knip, stryker, pytm) only in the confined Docker runner | unchanged | rel099 |
 | the gate's host tools (vacuum, oasdiff, squawk, redocly, semgrep, osv-scanner, trivy) | no: they read data with the gate's own configuration, write-denied and offline | unchanged | tests/tools |
 
-**F11, the stack secret.** An item made by `security add-generic-password` trusts `/usr/bin/security`, so any process that runs it (or a copy under another name) reads the value without a prompt. The agent's own commands run `security` only by name, which the hook refuses, and that name check is the bypassable kind (F8). Measured on a test keychain by corpus `unsandboxed`; that test has not run yet (Terminal). The read-only GitHub token was stored the same way. Both now live in items the signer makes. They trust only its code signature, the signer refuses `secret-*` inside a sandbox, and it never serves its own signing key. `managed/secret_migrate.py` moves existing items (INSTALL step 6b). A copy of the signer run outside the sandbox can still read them; that is why every route in the table above must stay closed.
+**F11, the stack secret.** An item made by `security add-generic-password` trusts `/usr/bin/security`, so any process that runs it (or a symlink to it under another name; macOS kills a copy) reads the value without a prompt. The agent's own commands run `security` only by name, which the hook refuses, and that name check is the bypassable kind (F8). Measured on a test keychain by corpus `unsandboxed`; that test has not run yet (Terminal). The read-only GitHub token was stored the same way. Both now live in items the signer makes. They trust only its code signature, the signer refuses `secret-*` inside a sandbox, and it never serves its own signing key. `managed/secret_migrate.py` moves existing items (INSTALL step 6b). A copy of the signer run outside the sandbox can still read them; that is why every route in the table above must stay closed.
 
 **Refusals met during this audit, reported as the new rule asks.** The hook refused a read-only `grep` that named `gate/hook.py` (the name check); I did not reword it, and tested the hook's wiring through the hook instead. The sandbox refused deleting `zz-probe/.git/config`, which my rename probe left in the repository; it is INSTALL step 1's `rm -rf ~/moadix/zz-probe`.
 
@@ -358,7 +358,7 @@ My own cases:
 
 The rerun passed gate2, rel0110, mainguard, rel0917 and rel0100 (1660 checks). inc7b still fails only on the tool versions that are not yet in the test cache.
 
-## The advisor review of df537df: robustness (not committed; suites not run)
+## The advisor review of df537df: robustness
 
 The drill isolation, the shared walker and the allowlists were accepted. The review named gaps in seven areas. Each case below was a red test first, in the new `hardening` group of `tests/rel0110/dockerguard.py` (plus drill cases in `isolation`). The red run had 55 of 87 checks failing; 42 of those commands got through the whole hook, or were pinned at ADOPT.
 
@@ -382,6 +382,8 @@ The review's own nine cases are tests too (the `review` checks in `hardening`, e
 **Fixtures.** The project-relative cases link to the fixture's own operator-state folder (`<fixture base>/opstate`, refused by rule). A check asserts that it lies inside the disposable fixture base and outside the real home before those cases run. Earlier runs linked to `/Users/x`; nothing was written there, and the path does not exist.
 
 **Tests.** dockerguard ran standalone (355 checks passed) before this round's rule on network isolation; the `review` checks and the changes for points 2, 4, 5 and 9 have never run. No suite has run since, and nothing is committed: a nested `sandbox-exec` is refused in Claude Code's sandbox, and its egress goes through a loopback proxy whose allowlist cannot be checked, so no suite can be shown to run without a route to fetch or install. gate2 also needs `uvx` (ruff, mypy, shellcheck), and none of those tools is installed locally. The suites are for the operator to run in Terminal.
+
+**Since then:** this round was committed as 435c401, a full fixture run passed at 6ebbeed, and every Terminal suite has passed (the next section).
 
 ## The Terminal run of 6ebbeed: what it found
 
@@ -408,7 +410,23 @@ The operator ran `--terminal --keep-going` on 6ebbeed (2026-12-27). rel083 and r
 - macOS kills a copy of `/usr/bin/security` as it starts. The check that a name rule does not help uses a symlink.
 - The hardened runtime check did not accept `flags=0x10002(adhoc,runtime)`, which has it.
 
-**Times**, from earlier logs: render 2 s, dryrun 35 s, corpus 7 min, tools 1 to 1.5 min, rel083 and rel081 about 1.5 min together, the engine suite 29 to 43 min (once 59). The longest one image build may take is 15 minutes (`limits.build.wall_s`).
+**The corpus run of ae5bf28** passed 415 of 416. The one failure was a clock race in a test: `git blame` stamps uncommitted lines with the current second, and the confined and unconfined calls fell on either side of one. The test now blames the commit.
+
+**Every Terminal suite has passed** (2026-12-27):
+
+| Suite | Checks passed | Commit | Time |
+|---|---|---|---|
+| render | 49 of 49 | 7e1f224 | 2 s |
+| dryrun | 32 of 32 | 7e1f224 | 44 s |
+| tools | 110 of 110 | 7e1f224 | 79 s |
+| rel083 | 35 of 35 | fb3fb77 | 15 s |
+| rel081 | 45 of 45 | fb3fb77 | 62 s |
+| corpus | 416 of 416 | fb3fb77 | about 7 min |
+| engine | 80 of 80 | fb3fb77 | 2730 s |
+
+Logs: `~/.cache/moadix-run-all/20261227T135802Z-69154` (7e1f224) and `20261227T144301Z-29668` (fb3fb77). Between the two commits only `tests/corpus/run.py`, `docs/INSTALL.md` and this report changed, so render, dryrun and tools were not run again. The engine's pass is recorded; `--terminal` skips that suite until something that builds or runs containers changes. The fixture suites are covered by `--changed` runs from 6ebbeed, which has a full pass.
+
+**Times**, from earlier logs: render 2 s, dryrun 35 s, corpus 7 min, tools 1 to 1.5 min, rel083 and rel081 about 1.5 min together, the engine suite 29 to 46 min (once 59). The longest one image build may take is 15 minutes (`limits.build.wall_s`).
 
 ## Test runs
 
