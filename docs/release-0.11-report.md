@@ -403,6 +403,11 @@ The operator ran `--terminal --keep-going` on 6ebbeed (2026-12-27). rel083 and r
 - rel0110 (`dryrun-standin`) runs the whole dry run on stand-ins for the Keychain, code signing and the two C programs (`tests/lib/standin.py`), so an outdated expectation shows in Claude Code's sandbox, not in the next Terminal run.
 - Each group, gate run, build and image pull says START. `run-all.sh` names each suite as it starts, and every minute says how long each running suite has run and what it is doing.
 
+**The next Terminal run, of 7e1f224** (2026-12-27, render, dryrun, corpus and tools): render, dryrun and tools passed; the corpus passed 407 of 413. The six failures were three test faults, and the signer is unchanged:
+- The real dotenvx fixture kept its keys file in another folder than its env files, so dotenvx added a comment to the public key line and the signer refused every file on line 1. The fixture now has the layout INSTALL describes, the refusal of that comment is a check of its own, and INSTALL names it as a known limit. The other refusal checks had passed for that same wrong reason; each now requires its own line and reason.
+- macOS kills a copy of `/usr/bin/security` as it starts. The check that a name rule does not help uses a symlink.
+- The hardened runtime check did not accept `flags=0x10002(adhoc,runtime)`, which has it.
+
 **Times**, from earlier logs: render 2 s, dryrun 35 s, corpus 7 min, tools 1 to 1.5 min, rel083 and rel081 about 1.5 min together, the engine suite 29 to 43 min (once 59). The longest one image build may take is 15 minutes (`limits.build.wall_s`).
 
 ## Test runs

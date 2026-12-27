@@ -752,11 +752,12 @@ def group_unsandboxed(fx, base, probe):
                        capture_output=True, text=True, timeout=30)
     record(G, "F11 measured: /usr/bin/security reads an item it made, without a prompt (any process can run it)",
            r.stdout.strip() == val, "rc=%d bytes=%d" % (r.returncode, len(r.stdout.strip())))
-    cp = os.path.join(base, "security-copy")
-    shutil.copy("/usr/bin/security", cp)
+    # by a symlink: macOS kills a copy of a system program as it starts (measured on 26.5.1, exit -9)
+    cp = os.path.join(base, "not-its-name")
+    os.symlink("/usr/bin/security", cp)
     r = subprocess.run([cp, "find-generic-password", "-s", "moadix-stack", "-a", "corp", "-w", fx.kc],
                        capture_output=True, text=True, timeout=30)
-    record(G, "F11 measured: so does a copy of /usr/bin/security under another name (a name check does not help)",
+    record(G, "F11 measured: so does /usr/bin/security under another name, a symlink (a name check does not help)",
            r.stdout.strip() == val, "rc=%d bytes=%d" % (r.returncode, len(r.stdout.strip())))
     r = sh([probe, fx.kc, "nointeract", "moadix-stack", "corp"])
     record(G, "a foreign program does not read it (only /usr/bin/security is trusted)",
@@ -940,8 +941,9 @@ def group_signer_review(fx, product, base):
         signer_behaviour.run(record, G, sig, good, env=env, acct="corpusfx", workdir=base)
     # point 4: the hardened runtime
     r = sh(["codesign", "-dv", sig])
+    flags = [ln for ln in r.stderr.splitlines() if "flags=" in ln]  # ad hoc: flags=0x10002(adhoc,runtime)
     record(G, "the signer is signed with the hardened runtime (flags include runtime)",
-           "(runtime)" in r.stderr, [ln for ln in r.stderr.splitlines() if "flags=" in ln])
+           any("runtime" in ln.split("flags=", 1)[1].split("(", 1)[-1].split(")")[0].split(",") for ln in flags), flags)
     # point 1: a copy, a symlink or a hard link beside a checker that says ok signs nothing
     forged = "%s %s\n" % (b"forged corpus line".hex(), "0" * 64)
     d = os.path.join(base, "sigcopy")
@@ -1184,7 +1186,9 @@ def group_dotenvx_real(fx, base, sig, env, G):
     os.makedirs(os.path.dirname(seed))
     with open(seed, "w") as f:
         f.write("SEED=1\n")
-    r = dx(["encrypt", "-f", "env/seed/local.env"])
+    # the keys file beside the env file, as docs/INSTALL.md has it: elsewhere dotenvx adds a comment to the public key
+    # line, which the signer refuses (the "apart" case below)
+    r = dx(["encrypt", "-f", "env/seed/local.env", "-fk", "env/seed/.env.keys"])
     keys = [os.path.join(dp, fn) for dp, _d, fns in os.walk(work) for fn in fns if fn == ".env.keys"]
     priv = {}
     for k in keys:
@@ -1197,6 +1201,16 @@ def group_dotenvx_real(fx, base, sig, env, G):
            r.returncode == 0 and len(priv) == 1 and len(pubs) == 1, (r.returncode, r.stderr[-200:], list(priv)))
     if len(priv) != 1 or len(pubs) != 1:
         return
+    record(G, "real dotenvx: with the keys file beside the env file the public key line ends at its quote",
+           pubs[0].endswith('"'), pubs[0][-40:])
+    apart = os.path.join(work, "env", "apart", "local.env")
+    os.makedirs(os.path.dirname(apart))
+    with open(apart, "w") as f:
+        f.write("SEED=1\n")
+    dx(["encrypt", "-f", "env/apart/local.env", "-fk", "apart.env.keys"])
+    far = [ln for ln in open(apart).read().splitlines() if ln.startswith("DOTENV_PUBLIC_KEY")]
+    record(G, "real dotenvx: with the keys file in another folder it adds a comment to that line (# -fk <path>)",
+           len(far) == 1 and '" # -fk ' in far[0], [x[-40:] for x in far])
     (kname, kval), = priv.items()
     for k in keys:
         os.unlink(k)  # only the signer holds the key from here on
@@ -1236,15 +1250,18 @@ def group_dotenvx_real(fx, base, sig, env, G):
             ("an encrypted double-quoted value whose plaintext is $(...) (the copy single-quotes it)", True,
              [], [("PAYLOAD", "$(touch %s)" % mark("sig-enc-dq"))]),
             ("an encrypted single-quoted value whose plaintext is $(...)", True, ["SQ"], []),
-            ("a double-quoted plain $(...)", False, ['A="$(touch %s)"\n' % mark("sig-plain-dq")], []),
-            ("an unquoted plain $(...)", False, ["A=$(touch %s)\n" % mark("sig-plain-uq")], []),
-            ("a multi-line value", False, ['A="x\n$(touch %s)"\n' % mark("sig-multi")], []),
-            ("an export prefix", False, ['export A="$(touch %s)"\n' % mark("sig-export")], []),
-            ("a duplicate name", False, ["A=1\n", 'A="$(touch %s)"\n' % mark("sig-dup")], []),
-            ("a DOTENV_PUBLIC_KEY line carrying $(...)", False,
+            ("a double-quoted plain $(...)", "line 2: a plain value with $", ['A="$(touch %s)"\n' % mark("sig-plain-dq")], []),
+            ("an unquoted plain $(...)", "line 2: a plain value with $", ["A=$(touch %s)\n" % mark("sig-plain-uq")], []),
+            ("a multi-line value", "line 2: a quote that does not close", ['A="x\n$(touch %s)"\n' % mark("sig-multi")], []),
+            ("an export prefix", "line 2: not NAME=VALUE", ['export A="$(touch %s)"\n' % mark("sig-export")], []),
+            ("a duplicate name", "line 3: a name set twice", ["A=1\n", 'A="$(touch %s)"\n' % mark("sig-dup")], []),
+            ("a DOTENV_PUBLIC_KEY line carrying $(...)", "line 2: a plain value with $",
              ['DOTENV_PUBLIC_KEY_X="$(touch %s)"\n' % mark("sig-pub")], []),
+            # the known limit (docs/INSTALL.md, "The env file rules")
+            ("the public key line with the comment dotenvx adds when the keys file is in another folder",
+             "line 2: a quote that does not close", [x.replace("=", "_APART=", 1) + "\n" for x in far], []),
         ]
-        for i, (name, ok, lines, enc) in enumerate(cases):
+        for i, (name, ok, lines, enc) in enumerate(cases):  # ok: True, or the refusal's own line and reason
             if lines == ["SQ"]:
                 rel = case_file("c%d" % i, [], encrypt=[("PAYLOAD", "$(touch %s)" % mark("sig-enc-sq"))])
                 p = os.path.join(work, rel)
@@ -1256,10 +1273,10 @@ def group_dotenvx_real(fx, base, sig, env, G):
                 rel = case_file("c%d" % i, lines, encrypt=enc)
             r = sh([sig, "stack-check", "moadix-stack", "dxfx", kname, rel], env=env, cwd=work)
             fired = sorted(x for x in os.listdir(marks) if x.startswith("sig-"))
-            want = (r.returncode == 0 and r.stdout.strip() == "OK") if ok else (
-                r.returncode == 65 and r.stdout.startswith("ERR env-file"))
+            want = (r.returncode == 0 and r.stdout.strip() == "OK") if ok is True else (
+                r.returncode == 65 and r.stdout.startswith("ERR env-file %s %s" % (rel, ok)))
             record(G, "real dotenvx through the signer, %s: %s, and no command ran" % (
-                name, "decrypted (OK)" if ok else "refused before the key is read"),
+                name, "decrypted (OK)" if ok is True else "refused before the key is read"),
                    want and not fired, (r.returncode, r.stdout.strip()[:160], fired))
         # stack-run with the real dotenvx and a docker stand-in: the decrypted values arrive, the payload as text
         sd = os.path.join(base, "dxdocker")
